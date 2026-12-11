@@ -1963,6 +1963,42 @@ def api_evidence_note(payload: dict) -> tuple:
     return {"error": res.get("error", "invalid request")}, 400
 
 
+# ── Offline toolkit (raven.toolkit) ─────────────────────────────────────────────
+# Thin pass-throughs to api/toolkit_handlers.py. Operations are OFFLINE transforms of
+# data the operator supplies: no send, no collector, no terminal, no file access. The
+# scope is a detached read-only copy of the active workspace scope (operations may
+# filter with it, never change it); actor and scope are never read from the request.
+def _toolkit_scope():
+    with _LOCK:
+        sc = STATE["scope"]
+        scope = Scope(list(sc.include), list(sc.exclude), list(sc.ports))
+    scope.include, scope.exclude, scope.ports = tuple(scope.include), tuple(scope.exclude), tuple(scope.ports)
+    return scope
+
+
+def api_toolkit_operations(query: dict | None = None) -> tuple:
+    """GET /api/v7/toolkit/operations — describe the registered offline operations."""
+    from .toolkit_handlers import handle_toolkit_operations
+    try:
+        scope = _toolkit_scope()
+    except Exception:
+        scope = None  # listing does not depend on scope
+    return handle_toolkit_operations(query, scope=scope)
+
+
+def api_toolkit_run(payload: dict) -> tuple:
+    """POST /api/v7/toolkit/run — run one offline operation and return its envelope."""
+    from .toolkit_handlers import handle_toolkit_run
+    try:
+        scope = _toolkit_scope()
+    except Exception as exc:
+        # Fail closed: without a scope an operation would not filter at all.
+        return {"ok": False, "operation": None,
+                "error": {"code": "operation_failed",
+                          "message": f"workspace scope is unavailable ({type(exc).__name__})"}}, 500
+    return handle_toolkit_run(payload, scope=scope, actor="local")
+
+
 # ── Live Agent / Program routes (Wave-P5, P5-LIVE-RUNTIME) ──────────────────────
 # APPEND-ONLY: new builders + append-only route arms (do_GET/do_POST). They drive the
 # live ``RUNTIME.agent`` / ``RUNTIME.program`` — the ONE AgentExecutor/ProgramAgent
@@ -3832,6 +3868,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v7/traffic":
             data, code = api_traffic_list()
             return self._send_json(data, code)
+        if path == "/api/v7/toolkit/operations":
+            from urllib.parse import parse_qs as _pqs
+            data, code = api_toolkit_operations(_pqs(urlsplit(self.path).query))
+            return self._send_json(data, code)
         if path.startswith("/api/v7/tasks/") and path.endswith("/cancel"):
             task_id = path[len("/api/v7/tasks/"):-len("/cancel")]
             data, code = api_tasks_cancel(task_id)
@@ -4005,6 +4045,10 @@ class Handler(BaseHTTPRequestHandler):
         _m_rs = _RE_RS_AGENT_ACTION.fullmatch(path)
         if _m_rs:
             data, code = api_ravensec_agent_action(_m_rs.group(1), _m_rs.group(2), payload)
+            return self._send_json(data, code)
+        # Offline toolkit (authenticated + Origin-checked like every POST above)
+        if path == "/api/v7/toolkit/run":
+            data, code = api_toolkit_run(payload)
             return self._send_json(data, code)
         if path not in fixed and not is_job_action and not is_agent_action:
             return self._send_json({"error": "not found"}, 404)

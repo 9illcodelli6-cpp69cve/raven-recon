@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import skills
+from . import toolkit_tools
 
 APPROVAL_TOOLS = frozenset({"http_request", "start_collection", "run_command"})
 MAX_RESULT_CHARS = 24_000
@@ -62,6 +63,7 @@ TOOL_DEFS: List[Dict[str, Any]] = [
     {"name": "record_finding", "description": "Save a CANDIDATE finding in the workspace (stays unverified until the operator confirms it). Only with reproducible evidence from this run.",
      "input_schema": _obj({"title": _S, "url": _S, "severity": {"type": "string", "enum": list(SEVERITIES)},
                            "description": _S, "evidence": _S}, ["title", "url", "severity", "description", "evidence"])},
+    *toolkit_tools.TOOLKIT_TOOL_DEFS,   # offline and read-only: deliberately not in APPROVAL_TOOLS
 ]
 
 
@@ -252,3 +254,11 @@ class ToolBox:
         if not fid:
             return "could not record the finding (no workspace open?)", True
         return f"candidate finding {fid} recorded (unverified — needs the operator's review)", False
+
+    def _t_toolkit_list(self, inp):
+        text = toolkit_tools.toolkit_list(inp, limit=MAX_RESULT_CHARS)
+        return text, toolkit_tools.is_error(text)
+
+    def _t_toolkit_run(self, inp):
+        text = toolkit_tools.toolkit_run(inp, scope=toolkit_tools.scope_from_ctx(self.ctx), limit=MAX_RESULT_CHARS)
+        return text, toolkit_tools.is_error(text)

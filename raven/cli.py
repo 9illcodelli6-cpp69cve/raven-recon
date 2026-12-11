@@ -45,6 +45,8 @@ def parser():
         if name == "list":
             cmd.add_argument("kind", choices=["hosts", "urls", "changes", "runs"])
             cmd.add_argument("--json", action="store_true")
+    from .toolkit.cli import add_subparser as add_toolkit_parser
+    add_toolkit_parser(sub)
     return root
 
 
@@ -62,6 +64,13 @@ async def scan(engine, args):
 def main():
     args = parser().parse_args()
     try:
+        if args.command == "toolkit":
+            # Offline toolkit: needs no workspace, engine or store.
+            from .toolkit.cli import run_parsed as run_toolkit
+            code = run_toolkit(args)
+            if code:
+                raise SystemExit(code)
+            return
         if args.command == "init":
             config = Config(args.name or args.domain[0], args.domain, list(dict.fromkeys(args.domain + args.include)), args.exclude)
             config.save(args.directory.expanduser())
