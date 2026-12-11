@@ -1,0 +1,230 @@
+# RAVEN offline toolkit
+
+The offline toolkit is a set of Python modules that analyse data you already hold: a captured
+response, a HAR file, a JavaScript bundle, a certificate, a program's scope page, a report
+draft. **None of them sends traffic.** They do not open sockets, start processes or contact a
+target. Anything that reaches a target still goes through RAVEN's single scoped send path and
+its approval rules (see the safety model in the [README](../README.md#safety-model)).
+
+Signals produced here are **review candidates, not vulnerability verdicts**. Confirm a signal
+by hand, with evidence, before it becomes a finding or a report.
+
+## Status
+
+| Part | State |
+|---|---|
+| Analysis, import, report and request-lab modules (55) | Implemented and tested. Usable today as Python libraries. |
+| Toolkit registry (`raven.toolkit`) | Implemented and tested. |
+| Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
+| Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
+| Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
+| Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
+| **Built-in operations** | **Not registered yet.** The registry, CLI, API, web view and agent tools all work, but the catalogue is empty until the modules below are wrapped as operations. Until then, call the modules from Python. |
+
+## Design rules
+
+- Standard library only. PyYAML is used when it happens to be installed and every module that
+  reads YAML has a fallback without it.
+- Every input is bounded (size, depth, item counts) and every module is written to stay fast on
+  hostile input.
+- Text inside a result can come from a target. Treat it as data: escape it before display and
+  never follow instructions found in it.
+- Secrets found in input are redacted in signals (`raven.analyzers.base.redact`).
+- A workspace scope, where a function accepts one, is read-only context used for filtering. No
+  module can widen or edit it.
+
+## Shared contracts
+
+- `raven.analyzers.base`: `Signal` (analyzer, kind, title, severity, confidence, evidence,
+  location, detail, references), `SEVERITIES`, `clip`, `redact`, `bound`, `sort_signals`.
+- `raven.importers.base`: `ImportedRequest`, `ImportResult`, `ImportError_`, `in_scope`.
+
+## Modules
+
+### Analyzers (`raven.analyzers`)
+
+| Module | What it does |
+|---|---|
+| `pipeline` | One captured HTTP exchange in, one list of signals out. Runs the registered analyzers under a time and signal budget. |
+| `security_headers` | Passive audit of HTTP response security headers. |
+| `csp` | Content-Security-Policy parser and evaluator. |
+| `cookies` | `Set-Cookie` parsing and review of cookie attributes. |
+| `cors` | Passive CORS policy review. |
+| `cache_analysis` | HTTP caching review of captured responses. |
+| `redirects` | Review of redirects, redirect chains and method exposure. |
+| `error_leak` | Error messages, stack traces and debug output in responses. |
+| `secrets` | Credential and secret pattern scanner for JavaScript and response bodies. |
+| `pii_scan` | Personal-data detector for response bodies, with salted hashing of matches. |
+| `jwt_inspect` | Offline JWT (JWS compact) decoder and auditor. |
+| `oauth_oidc` | Review of captured OAuth 2.0 and OpenID Connect requests, callbacks, tokens and metadata. |
+| `saml_inspect` | Offline SAML 2.0 message decoder and reviewer. |
+| `x509_inspect` | Offline X.509 certificate parser and reviewer (PEM or DER), hostname matching, chain description. |
+| `js_endpoints` | Static extraction of endpoints from JavaScript bundle text. |
+| `sourcemap` | JavaScript source map (revision 3) toolkit. |
+| `dom_sinks` | Static source and sink review for client-side JavaScript. |
+| `html_forms` | Forms, links, resources, meta tags and comments from HTML. |
+| `graphql_intel` | GraphQL operations found in captured text, and schema review. |
+| `api_schema` | Shape of JSON APIs inferred from response samples. |
+| `json_diff` | Semantic JSON-path diff for the access-control lab and the Repeater. |
+| `param_miner` | Parameter intelligence over collected requests. |
+| `endpoint_graph` | API surface map from observed URLs: resources, version siblings, id-bearing routes, an OpenAPI stub. |
+| `surface_diff` | Attack-surface snapshots and diffs between runs. |
+| `tech_fingerprint` | Technology fingerprinting from one captured response. |
+| `waf_detect` | WAF, CDN and bot-management identification. |
+| `rate_limit` | Rate-limit understanding from captured responses, with a pacing suggestion. |
+| `takeover` | Subdomain-takeover indicator matching. |
+| `cloud_assets` | Cloud-hosted asset references and review of captured storage responses. |
+| `dns_mail` | Review of SPF, DMARC, DKIM, CAA, MX and NS record text. |
+| `robots_sitemap` | Parsing of `robots.txt`, sitemaps, `security.txt` and other discovery files. |
+| `mobile_manifest` | Review of Android manifests, network security configs, plists and entitlements. |
+| `solidity_lint` | Static review helper for Solidity source that is in scope of an audit or bounty program. |
+| `wordlist_builder` | Target-specific word lists (paths, parameters, subdomain labels, extensions) built from captured content. |
+| `dedupe` | De-duplication and clustering of signals and candidate findings. |
+
+### Importers (`raven.importers`)
+
+| Module | What it does |
+|---|---|
+| `openapi` | OpenAPI and Swagger documents into request templates. |
+| `graphql_sdl` | GraphQL SDL into a schema summary and request templates. |
+| `har` | HAR 1.2 importer, exporter and sanitiser. |
+| `postman` | Postman collections (v2.0, v2.1), with an Insomnia v4 reader. |
+| `collections_misc` | Other API-client formats: Insomnia, `.http` files, Bruno, Thunder Client, curl lists. |
+| `burp_xml` | Burp Suite XML exports. |
+| `tool_output` | Output files of common open-source recon tools. |
+| `scope_import` | A published bug-bounty scope into a strict scope proposal for you to review. |
+
+Importers never send the requests they read and never follow references to other files or
+URLs. `ImportResult` records what was imported, what was skipped and why, and credential
+headers are masked when a request is displayed or exported.
+
+### Report kit (`raven.reportkit`)
+
+| Module | What it does |
+|---|---|
+| `cvss` | CVSS v2.0, v3.0 and v3.1 scoring, v4.0 vector handling. |
+| `taxonomy` | Weakness labels for candidate findings and reports. |
+| `templates` | Platform-shaped report drafts from a finding you verified by hand. |
+| `triage_check` | Pre-submission self-triage of a report draft against common rejection reasons. |
+| `export` | Signals and candidate findings to SARIF, CSV, JSON, JSONL, Markdown, HTML, JUnit XML and a DefectDojo generic shape. |
+| `tracker` | Tracker for your own submitted reports: lifecycle, timeline, metrics, follow-up drafts. |
+
+Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
+
+### Request lab helpers (`raven.reqlab`)
+
+| Module | What it does |
+|---|---|
+| `http_raw` | Raw HTTP/1.x message parsing and serialisation for the Repeater. |
+| `curl` | curl command lines to structured requests and back. |
+| `encoders` | Encoder and decoder registry with layered "smart decode". |
+| `variables` | Extract values from a captured response and reuse them in the next request template. |
+| `sequencer` | Statistics on a sample of already-collected tokens. |
+| `textdiff` | What really differs between two responses or texts, with volatile values normalised. |
+
+## Using a module from Python
+
+```python
+from raven.analyzers.pipeline import Exchange, analyze_exchange, quick_summary
+
+exchange = Exchange(
+    url="https://app.example.com/account",
+    status=200,
+    response_headers={"Content-Type": "text/html", "Set-Cookie": "sid=abc; Path=/"},
+    body="<html>...</html>",
+)
+result = analyze_exchange(exchange)
+print(quick_summary(result))
+for signal in result.signals:
+    print(signal.severity, signal.kind, signal.title)
+```
+
+Each module's docstring lists its public functions, its limits and what it deliberately does
+not do.
+
+## Registry (`raven.toolkit`)
+
+The registry gives every surface (CLI, local API, web UI, agent) one way to list and run
+offline operations.
+
+- An operation is `Operation(id="<group>.<name>", title, summary, run, params, returns, tags, example)`.
+  Groups are `analyzers`, `importers`, `reportkit` and `reqlab`. `returns` is `json`, `signals`
+  or `text`.
+- Parameters are declared with `Param(name, type, required, default, description, choices, max_chars)`.
+  Types: `string`, `text`, `integer`, `number`, `boolean`, `enum`, `json`, `headers`, `list`.
+- `run_operation(op_id, params, context=OpContext(scope=..., actor=...))` validates the
+  parameters, runs the operation and always returns an envelope, never an exception:
+
+```json
+{"ok": true, "operation": "analyzers.example", "returns": "signals", "elapsed_ms": 4, "result": []}
+```
+
+```json
+{"ok": false, "operation": "analyzers.example", "error": {"code": "missing_parameter", "message": "..."}}
+```
+
+Error codes: `unknown_operation`, `invalid_input`, `missing_parameter`, `unknown_parameter`,
+`too_large`, `operation_failed`. Input is capped at 4,000,000 characters and output at
+2,000,000.
+
+Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, each exposing
+`operations() -> list[Operation]`. Those modules are not written yet, so `list_operations()`
+returns an empty list today.
+
+## Command line
+
+```bash
+raven toolkit groups
+raven toolkit list
+raven toolkit describe <operation-id>
+raven toolkit run <operation-id> -p name=value -f body=response.txt --format json
+python -m raven.toolkit list        # same commands without RAVEN's optional dependencies
+```
+
+- Input comes only from `-p NAME=VALUE`, `-f NAME=PATH` (a local file), `--stdin NAME` and
+  `--json-params FILE`.
+- `-w WORKSPACE` hands the workspace scope to operations as read-only context.
+- `--format` is `pretty`, `json`, `signals` or `text`. `--output PATH` writes the result to a
+  new file with owner-only permissions; `--force` allows replacing a file.
+- `--fail-on low|medium|high` exits with code 3 when a signal at or above that severity is
+  present, for use in scripts.
+- Exit codes: 0 ok, 1 the operation returned an error, 2 usage error, 3 `--fail-on` matched.
+- Control characters and bidirectional overrides are stripped from text output.
+
+## Local API
+
+Both routes sit behind the same checks as every other local API route: loopback only, the
+per-session `X-RAVEN-Token`, and the Host check. The POST route also passes the Origin check.
+
+| Route | Purpose |
+|---|---|
+| `GET /api/v7/toolkit/operations[?group=<group>]` | Describe the registered operations. |
+| `POST /api/v7/toolkit/run` | Run one operation. Body: `{"operation": "<id>", "params": {...}}`. |
+
+`POST /api/v7/toolkit/run` returns the registry envelope. Status codes: 200 ok, 404
+`unknown_operation`, 413 `too_large`, 500 `operation_failed`, 400 for every other error. The
+scope and the actor are taken from the server's active workspace, never from the request body.
+Toolkit runs are offline, so Emergency Stop does not block them.
+
+## Web UI
+
+The sidebar has a **Toolkit** entry. The view lists operations by group, builds a form from an
+operation's declared parameters, runs it through the local API and shows signals as a table or
+any other result as a JSON tree, with copy and download.
+
+## Agent tools
+
+The built-in agent has two extra tools:
+
+- `toolkit_list`: the catalogue of operations, with optional `group` and `contains` filters.
+- `toolkit_run`: run one operation on data the agent already holds.
+
+Both are local and read-only, so they are not approval tools. They cannot reach a target. Any
+request to a target still needs your approval through `http_request`. Results are cut to the
+agent's tool-result limit inside the envelope, so the text stays valid JSON.
+
+## Tests
+
+```bash
+python -m pytest -q tests/analyzers tests/importers tests/reportkit tests/reqlab tests/toolkit
+```

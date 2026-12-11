@@ -27,13 +27,14 @@ a local web UI, or in the terminal.
 3. [Three ways to run it](#three-ways-to-run-it)
 4. [Step-by-step guide](#step-by-step-guide)
 5. [AI: Claude, your own local model, skills](#ai-claude-your-own-local-model-skills)
-6. [Safety model](#safety-model)
-7. [Your data and privacy](#your-data-and-privacy)
-8. [Build from source and run the tests](#build-from-source-and-run-the-tests)
-9. [Troubleshooting](#troubleshooting)
-10. [Project layout](#project-layout)
-11. [Contributing](#contributing)
-12. [Licence and copyright](#licence-and-copyright)
+6. [Offline toolkit](#offline-toolkit)
+7. [Safety model](#safety-model)
+8. [Your data and privacy](#your-data-and-privacy)
+9. [Build from source and run the tests](#build-from-source-and-run-the-tests)
+10. [Troubleshooting](#troubleshooting)
+11. [Project layout](#project-layout)
+12. [Contributing](#contributing)
+13. [Licence and copyright](#licence-and-copyright)
 
 ---
 
@@ -48,6 +49,7 @@ a local web UI, or in the terminal.
 | **Findings & evidence** | Candidate findings with evidence links, review workflow, Markdown workspace report export. |
 | **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **every request to a target and every command waits for your Approve**. Loads RAVEN's testing playbooks (API recon, API security, recon breadth, code audit, patch diff, PHP LFI, browser testing). |
 | **AI chat & terminal** | Ask questions, get payloads and code (`raven-sec` in the terminal). |
+| **Offline toolkit** | 55 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
 | **Safety** | Emergency Stop, per-run budget and rate limits, offline command sandbox on Linux, encrypted API key, local-only data. |
 
 ---
@@ -195,6 +197,47 @@ Claude. Details and the advanced built-in RAVEN-Sec model: [`docs/LOCAL_AI.md`](
 
 ---
 
+## Offline toolkit
+
+A library of 55 standard-library Python modules for working on data you already hold: a
+captured response, a HAR file, a JavaScript bundle, a certificate, a scope page, a report
+draft. **No module sends traffic or contacts a target.** What they produce are review
+signals for you to confirm, not vulnerability verdicts. Full reference:
+[`docs/TOOLKIT.md`](docs/TOOLKIT.md).
+
+| Package | Modules | Examples |
+|---|---|---|
+| `raven/analyzers/` | 35 | security headers, CSP, cookies, CORS, caching, redirects, secrets and personal data in responses, JWT, OAuth/OIDC, SAML, X.509, JavaScript endpoints and source maps, DOM sinks, GraphQL, API shape, endpoint map, surface diff, WAF and technology fingerprints, takeover indicators, DNS mail records, mobile manifests, Solidity lint, word lists, de-duplication |
+| `raven/importers/` | 8 | OpenAPI/Swagger, GraphQL SDL, HAR, Postman, Insomnia, Bruno, `.http` files, Burp XML, recon tool output, published program scope |
+| `raven/reportkit/` | 6 | CVSS calculator, weakness taxonomy, report drafts, pre-submission self-triage, export (SARIF, CSV, JSON, Markdown, HTML, JUnit), tracker for your own reports |
+| `raven/reqlab/` | 6 | raw HTTP parsing, curl conversion, encoders and smart decode, response variables, token sequencer, response diff |
+
+Use a module from Python today:
+
+```python
+from raven.analyzers.pipeline import Exchange, analyze_exchange, quick_summary
+
+result = analyze_exchange(Exchange(
+    url="https://app.example.com/account", status=200,
+    response_headers={"Set-Cookie": "sid=abc; Path=/"}, body="<html>...</html>"))
+print(quick_summary(result))
+```
+
+A registry (`raven/toolkit/`) gives the toolkit one front door on four surfaces:
+
+| Surface | How |
+|---|---|
+| Command line | `raven toolkit list`, `describe <id>`, `run <id> -p name=value -f body=file.txt`, or `python -m raven.toolkit ...` without RAVEN's optional dependencies |
+| Local API | `GET /api/v7/toolkit/operations`, `POST /api/v7/toolkit/run` (same token, Host and Origin checks as every other route) |
+| Web UI | **Toolkit** entry in the sidebar |
+| AI agent | `toolkit_list` and `toolkit_run`: local and read-only, so they need no approval and cannot reach a target |
+
+**Current limit:** the registry and all four surfaces are in place and tested, but the modules
+are not yet registered as operations, so the operation list is empty for now. Until that
+wiring lands, use the modules from Python.
+
+---
+
 ## Safety model
 
 - **Scope enforcement** on every outgoing request (canonical URL, IDNA-correct hostnames,
@@ -204,6 +247,8 @@ Claude. Details and the advanced built-in RAVEN-Sec model: [`docs/LOCAL_AI.md`](
 - **Offline sandbox** (bubblewrap, Linux) for agent commands: no network, no home directory.
 - **Emergency Stop**, per-workspace request budgets and rate limits, per-run AI budget.
 - **Local API** on `127.0.0.1` only, per-session token, Origin and Host checks.
+- **Offline toolkit stays offline:** its modules transform data you supply and have no way to
+  send a request; anything that reaches a target still goes through the scoped send path.
 - **No offensive extras:** no denial-of-service, malware, persistence, EDR/AV evasion or
   credential stuffing. AI output is advisory — verify before you report.
 
@@ -255,6 +300,11 @@ Release builds are produced by GitHub Actions on every `v*` tag (`.github/workfl
 ```
 raven/            application code (API server, recon engine, scope, runtime, AI)
   claude/         Claude integration (key store, client, agent loop, tools, chat)
+  analyzers/      offline toolkit: passive analyzers over captured data
+  importers/      offline toolkit: OpenAPI, HAR, Postman, Burp, scope importers
+  reportkit/      offline toolkit: CVSS, taxonomy, report drafts, export, tracker
+  reqlab/         offline toolkit: raw HTTP, curl, encoders, variables, diff
+  toolkit/        toolkit registry and the `raven toolkit` command line
   skills/         testing playbooks loaded by the agent
   sec_ai/         optional local RAVEN-Sec model, research browser, terminal CLI
 web/              RAVEN OS UI (index.html) and Recon Workbench (prototype.html)
