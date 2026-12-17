@@ -22,5 +22,9 @@ jobs:
           python3 -m venv --system-site-packages .venv
           .venv/bin/python -m pip install --upgrade pip
           .venv/bin/python -m pip install -r requirements-linux.txt -r requirements-dev.txt
+      - name: Local security tests (H01-H10, offline, no keys or models)
+        env:
+          RAVEN_KEYSTORE_NO_OS_STORE: "1"
+        run: .venv/bin/python -m pytest -q -p no:cacheprovider tests/security_local
       - name: Tests
         run: .venv/bin/python -m pytest -q -p no:cacheprovider
