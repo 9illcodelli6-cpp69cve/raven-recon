@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (55) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (67) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (143) | Implemented and tested. Every module below is reachable as one or more operations: 79 analyzers, 20 importers, 20 reportkit, 24 reqlab. |
+| Built-in operations (186) | Implemented and tested. Every module below is reachable as one or more operations: 97 analyzers, 29 importers, 28 reportkit, 32 reqlab. |
 
 ## Design rules
 
@@ -80,6 +80,11 @@ by hand, with evidence, before it becomes a finding or a report.
 | `solidity_lint` | Static review helper for Solidity source that is in scope of an audit or bounty program. |
 | `wordlist_builder` | Target-specific word lists (paths, parameters, subdomain labels, extensions) built from captured content. |
 | `dedupe` | De-duplication and clustering of signals and candidate findings. |
+| `html_intel` | Review leads from a saved HTML page: links, comments, meta tags, inline data, third-party references. Never follows a link. |
+| `websocket_inspect` | Review of a captured WebSocket handshake and captured frames, with capped inflation of compressed messages. |
+| `iac_review` | Review of Dockerfile, compose, Kubernetes, Terraform and env file text. |
+| `ci_workflow` | Review of GitHub Actions and GitLab CI workflow text. |
+| `dependency_manifest` | Review of dependency manifests and lock files, an inventory and a CycloneDX document. It has no advisory data and never says a package is vulnerable. |
 
 ### Importers (`raven.importers`)
 
@@ -93,6 +98,9 @@ by hand, with evidence, before it becomes a finding or a report.
 | `burp_xml` | Burp Suite XML exports. |
 | `tool_output` | Output files of common open-source recon tools. |
 | `scope_import` | A published bug-bounty scope into a strict scope proposal for you to review. |
+| `scanner_reports` | Saved reports of common scanners (ZAP, SARIF, Nikto, WPScan, testssl, Trivy, Semgrep, CSV) into leads to verify by hand. It never runs a scanner. |
+| `proto` | Protocol Buffers and gRPC definitions into request drafts, and schema-less decoding of captured messages. |
+| `wsdl` | WSDL and WADL service descriptions into request drafts and signals. DOCTYPE and entity declarations are refused. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -108,6 +116,8 @@ headers are masked when a request is displayed or exported.
 | `triage_check` | Pre-submission self-triage of a report draft against common rejection reasons. |
 | `export` | Signals and candidate findings to SARIF, CSV, JSON, JSONL, Markdown, HTML, JUnit XML and a DefectDojo generic shape. |
 | `tracker` | Tracker for your own submitted reports: lifecycle, timeline, metrics, follow-up drafts. |
+| `evidence_pack` | One finding's evidence as a redacted bundle: manifest, in-memory zip archive, verifier, preflight check list, Markdown index. Nothing is written to disk. |
+| `program_policy` | A program's policy text into a structured summary: assets, exclusions, testing rules, open questions. Unclear wording stays undetermined and a scope proposal is never applied. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -121,6 +131,8 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `variables` | Extract values from a captured response and reuse them in the next request template. |
 | `sequencer` | Statistics on a sample of already-collected tokens. |
 | `textdiff` | What really differs between two responses or texts, with volatile values normalised. |
+| `assertions` | Declarative checks (status, header, body, JSON path, timing) evaluated against a captured response. |
+| `collection` | Request draft collections with folders, variables and ordering, masked export, and a review plan that is marked as not sent. |
 
 ## Using a module from Python
 
@@ -177,6 +189,9 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_importers` | `importers` | 20 | OpenAPI, GraphQL SDL, HAR, Postman, other collections, Burp XML, recon tool output, program scope |
 | `ops_reportkit` | `reportkit` | 20 | CVSS, taxonomy, report drafts, self-triage, export, tracker |
 | `ops_reqlab` | `reqlab` | 24 | raw HTTP, curl, encoders, variables, sequencer, text diff |
+| `ops_extra_analyzers` | `analyzers` | 18 | IaC review, CI workflows, dependency manifests, HTML intel, WebSocket inspection |
+| `ops_extra_importers` | `importers`, `reportkit` | 13 | scanner reports, proto and gRPC, WSDL and WADL, evidence pack |
+| `ops_extra_report` | `reportkit`, `reqlab` | 12 | program policy, assertions, collections |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
@@ -195,6 +210,14 @@ Rules every operation keeps:
   `reqlab.variables_render_*` returns a rendered template without sending it.
 - `analyzers.cors_plan_probes` and `analyzers.cache_analysis_path_variants` return a check list
   for you to run by hand through the Repeater; they send nothing themselves.
+- `reportkit.program_policy_scope_proposal` returns a proposal marked `applied: false`. It does
+  not read or change the workspace scope; compare every rule with the program page first.
+- `reqlab.collection_plan` describes the requests in order for review and marks the result
+  `sent: false`. `reqlab.collection_export` always masks stored secrets.
+- `reqlab.assertions_*` evaluate a response you paste in; they never fetch one.
+- `reportkit.evidence_pack_build` returns the archive as base64 text up to a size cap, otherwise
+  the manifest and index only. `importers.proto_decode_*` mask credential-shaped values, best
+  effort: a short secret in an unnamed field is not recognised.
 
 ## Command line
 
