@@ -11,6 +11,10 @@ def now():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class ReviewConflict(RuntimeError):
+    """A review decision could not be applied because the finding changed (H06)."""
+
+
 class Store:
     """One SQLite connection shared across threads (check_same_thread=False) guarded
     by a reentrant lock, so every DB access is serialised and short. Callers do their
@@ -721,6 +725,43 @@ class Store:
                 vals = tuple(event.get(c) for c in cols)
                 ph = ",".join("?" for _ in cols)
                 self.db.execute(f"INSERT OR IGNORE INTO review_events({','.join(cols)}) VALUES({ph})", vals)
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def apply_review(self, finding_id: str, workspace_id: str, event: dict,
+                     expected_review_status: str, updates: dict) -> None:
+        """H06: write a review decision AND its audit event in ONE transaction.
+
+        The finding row is updated only if it is still in ``expected_review_status``
+        and still belongs to ``workspace_id`` (no stale or cross-workspace decision),
+        and the audit row is a plain INSERT (a duplicate id fails instead of being
+        silently ignored). Any failure rolls back both and raises, so a caller can
+        never report success for a decision that was not saved, and a decision can
+        never exist without its audit event.
+        """
+        cols = ("id", "finding_id", "actor", "action", "from_state", "to_state",
+                "field", "value", "timestamp", "note")
+        allowed = {"review_status", "verification_status", "updated_at"}
+        safe = {k: v for k, v in (updates or {}).items() if k in allowed}
+        if "review_status" not in safe:
+            raise ValueError("review update must set review_status")
+        if event.get("finding_id") != finding_id:
+            raise ValueError("review event does not belong to this finding")
+        with self._lock:
+            try:
+                set_clause = ",".join(f"{k}=?" for k in safe)
+                cur = self.db.execute(
+                    f"UPDATE findings SET {set_clause} WHERE id=? AND workspace_id=? "
+                    "AND review_status=?",
+                    list(safe.values()) + [finding_id, workspace_id, expected_review_status])
+                if cur.rowcount != 1:
+                    raise ReviewConflict("finding changed or is not in this workspace; "
+                                         "decision not saved")
+                ph = ",".join("?" for _ in cols)
+                self.db.execute(f"INSERT INTO review_events({','.join(cols)}) VALUES({ph})",
+                                tuple(event.get(c) for c in cols))
                 self.db.commit()
             except Exception:
                 self.db.rollback()

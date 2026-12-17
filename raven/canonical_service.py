@@ -401,14 +401,25 @@ class CanonicalService:
                 review_status=finding.get("review_status", "new"),
                 verification_status=finding.get("verification_status", "unverified"),
             )
+            prior_status = state.review_status
             event = wf.transition(state, action, actor=actor, is_automated=False, note=note)
             row = wf.event_to_db_row(event)
-            self._store.save_review_event(row)
-            self._store.update_finding(finding_id, self._workspace_id, {
+            updates = {
                 "review_status": state.review_status,
                 "verification_status": state.verification_status,
                 "updated_at": _now(),
-            })
+            }
+            # H06: decision + audit event are written in ONE transaction; on any
+            # failure nothing is written and the caller gets an error, never "ok".
+            apply = getattr(self._store, "apply_review", None)
+            if apply is None:
+                return {"error": "review storage does not support atomic writes; "
+                                 "decision not saved", "code": "review_not_saved"}
+            try:
+                apply(finding_id, self._workspace_id, row, prior_status, updates)
+            except Exception as exc:
+                return {"error": f"review was not saved ({type(exc).__name__}); "
+                                 "nothing was changed", "code": "review_not_saved"}
             # V5 Task 2: researcher confirmation creates a human ground-truth label.
             # Only 'confirmed' → 'verified' transitions produce a real label.
             # Dismissed/rejected findings produce a 'negative' label so the dataset
@@ -429,10 +440,16 @@ class CanonicalService:
                         synthetic=False,
                     )
                     self._store.save_labeled_observation(ls.to_db_row(labeled))
+                    label_saved = True
                 except Exception:
-                    pass  # label persistence failure must not break the review response
+                    # The decision and its audit event are already committed; the
+                    # dataset label is separate, so report it instead of hiding it.
+                    label_saved = False
+            else:
+                label_saved = None
             return {
                 "ok": True,
+                "label_saved": label_saved,
                 "review_status": state.review_status,
                 "verification_status": state.verification_status,
                 "event_id": event.id,
