@@ -19,7 +19,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| **Built-in operations** | **Not registered yet.** The registry, CLI, API, web view and agent tools all work, but the catalogue is empty until the modules below are wrapped as operations. Until then, call the modules from Python. |
+| Built-in operations (143) | Implemented and tested. Every module below is reachable as one or more operations: 79 analyzers, 20 importers, 20 reportkit, 24 reqlab. |
 
 ## Design rules
 
@@ -168,8 +168,33 @@ Error codes: `unknown_operation`, `invalid_input`, `missing_parameter`, `unknown
 2,000,000.
 
 Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, each exposing
-`operations() -> list[Operation]`. Those modules are not written yet, so `list_operations()`
-returns an empty list today.
+`operations() -> list[Operation]`:
+
+| Module | Group | Operations | Wraps |
+|---|---|---|---|
+| `ops_analyzers_http` | `analyzers` | 46 | pipeline, security headers, CSP, cookies, CORS, caching, redirects, error leaks, secrets, personal data, JWT, OAuth/OIDC, SAML, X.509, rate limits |
+| `ops_analyzers_recon` | `analyzers` | 33 | JavaScript endpoints, source maps, DOM sinks, HTML forms, GraphQL, API shape, JSON diff, parameters, endpoint map, surface diff, fingerprints, takeover indicators, cloud assets, DNS mail records, discovery files, mobile manifests, Solidity lint, word lists, de-duplication |
+| `ops_importers` | `importers` | 20 | OpenAPI, GraphQL SDL, HAR, Postman, other collections, Burp XML, recon tool output, program scope |
+| `ops_reportkit` | `reportkit` | 20 | CVSS, taxonomy, report drafts, self-triage, export, tracker |
+| `ops_reqlab` | `reqlab` | 24 | raw HTTP, curl, encoders, variables, sequencer, text diff |
+
+An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
+`importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
+example that runs as is (`raven toolkit describe <id>` prints it).
+
+Rules every operation keeps:
+
+- Parameters are data, never file paths. No operation reads or writes files, opens a socket or
+  starts a process.
+- Import operations only parse the document you supply. They return requests with credential
+  headers and common secret fields masked (best effort), cap the number returned, and never
+  send or store anything. `importers.scope_import_parse` returns a scope *proposal* as data; it
+  does not change the workspace scope.
+- Report operations return drafts and exports as text or data. Nothing is submitted or posted.
+- Request-lab operations convert, decode and compare text. `reqlab.curl_*` never runs curl and
+  `reqlab.variables_render_*` returns a rendered template without sending it.
+- `analyzers.cors_plan_probes` and `analyzers.cache_analysis_path_variants` return a check list
+  for you to run by hand through the Repeater; they send nothing themselves.
 
 ## Command line
 
@@ -179,6 +204,15 @@ raven toolkit list
 raven toolkit describe <operation-id>
 raven toolkit run <operation-id> -p name=value -f body=response.txt --format json
 python -m raven.toolkit list        # same commands without RAVEN's optional dependencies
+```
+
+For example:
+
+```bash
+python -m raven.toolkit run reportkit.cvss_score \
+  -p vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H --format json
+python -m raven.toolkit run analyzers.jwt_inspect_decode --stdin token < token.txt
+python -m raven.toolkit run importers.har_summary -f text=session.har
 ```
 
 - Input comes only from `-p NAME=VALUE`, `-f NAME=PATH` (a local file), `--stdin NAME` and

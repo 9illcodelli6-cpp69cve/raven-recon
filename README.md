@@ -232,9 +232,17 @@ A registry (`raven/toolkit/`) gives the toolkit one front door on four surfaces:
 | Web UI | **Toolkit** entry in the sidebar |
 | AI agent | `toolkit_list` and `toolkit_run`: local and read-only, so they need no approval and cannot reach a target |
 
-**Current limit:** the registry and all four surfaces are in place and tested, but the modules
-are not yet registered as operations, so the operation list is empty for now. Until that
-wiring lands, use the modules from Python.
+All 55 modules are registered as **143 operations** (79 analyzers, 20 importers, 20 reportkit,
+24 reqlab). Each one ships a runnable example:
+
+```bash
+python -m raven.toolkit list
+python -m raven.toolkit describe reqlab.curl_parse
+python -m raven.toolkit run reportkit.cvss_score -p vector=CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H
+```
+
+**Current limit:** the Toolkit view in the web UI is covered by automated tests only and has
+not yet been checked by hand in a browser or the desktop window.
 
 ---
 
