@@ -217,11 +217,10 @@ class InferenceEngine:
             early net LR saved without a scaler).
         Unwrapping/dispatch happens at inference time in ``_unwrap_sklearn``.
         """
-        try:
-            import joblib
-            return joblib.load(path)
-        except Exception as e:
-            raise RuntimeError(f"Failed to load sklearn model from {path}: {e}") from e
+        # H03: joblib.load is pickle (code execution from a file whose path comes from
+        # an editable registry). Refused outright; there is no restricted joblib load.
+        from raven.security.model_load_guard import refuse_pickle_load
+        refuse_pickle_load(path, what="sklearn model")
 
     def _unwrap_sklearn(self):
         """Return ``(estimator, scaler)`` from the loaded sklearn artifact.
@@ -246,7 +245,9 @@ class InferenceEngine:
         try:
             import torch
             from raven.ml.train import RavenMLP
-            ckpt = torch.load(path, map_location="cpu", weights_only=True)
+            from raven.security.model_load_guard import restricted_torch_load
+            ckpt = restricted_torch_load(path, allowed_roots=[_REPO_MODELS_DIR],
+                                         torch_module=torch)
             model = RavenMLP(
                 input_dim=ckpt.get("input_dim", 22),
                 hidden_dim=ckpt.get("hidden_dim", 64),

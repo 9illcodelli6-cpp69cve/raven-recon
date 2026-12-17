@@ -539,10 +539,15 @@ class Trainer:
 
 # ── module-level checkpoint utilities (used by infer / registry / eval) ───────
 
-def load_checkpoint(path: str) -> Dict:
-    """Load a RAVEN native checkpoint blob. ``weights_only=False`` is required because
-    the blob carries RNG/optimizer state saved by this trainer (a RAVEN-owned file)."""
-    return torch.load(path, map_location="cpu", weights_only=False)
+def load_checkpoint(path: str, allowed_roots=None) -> Dict:
+    """Load a RAVEN native checkpoint blob with a RESTRICTED loader (H03).
+
+    Always ``weights_only=True`` (no arbitrary pickle objects) after an extension and
+    regular-file check, plus a models-directory check when ``allowed_roots`` is given.
+    A checkpoint whose extra state (e.g. RNG state) cannot be read by the restricted
+    loader is refused rather than reloaded with ``weights_only=False``."""
+    from ...security.model_load_guard import restricted_torch_load
+    return restricted_torch_load(path, allowed_roots=allowed_roots, torch_module=torch)
 
 
 def checkpoint_file_hash(path: str) -> str:

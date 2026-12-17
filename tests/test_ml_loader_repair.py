@@ -79,124 +79,37 @@ def _pick(versions, *, arch=None, task=None, schema=None):
     return out
 
 
-@unittest.skipUnless(_SKLEARN, "scikit-learn / numpy / joblib not installed")
 @unittest.skipUnless(_HAS_REGISTRY, "models/registry.json not present")
-class BugAMulticlassLoaderTest(unittest.TestCase):
-    """Bug A: *_multiclass architectures must load and run."""
+class PickleArtifactsRefusedTest(unittest.TestCase):
+    """H03 (local hardening) replaces the former Bug A / Bug B load tests.
+
+    Registered sklearn artifacts are joblib (pickle) files whose paths come from an
+    editable registry, so loading them would run code from a file. They are now
+    refused BEFORE joblib is touched; there is no fallback. The advisory-boundary
+    tests below are unchanged.
+    """
 
     @classmethod
     def setUpClass(cls):
         cls.reg = _load_registry()
         cls.versions = cls.reg.list_versions()
 
-    def _net_fv(self, **kw):
-        from raven.network_fundamentals.features import NetworkFeatureVector
-        return NetworkFeatureVector(**kw)
-
-    def test_random_forest_multiclass_loads_and_predicts(self):
-        from raven.ml.inference import InferenceEngine, InferenceResult
-        cands = _pick(self.versions, arch="random_forest_multiclass", schema="net_v3")
-        self.assertTrue(cands, "expected a net_v3 random_forest_multiclass artifact")
-        mv = _abs_version(cands[0])
-        engine = InferenceEngine(mv)
-        self.assertIsNotNone(engine._model, "multiclass RF must load")
-        # Direct predict_proba proof (multiclass → >2 columns).
-        fv = self._net_fv(status_code=401, status_class=4, is_4xx=1,
-                          has_auth_request=1, has_www_auth=1)
-        proba = np.asarray(engine._model.predict_proba([fv.to_list()]))
-        self.assertGreater(proba.shape[1], 2, "multiclass model should output >2 classes")
-        # Engine predict → advisory InferenceResult with a real class label.
-        result = engine.predict(fv)
-        self.assertIsInstance(result, InferenceResult)
-        self.assertIn(result.predicted_triage_class,
-                      [str(c) for c in engine._model.classes_])
-        self.assertTrue(0.0 <= result.probability <= 1.0)
-        self.assertTrue(result.is_advisory)
-        self.assertFalse(result.sets_verification_status)
-
-    def test_logistic_regression_multiclass_pipeline_loads_and_predicts(self):
-        from raven.ml.inference import InferenceEngine, InferenceResult
-        cands = _pick(self.versions, arch="logistic_regression_multiclass", schema="net_v3")
-        self.assertTrue(cands, "expected a net_v3 logistic_regression_multiclass artifact")
-        mv = _abs_version(cands[0])
-        engine = InferenceEngine(mv)
-        self.assertIsNotNone(engine._model, "multiclass LR pipeline must load")
-        fv = self._net_fv(status_code=200, status_class=2, is_2xx=1)
-        result = engine.predict(fv)
-        self.assertIsInstance(result, InferenceResult)
-        self.assertIn(result.predicted_triage_class,
-                      [str(c) for c in engine._model.classes_])
-        self.assertTrue(0.0 <= result.probability <= 1.0)
-
-    def test_all_multiclass_artifacts_load_without_error(self):
-        """Every registered *_multiclass artifact must load (loader no longer rejects it)."""
+    def test_every_registered_sklearn_artifact_is_refused_without_unpickling(self):
+        import sys
+        from unittest import mock
         from raven.ml.inference import InferenceEngine
-        multiclass = [v for v in self.versions if v.architecture.endswith("_multiclass")]
-        self.assertGreaterEqual(len(multiclass), 30,
-                                "expected the NET-A/B/C/D multiclass family")
-        loaded = 0
-        for v in multiclass:
-            mv = _abs_version(v)
-            if not os.path.exists(mv.weights_path):
-                continue  # artifact file absent; skip (not a loader failure)
-            engine = InferenceEngine(mv)       # would raise ValueError before Bug A fix
-            self.assertIsNotNone(engine._model, f"{v.model_id} failed to load")
-            loaded += 1
-        self.assertGreater(loaded, 0, "no multiclass artifacts were available to load")
-
-
-@unittest.skipUnless(_SKLEARN, "scikit-learn / numpy / joblib not installed")
-@unittest.skipUnless(_HAS_REGISTRY, "models/registry.json not present")
-class BugBTaskLRDictTest(unittest.TestCase):
-    """Bug B: {model, scaler} dict artifacts load and apply the scaler."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.reg = _load_registry()
-        cls.versions = cls.reg.list_versions()
-
-    def test_task_lr_dict_loads_and_scaler_is_applied(self):
-        import joblib
-        from raven.ml.inference import InferenceEngine, InferenceResult
-        from raven.ml.features import FeatureVector
-
-        cands = _pick(self.versions, arch="logistic_regression", task="task_a")
-        self.assertTrue(cands, "expected a task_a logistic_regression artifact")
-        mv = _abs_version(cands[0])
-        if not os.path.exists(mv.weights_path):
-            self.skipTest("task_a LR artifact file not present")
-
-        # Artifact really is a {model, scaler} dict.
-        raw = joblib.load(mv.weights_path)
-        self.assertIsInstance(raw, dict)
-        self.assertIn("model", raw)
-        self.assertIn("scaler", raw)
-        self.assertIsNotNone(raw["scaler"])
-
-        engine = InferenceEngine(mv)
-        fv = FeatureVector(status_code=200, status_class=2, body_size=500)
-        result = engine.predict(fv)
-        self.assertIsInstance(result, InferenceResult)
-        self.assertTrue(0.0 <= result.probability <= 1.0)
-
-        # Prove the engine applied scaler.transform BEFORE the estimator:
-        x = np.array(fv.to_list(), dtype=float).reshape(1, -1)
-        manual_scaled = float(raw["model"].predict_proba(raw["scaler"].transform(x))[0][1])
-        manual_noscale = float(raw["model"].predict_proba(x)[0][1])
-        self.assertAlmostEqual(result.probability, manual_scaled, places=9,
-                               msg="engine must apply the persisted scaler")
-        self.assertNotAlmostEqual(manual_scaled, manual_noscale, places=6,
-                                  msg="scaled vs unscaled must differ (scaler is load-bearing)")
-
-    def test_task_b_lr_dict_loads(self):
-        from raven.ml.inference import InferenceEngine
-        from raven.ml.features import FeatureVector
-        cands = _pick(self.versions, arch="logistic_regression", task="task_b")
-        if not cands or not os.path.exists(_abs_version(cands[0]).weights_path):
-            self.skipTest("task_b LR artifact not present")
-        engine = InferenceEngine(_abs_version(cands[0]))
-        result = engine.predict(FeatureVector(status_code=403, status_class=4))
-        self.assertTrue(0.0 <= result.probability <= 1.0)
+        from raven.security.model_load_guard import ModelLoadRefused
+        calls = []
+        fake_joblib = mock.MagicMock()
+        fake_joblib.load.side_effect = lambda *a, **k: calls.append(a)
+        sk = [v for v in self.versions
+              if InferenceEngine._is_sklearn_arch(v.architecture)]
+        self.assertTrue(sk, "expected registered sklearn-family artifacts")
+        with mock.patch.dict(sys.modules, {"joblib": fake_joblib}):
+            for v in sk:
+                with self.assertRaises(ModelLoadRefused):
+                    InferenceEngine(_abs_version(v))
+        self.assertEqual(calls, [], "joblib.load must never be called")
 
 
 @unittest.skipUnless(_SKLEARN, "scikit-learn / numpy / joblib not installed")
