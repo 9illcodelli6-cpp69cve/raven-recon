@@ -28,26 +28,42 @@ class KeyStoreTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.ks = KeyStore(self.tmp)
 
-    def test_roundtrip_encrypted_and_private(self):
-        self.assertEqual(self.ks.save(GOOD_KEY), hint(GOOD_KEY))
-        self.assertEqual(self.ks.load(), GOOD_KEY)
-        for f in (self.ks.secret, self.ks.blob):
-            self.assertEqual(oct(f.stat().st_mode & 0o777), "0o600")
-            self.assertNotIn(GOOD_KEY.encode(), f.read_bytes())
-        self.assertEqual(oct(self.ks.dir.stat().st_mode & 0o777), "0o700")
+    # H04 (local hardening): a new key is never written next to its decryption key.
+    # Without an OS secret store it lives in memory for this run only; files written
+    # by older versions are still read, never migrated or deleted automatically.
+    def _write_legacy(self, key):
+        from cryptography.fernet import Fernet
+        self.ks.dir.mkdir(parents=True, exist_ok=True)
+        fkey = Fernet.generate_key()
+        self.ks.secret.write_bytes(fkey)
+        self.ks.blob.write_bytes(Fernet(fkey).encrypt(key.encode()))
+
+    def test_save_keeps_key_in_memory_and_writes_nothing(self):
+        ks = KeyStore(self.tmp, keyring_module=None)
+        self.assertEqual(ks.save(GOOD_KEY), hint(GOOD_KEY))
+        self.assertEqual(ks.load(), GOOD_KEY)
+        self.assertEqual(ks.last_save["storage"], "memory")
+        self.assertFalse(ks.last_save["persistent"])
+        self.assertFalse(ks.secret.exists())
+        self.assertFalse(ks.blob.exists())
+        self.assertIsNone(KeyStore(self.tmp, keyring_module=None).load())   # gone after restart
 
     def test_rejects_bad_and_admin_keys(self):
         for bad in ("", "hello", "sk-ant-short", "sk-ant-admin01-" + "B" * 40):
             with self.assertRaises(KeyStoreError):
                 self.ks.save(bad)
 
-    def test_delete_and_corrupt_blob(self):
-        self.ks.save(GOOD_KEY)
-        self.assertTrue(self.ks.delete())
-        self.assertIsNone(self.ks.load())
-        self.ks.save(GOOD_KEY)
+    def test_legacy_files_still_read_and_delete_and_corrupt_blob(self):
+        self._write_legacy(GOOD_KEY)
+        ks = KeyStore(self.tmp, keyring_module=None)
+        self.assertEqual(ks.load(), GOOD_KEY)
+        self.assertEqual(ks.storage(), "legacy_file")
+        self.assertTrue(ks.delete())
+        self.assertIsNone(ks.load())
+        self.assertTrue(ks.secret.exists())            # decryption key left as it was
+        self._write_legacy(GOOD_KEY)
         self.ks.blob.write_bytes(b"garbage")
-        self.assertIsNone(self.ks.load())          # never raises to callers
+        self.assertIsNone(KeyStore(self.tmp, keyring_module=None).load())   # never raises
 
     def test_key_never_reaches_child_processes(self):
         self.assertIn("ANTHROPIC_API_KEY", SENSITIVE_ENV_VARS)

@@ -168,4 +168,7 @@ def status(store: KeyStore) -> Dict[str, Any]:
         sdk = False
     return {"configured": src is not None, "source": src,
             "key_hint": hint(store.load()) if src == "saved" else None,
+            # H04: say plainly where the key lives (never the key itself).
+            "storage": store.storage() if src == "saved" else None,
+            "secure_store": store.secure_store_status(),
             "model": MODEL, "sdk_installed": sdk}
