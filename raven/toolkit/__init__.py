@@ -73,6 +73,9 @@ BUILTIN_MODULES: Tuple[str, ...] = (
     "ops_importers",
     "ops_reportkit",
     "ops_reqlab",
+    "ops_extra_analyzers",
+    "ops_extra_importers",
+    "ops_extra_report",
     "ops_extra",
 )
 
