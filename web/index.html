@@ -2252,9 +2252,14 @@ document.getElementById('btnClose').addEventListener('click', function(){ _winAp
 
 
 /* ── API helper ──────────────────────────────────────────────────── */
+/* H02: desktop-bridge session */
+var _RAV_S=/^\/api\/v7\/(terminal\/run|claude\/key|native\/select)$/;
+function _ravT(){var w=window;return w._ravTP||(w._ravTP=new Promise(function(r){var f=function(v){r(typeof v=='string'?v:'')},q=function(){var a=w.pywebview&&w.pywebview.api;a&&a.trusted_session?a.trusted_session().then(f,f):f('')};
+w.pywebview?q():w.addEventListener('pywebviewready',q);setTimeout(f,1500,'');}));}
 var _RAV={
   get:function(p){var t=(window.RAVEN_TOKEN||'');return fetch(p,{headers:{'X-RAVEN-Token':t}}).then(function(r){return r.json();});},
-  post:function(p,b){var t=(window.RAVEN_TOKEN||'');return fetch(p,{method:'POST',headers:{'Content-Type':'application/json','X-RAVEN-Token':t},body:JSON.stringify(b)}).then(function(r){return r.json();});}
+  post:function(p,b){var t=(window.RAVEN_TOKEN||'');return(_RAV_S.test(p)?_ravT():Promise.resolve('')).then(function(ts){var h={'Content-Type':'application/json','X-RAVEN-Token':t};if(ts)h['X-RAVEN-Trusted-Session']=ts;
+    return fetch(p,{method:'POST',headers:h,body:JSON.stringify(b)}).then(function(r){return r.json();}).then(function(d){if(d&&d.code==='trusted_session_required')window._ravTP=null;return d;});});}
 };
 
 /* Cell values are DATA, never markup: rows carry target-derived strings (observed
@@ -2842,6 +2847,8 @@ function initTerminal(){
     // available-shell list from it (there is no `available_shells` array).
     var so=d.shells||{};var s=Object.keys(so).filter(function(k){return so[k];});
     if(el){el.textContent=s.length?'Available: '+s.join(', '):'No shells detected';}
+    /* H01: server state */
+    if(d.exec_enabled===false){if(el)el.textContent='Host shell disabled: '+(d.exec_disabled_reason||'');var tin=document.getElementById('termInput');if(tin){tin.disabled=true;tin.placeholder='Disabled by server';}}
     var sel=document.getElementById('termShell');
     if(sel){
       // Linux port: offer only shells that exist on this host (no PowerShell/CMD
@@ -2889,7 +2896,7 @@ function _brRenderHistory(){
   el.innerHTML=_brHistory.map(function(h,i){
     var badge=h.blocked?'amber':(h.error?'red':((typeof h.status==='number'&&h.status<400)?'green':'red'));
     var label=h.blocked?'blocked':(h.error?'error':String(h.status)+(h.reason?' '+h.reason:''));
-    var extra=(h.elapsed_ms!=null)?(' · '+h.elapsed_ms+'ms'):'';
+    var extra=(h.elapsed_ms!=null)?(' · '+_esc(h.elapsed_ms)+'ms'):'';
     return '<div style="display:flex;gap:8px;align-items:center;padding:5px 6px;border-bottom:1px solid var(--line);cursor:pointer" title="Click to load this request into the form" onclick="_brReplay('+i+')">'
       +'<span class="pv-badge '+badge+'" style="min-width:56px;text-align:center">'+_esc(label)+'</span>'
       +'<span class="mono" style="font-size:11px">'+_esc(h.method)+'</span>'

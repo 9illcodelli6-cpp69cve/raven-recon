@@ -130,7 +130,9 @@ def test_terminal_default_shell_per_platform(monkeypatch):
 def test_terminal_status_shape_unchanged():
     from raven.api import server
     t = server.api_terminal_status()
-    assert set(t) == {"available", "shells", "default_shell", "history_count"}
+    assert set(t) == {"available", "shells", "default_shell", "history_count",
+                      "exec_enabled", "exec_disabled_reason", "trusted_channel"}  # H01
+    assert t["exec_enabled"] is False  # H01: host exec is off by default
     assert set(t["shells"]) == {"powershell", "bash", "cmd"}
     if sys.platform.startswith("linux") and t["shells"]["bash"]:
         assert t["default_shell"] == "bash"

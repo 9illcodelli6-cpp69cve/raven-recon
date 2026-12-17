@@ -89,7 +89,11 @@ class DirectBuilderShapes(_ShapeBase):
 
     def test_terminal_status_shape(self):
         t = server.api_terminal_status()
-        self.assertEqual(set(t), {"available", "shells", "default_shell", "history_count"})
+        # H01/H02 (local hardening): the status now reports the server's real
+        # execution decision so both UIs can show it; default is OFF.
+        self.assertEqual(set(t), {"available", "shells", "default_shell", "history_count",
+                                  "exec_enabled", "exec_disabled_reason", "trusted_channel"})
+        self.assertIs(t["exec_enabled"], False)
         self.assertEqual(set(t["shells"]), {"powershell", "bash", "cmd"})
 
     def test_traffic_shape(self):
@@ -160,7 +164,8 @@ class RouteWiringShapes(_ShapeBase):
     def test_routes_return_expected_top_level_keys(self):
         cases = {
             "/api/v7/status": {"ai", "terminal", "proxy", "workspace", "scheduler", "runtime"},
-            "/api/v7/terminal/status": {"available", "shells", "default_shell", "history_count"},
+            "/api/v7/terminal/status": {"available", "shells", "default_shell", "history_count",
+                                        "exec_enabled", "exec_disabled_reason", "trusted_channel"},
             "/api/v7/tasks": {"tasks", "recon_jobs"},
             "/api/v7/workspace": {"workspaces", "current_id"},
         }

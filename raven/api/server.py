@@ -77,6 +77,26 @@ _LOCK = threading.RLock()
 # Per-run secret. The UI receives it inlined into the page (same-origin only); every
 # /api call must present it, which defeats cross-site (CSRF) calls from other pages.
 SESSION_TOKEN = secrets.token_urlsafe(32)
+# H02: the page token above is readable by anything that can GET "/" on loopback, so it
+# is a CSRF token only. SENSITIVE operations (host terminal, model selection, storing
+# the API key) additionally need a trusted local session issued over the desktop
+# window's private js_api bridge, never over HTTP. Browser mode has no such channel,
+# so those operations stay refused there. See raven/security/local_trust.py.
+from ..security.local_trust import LocalTrust, TRUSTED_SESSION_HEADER
+from ..security import host_terminal_policy as _host_terminal_policy
+LOCAL_TRUST = LocalTrust()
+# H09: exact secret values this process knows are always masked in errors and logs.
+from ..security.redaction import redact as _redact, register_secret as _register_secret
+_register_secret(SESSION_TOKEN)
+# H01: server-side decision for host command execution (tests may replace this hook).
+_host_terminal_decide = _host_terminal_policy.decide
+_TRUSTED_SESSION_REQUIRED = "trusted_session_required"
+
+
+def _trusted_session_refusal(what: str) -> dict:
+    return {"error": f"{what} needs a trusted local session (the RAVEN desktop window); "
+                     "the page token alone is not enough",
+            "code": _TRUSTED_SESSION_REQUIRED}
 
 # Historical browser header profiles for compatibility. These strings do not
 # identify the installed browser or claim current stable release versions.
@@ -260,6 +280,10 @@ def _build_selected_native_provider(model_id: str):
     ckpt = _resolve_native_checkpoint(entry)
     if not ckpt.exists():
         raise FileNotFoundError(f"native checkpoint file missing: {ckpt}")
+    # H03: only an allow-listed format inside the native models directory, checked
+    # BEFORE any loader runs (the registry JSON is editable, so its path is not trusted).
+    from ..security.model_load_guard import check_model_path
+    ckpt = check_model_path(ckpt, allowed_roots=[_native_models_dir()])
     maturity = entry.maturity.value if hasattr(entry.maturity, "value") else str(entry.maturity)
     provider, adapter = build_native_provider(
         str(ckpt), maturity=maturity, max_threads=4,
@@ -622,6 +646,14 @@ def api_native_select(payload: dict) -> tuple:
         if not ckpt.exists():
             return {"error": f"native checkpoint file missing for {model_id}",
                     "selected": _NATIVE_SELECTED_MODEL_ID}, 404
+        # H03: refuse an unsafe format or a file outside the models directory before
+        # the selection is applied or any loader is called.
+        from ..security.model_load_guard import ModelLoadRefused, check_model_path
+        try:
+            check_model_path(ckpt, allowed_roots=[_native_models_dir()])
+        except ModelLoadRefused as exc:
+            return {"error": f"native model refused: {exc}", "code": "model_load_refused",
+                    "selected": _NATIVE_SELECTED_MODEL_ID}, 400
 
     # Apply the selection and force a rebuild of the AI service on next use.
     with _CHAT_LOCK:
@@ -944,6 +976,7 @@ def api_terminal_status() -> dict:
     # Wave 6 (A6-TERM): read the cached EnvironmentProbe instead of spawning a shell
     # on every poll. ``detect`` is shutil.which-first and TTL-cached, so repeated
     # /api/v7/status ticks spawn ZERO processes (kills the 30s console flash).
+    policy = _terminal_exec_policy()
     probe = _ensure_env_probe()
     ps_available = probe.detect("powershell")
     bash_available = probe.detect("bash")
@@ -960,6 +993,10 @@ def api_terminal_status() -> dict:
         },
         "default_shell": _default_terminal_shell(ps_available, bash_available),
         "history_count": len(_TERMINAL_HISTORY),
+        # H01: the REAL server-side state, so both UIs can show it (not a hidden button).
+        "exec_enabled": policy["exec_enabled"],
+        "exec_disabled_reason": policy["reason"],
+        "trusted_channel": LOCAL_TRUST.channel_available(),
     }
 
 
@@ -970,12 +1007,44 @@ def _default_terminal_shell(ps_available: bool, bash_available: bool) -> str:
     return "bash" if bash_available else ("powershell" if ps_available else "cmd")
 
 
-def api_terminal_run(payload: dict) -> tuple:
+def _terminal_exec_policy() -> dict:
+    """H01: server-side, fail-closed host-execution decision. Never raises."""
+    try:
+        d = _host_terminal_decide()
+        if isinstance(d, dict) and d.get("exec_enabled") is True:
+            return {"exec_enabled": True, "reason": ""}
+        reason = d.get("reason") if isinstance(d, dict) else None
+        return {"exec_enabled": False,
+                "reason": str(reason or _host_terminal_policy.REASON_SETTINGS_UNREADABLE)}
+    except Exception:
+        return {"exec_enabled": False,
+                "reason": _host_terminal_policy.REASON_SETTINGS_UNREADABLE}
+
+
+def api_terminal_run(payload: dict, trusted: bool = False) -> tuple:
     command = (payload.get("command") or "").strip()
     if not command:
         return {"error": "command is required"}, 400
     shell = payload.get("shell") or ("powershell" if sys.platform == "win32" else "bash")
-    timeout = int(payload.get("timeout", 30))
+    if not isinstance(shell, str):
+        shell = str(shell)
+    try:
+        timeout = int(payload.get("timeout", 30))
+    except (TypeError, ValueError):
+        return {"error": "timeout must be an integer number of seconds"}, 400
+
+    # 0) H01: host execution is OFF by default and has no unsandboxed fallback. The
+    #    decision is made here, on the server, before any gate/executor is touched.
+    policy = _terminal_exec_policy()
+    if not policy["exec_enabled"]:
+        r = _terminal_denied_envelope(command, shell, policy["reason"])
+        _record_terminal(r)
+        return r, 200
+    # H02: even when enabled, a page token alone never unlocks host execution.
+    if trusted is not True:
+        r = _terminal_denied_envelope(command, shell, _host_terminal_policy.REASON_UNTRUSTED)
+        _record_terminal(r)
+        return r, 200
 
     # 1) Provenance is assigned at the TRUST BOUNDARY. The transport layer already
     #    authenticated the loopback researcher UI (do_POST -> _authed + _origin)
@@ -1711,11 +1780,15 @@ def api_claude_key_save(payload: dict) -> tuple:
         return {"error": str(exc)}, 400
     test = test_connection(ks)
     if not test.get("ok") and "(401)" in str(test.get("error", "")):
-        ks.delete()                       # a key Anthropic rejects is not kept
+        ks.discard_last_save()            # a key Anthropic rejects is not kept (legacy file untouched)
         _reset_ai_service()
         return {"saved": False, "error": test["error"]}, 400
     _reset_ai_service()
-    return {"saved": True, "key_hint": key_hint, "test": test}, 200
+    # H04: tell the UI explicitly where the key went (memory-only is not persistent).
+    save_info = dict(getattr(ks, "last_save", {}) or {})
+    return {"saved": True, "key_hint": key_hint, "test": test,
+            "storage": save_info.get("storage"), "persistent": bool(save_info.get("persistent")),
+            "storage_note": save_info.get("reason", "")}, 200
 
 
 def api_claude_key_delete() -> tuple:
@@ -2162,6 +2235,7 @@ def api_program_run(payload: dict) -> tuple:
 # Parametric matchers for the live agent run routes (matched AFTER the fixed sets so
 # no existing path changes meaning).
 _RE_AGENT_RUN = re.compile(r"^/api/v7/agent/run/([^/]+)$")
+_RE_TASK_CANCEL = re.compile(r"^/api/v7/tasks/([A-Za-z0-9_\-]{1,128})/cancel$")
 _RE_AGENT_ACTION = re.compile(r"^/api/v7/agent/run/([^/]+)/(approve|deny|cancel)$")
 _RE_RS_AGENT = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})$")
 _RE_RS_AGENT_ACTION = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})/(approve|deny|cancel)$")
@@ -3499,13 +3573,24 @@ def api_finding_review(finding_id, payload):
     if not action or not isinstance(action, str):
         return {"error": "action is required"}, 400
     note = payload.get("note")
-    actor = str(payload.get("actor") or "researcher")
+    if note is not None and not isinstance(note, str):
+        return {"error": "note must be a string"}, 400
+    # H07: the decision belongs to the workspace the UI showed. If the UI says which
+    # workspace that was and it is no longer the active one, refuse instead of
+    # filing the decision under another workspace.
+    claimed_ws = payload.get("workspace_id")
+    if claimed_ws is not None and str(claimed_ws) != str(wid):
+        return {"error": "workspace changed since this finding was shown; decision not saved",
+                "code": "workspace_mismatch"}, 409
+    # H07: provenance comes from the trust boundary (the authenticated researcher UI),
+    # never from the request body, so a body cannot relabel who made the decision.
+    actor = "researcher"
     svc = _canonical_svc()
     if svc is None:
         return {"error": "canonical service offline"}, 503
     result = svc.submit_review(finding_id, action, actor=actor, note=note)
     if "error" in result:
-        return result, 400
+        return result, (409 if result.get("code") == "review_not_saved" else 400)
     return result, 200
 
 
@@ -3612,7 +3697,8 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
         except Exception as exc:
             import traceback as _tb
-            _tb.print_exc()
+            # H09: tracebacks can quote request values; print them masked.
+            print(_redact(_tb.format_exc()), file=sys.stderr)
             self.close_connection = True
             if not self._raven_responded:
                 bad_input = isinstance(exc, (TypeError, ValueError))
@@ -3686,6 +3772,13 @@ class Handler(BaseHTTPRequestHandler):
     def _send_json(self, obj, code=200):
         if not getattr(self, "_body_consumed", True):
             self.close_connection = True
+        if isinstance(obj, dict):
+            # H09: error texts are masked before they leave the process (the useful
+            # error code/message stays; only secret-looking values are replaced).
+            masked = {k: (_redact(v) if isinstance(v, str) and k in ("error", "stderr", "detail")
+                          else v) for k, v in obj.items()}
+            if masked != obj:
+                obj = masked
         body = json.dumps(obj).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
@@ -3750,6 +3843,11 @@ class Handler(BaseHTTPRequestHandler):
         tokens = self.headers.get_all("X-RAVEN-Token", [])
         return len(tokens) == 1 and secrets.compare_digest(
             tokens[0].encode("utf-8"), SESSION_TOKEN.encode("ascii"))
+
+    def _trusted_session(self):
+        """H02: True only for a valid, unexpired trusted local session header."""
+        values = self.headers.get_all(TRUSTED_SESSION_HEADER, [])
+        return len(values) == 1 and LOCAL_TRUST.verify(values[0])
 
     def _origin_allowed(self):
         origin = self.headers.get("Origin")
@@ -3873,9 +3971,9 @@ class Handler(BaseHTTPRequestHandler):
             data, code = api_toolkit_operations(_pqs(urlsplit(self.path).query))
             return self._send_json(data, code)
         if path.startswith("/api/v7/tasks/") and path.endswith("/cancel"):
-            task_id = path[len("/api/v7/tasks/"):-len("/cancel")]
-            data, code = api_tasks_cancel(task_id)
-            return self._send_json(data, code)
+            # H05: cancelling changes state, so GET/HEAD never do it. Use POST
+            # (token + Origin checked like every other state change).
+            return self._send_json({"error": "method not allowed: use POST"}, 405)
         _m_agent_run = _RE_AGENT_RUN.fullmatch(path)
         if _m_agent_run:
             data, code = api_agent_get(_m_agent_run.group(1))
@@ -4024,6 +4122,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(data, code)
         # Claude (authenticated + Origin-checked like every POST above)
         if path == "/api/v7/claude/key":
+            if not self._trusted_session():   # H02: replacing the stored key is sensitive
+                return self._send_json(_trusted_session_refusal("Saving the API key"), 403)
             data, code = api_claude_key_save(payload)
             return self._send_json(data, code)
         if path == "/api/v7/claude/key/delete":
@@ -4046,6 +4146,11 @@ class Handler(BaseHTTPRequestHandler):
         if _m_rs:
             data, code = api_ravensec_agent_action(_m_rs.group(1), _m_rs.group(2), payload)
             return self._send_json(data, code)
+        # H05: task cancellation is POST-only (authenticated + Origin-checked above).
+        _m_task_cancel = _RE_TASK_CANCEL.fullmatch(path)
+        if _m_task_cancel:
+            data, code = api_tasks_cancel(_m_task_cancel.group(1))
+            return self._send_json(data, code)
         # Offline toolkit (authenticated + Origin-checked like every POST above)
         if path == "/api/v7/toolkit/run":
             data, code = api_toolkit_run(payload)
@@ -4057,7 +4162,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(data, code)
         # ── V7 Subsystem POST routes ──────────────────────────────────────
         if path == "/api/v7/terminal/run":
-            data, code = api_terminal_run(payload)
+            data, code = api_terminal_run(payload, trusted=self._trusted_session())
             return self._send_json(data, code)
         if path == "/api/v7/terminal/cancel":
             data, code = api_terminal_cancel(payload)
@@ -4072,6 +4177,9 @@ class Handler(BaseHTTPRequestHandler):
             data, code = api_settings_update(payload)
             return self._send_json(data, code)
         if path == "/api/v7/native/select":
+            # H02/H03: loading a model file is sensitive; clearing a selection is not.
+            if payload.get("model_id") and not self._trusted_session():
+                return self._send_json(_trusted_session_refusal("Loading a native model"), 403)
             data, code = api_native_select(payload)
             return self._send_json(data, code)
         if path == "/api/v7/knowledge":
@@ -4223,7 +4331,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def log_message(self, fmt, *args):
-        print(f"[raven] {self.address_string()} {fmt % args}")
+        print(_redact(f"[raven] {self.address_string()} {fmt % args}"))
 
 
 def _reconfigure_stdout():

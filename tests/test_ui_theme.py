@@ -71,7 +71,9 @@ class WindowApiTests(unittest.TestCase):
     def test_only_public_controls_exposed(self):
         api = self._api()()
         public = sorted(n for n in dir(api) if not n.startswith("_") and callable(getattr(api, n)))
-        self.assertEqual(public, ["close_window", "minimize", "toggle_maximize"])
+        # H02: trusted_session is the one extra bridge method; it hands a trusted
+        # session only to the desktop window (empty string when no channel is open).
+        self.assertEqual(public, ["close_window", "minimize", "toggle_maximize", "trusted_session"])
 
 
 if __name__ == "__main__":

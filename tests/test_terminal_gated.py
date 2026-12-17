@@ -65,8 +65,15 @@ class _GatedBase(unittest.TestCase):
         # The live run path uses _ensure_terminal(); inject the recording executor so
         # an ALLOW never spawns a real process.
         server._TERMINAL_TOOL = TerminalTool(executor=self.rec)
+        # H01/H02 (local hardening): host execution is OFF by default and needs a
+        # trusted local session. These tests exercise the gate BEHIND that switch,
+        # so they simulate the opted-in + trusted case explicitly; the default-off
+        # behaviour is covered by tests/security_local/test_h01_terminal_default_off.py.
+        self._saved_decide = server._host_terminal_decide
+        server._host_terminal_decide = lambda: {"exec_enabled": True, "reason": ""}
 
     def tearDown(self):
+        server._host_terminal_decide = self._saved_decide
         for n, v in self._saved.items():
             setattr(server, n, v)
         PolicyGate._reset_emergency_stop_for_test()
@@ -74,7 +81,7 @@ class _GatedBase(unittest.TestCase):
 
 class AllowPath(_GatedBase):
     def test_allow_routes_through_executor_with_researcher_provenance(self):
-        data, code = server.api_terminal_run({"command": "echo hi", "shell": "powershell"})
+        data, code = server.api_terminal_run({"command": "echo hi", "shell": "powershell"}, trusted=True)
         self.assertEqual(code, 200)
         self.assertFalse(data["blocked"])
         self.assertEqual(len(self.rec.specs), 1)
@@ -89,7 +96,7 @@ class AllowPath(_GatedBase):
         # — the stamped actor stays the boundary-derived RESEARCHER, never body-chosen.
         data, code = server.api_terminal_run({
             "command": "echo hi", "shell": "powershell",
-            "actor": "PROGRAM_AGENT", "provenance": "SYSTEM"})
+            "actor": "PROGRAM_AGENT", "provenance": "SYSTEM"}, trusted=True)
         self.assertEqual(code, 200)
         self.assertEqual(self.rec.specs[0].actor, ActorKind.RESEARCHER)
 
@@ -97,7 +104,7 @@ class AllowPath(_GatedBase):
 class RefusalPaths(_GatedBase):
     def test_emergency_stop_refuses_and_nothing_spawns(self):
         PolicyGate.trigger_emergency_stop()
-        data, code = server.api_terminal_run({"command": "echo hi", "shell": "powershell"})
+        data, code = server.api_terminal_run({"command": "echo hi", "shell": "powershell"}, trusted=True)
         self.assertEqual(code, 200)
         self.assertTrue(data["blocked"])
         self.assertEqual(self.rec.specs, [], "no spawn under emergency stop")
@@ -106,13 +113,13 @@ class RefusalPaths(_GatedBase):
                                      "duration_ms", "timed_out", "blocked", "shell"})
 
     def test_disallowed_shell_refused_without_spawn(self):
-        data, code = server.api_terminal_run({"command": "echo hi", "shell": "ruby"})
+        data, code = server.api_terminal_run({"command": "echo hi", "shell": "ruby"}, trusted=True)
         self.assertEqual(code, 200)
         self.assertTrue(data["blocked"])
         self.assertEqual(self.rec.specs, [], "disallowed shell must not spawn")
 
     def test_empty_command_is_400(self):
-        data, code = server.api_terminal_run({"command": "   "})
+        data, code = server.api_terminal_run({"command": "   "}, trusted=True)
         self.assertEqual(code, 400)
         self.assertIn("error", data)
 

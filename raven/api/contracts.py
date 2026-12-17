@@ -100,7 +100,9 @@ CONTRACTS = {
         },
     ),
     "GET /api/v7/terminal/status": _c(
-        required=("available", "shells", "default_shell", "history_count"),
+        # H01/H02: the server's real exec decision and whether a trusted channel exists.
+        required=("available", "shells", "default_shell", "history_count",
+                  "exec_enabled", "exec_disabled_reason", "trusted_channel"),
         nested={"shells": _c(required=("powershell", "bash", "cmd"))},
     ),
     "GET /api/v7/terminal/history": _c(

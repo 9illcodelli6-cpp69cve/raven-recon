@@ -92,6 +92,18 @@ class _WindowApi:
         if self._window is not None:
             self._window.destroy()
 
+    def trusted_session(self):
+        """H02: issue a short-lived trusted local session to THIS window's page.
+
+        Reachable only through pywebview's private bridge, never over HTTP, so a
+        process that merely fetches the page cannot obtain one. Returns "" when the
+        server has no trusted channel registered."""
+        try:
+            from raven.api.server import LOCAL_TRUST
+            return LOCAL_TRUST.issue() or ""
+        except Exception:
+            return ""
+
 
 def _open_native_window(url: str, args) -> None:
     """Open the pywebview window; raises if no native backend is usable."""
@@ -110,6 +122,9 @@ def _open_native_window(url: str, args) -> None:
                                    min_size=(1024, 640), background_color="#030206",
                                    js_api=api)
     api._bind(window)
+    # H02: this process now has a private channel to its own window's page.
+    from raven.api.server import LOCAL_TRUST
+    LOCAL_TRUST.register_channel()
     start_kwargs = {"debug": bool(args.debug)}
     if args.gui:
         start_kwargs["gui"] = args.gui
@@ -149,6 +164,11 @@ def main(argv=None):
             except Exception as exc:
                 # No pywebview / no GTK-WebKit or Qt backend: say why, then use the
                 # browser so the app is still usable.
+                try:   # H02: no window, so no trusted channel in browser mode
+                    from raven.api.server import LOCAL_TRUST
+                    LOCAL_TRUST.unregister_channel()
+                except Exception:
+                    pass
                 print(f"Native window unavailable ({type(exc).__name__}: {exc}); "
                       f"falling back to the default browser.", file=sys.stderr, flush=True)
                 if sys.platform.startswith("linux"):

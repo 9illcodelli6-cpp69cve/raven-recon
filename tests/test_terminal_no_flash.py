@@ -47,7 +47,8 @@ class StatusNoFlash(unittest.TestCase):
             which=lambda s: r"C:\fake\%s.exe" % s, prober=spy))
         for _ in range(25):
             t = server.api_terminal_status()
-        self.assertEqual(set(t), {"available", "shells", "default_shell", "history_count"})
+        self.assertEqual(set(t), {"available", "shells", "default_shell", "history_count",
+                                  "exec_enabled", "exec_disabled_reason", "trusted_channel"})  # H01
         self.assertEqual(set(t["shells"]), {"powershell", "bash", "cmd"})
         self.assertEqual(spy.calls, [], "which-resolved shells must never spawn a probe")
 

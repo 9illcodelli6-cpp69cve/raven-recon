@@ -1613,12 +1613,20 @@ if(BACKEND){
  document.querySelectorAll('.ws-opt[data-ws]').forEach(option=>{option.style.display='none';});
  liveMode=true;updateLiveReadiness();
  {const lt=document.getElementById('l');if(lt)lt.textContent='LIVE · connected to the RAVEN backend';logs.length=0;logs.push([new Date().toTimeString().slice(0,8),'LIVE · connected to the RAVEN backend']);}
+ /* H02: trusted session from the desktop window's private bridge; '' in browser mode. */
+ let ravenTrustedP=null;
+ const ravenTrustedSession=function(){if(ravenTrustedP)return ravenTrustedP;ravenTrustedP=new Promise(res=>{let done=false;const fin=v=>{if(!done){done=true;res(typeof v==='string'?v:'');}};
+   const ask=()=>{try{window.pywebview.api.trusted_session().then(fin,()=>fin(''));}catch(e){fin('');}};
+   if(window.pywebview&&window.pywebview.api&&window.pywebview.api.trusted_session)ask();
+   else{window.addEventListener('pywebviewready',()=>{if(window.pywebview&&window.pywebview.api&&window.pywebview.api.trusted_session)ask();else fin('');});setTimeout(()=>fin(''),1500);}});return ravenTrustedP;};
  /* attach the same-origin session token to every /api request (CSRF defence) */
  const _origFetch=window.fetch.bind(window);
  window.fetch=async function(u,o){o=o||{};const outbound=typeof u==='string'&&/^\/api\/(send|collect|access-check|xss-check)(?:\?|$)/.test(u);const generation=workspaceGeneration;
   // Refused BEFORE any I/O: tag it so callers (Intruder) never count it as a sent request.
   if(outbound&&liveReadinessMessage()){const refused=new Error(liveReadinessMessage());refused.ravenNotSent=true;throw refused;}
   if(typeof u==='string'&&u.indexOf('/api/')===0){o.headers=Object.assign({},o.headers,{'X-RAVEN-Token':window.RAVEN_TOKEN||''});}
+  /* H02: sensitive routes also carry a trusted session from the desktop bridge (none in browser mode). */
+  if(typeof u==='string'&&/^\/api\/v7\/(terminal\/run|claude\/key|native\/select)(?:\?|$)/.test(u)){const ts=await ravenTrustedSession();if(ts)o.headers=Object.assign({},o.headers,{'X-RAVEN-Trusted-Session':ts});}
   const response=await _origFetch(u,o);if(outbound){const read=response.json.bind(response);response.json=async()=>{const data=await read();if(generation!==workspaceGeneration)throw new Error('Workspace changed; the earlier response is not shown here.');return data;};}return response;};
  /* LIVE indicator injected into the topbar */
  const tb=document.querySelector('.topbar');if(tb){const pill=document.createElement('div');
@@ -1750,12 +1758,12 @@ if(BACKEND){
  function renderAssets(list){const tb=document.getElementById('rows');tb.innerHTML='';
   if(!list.length){tb.innerHTML='<tr><td colspan="6" class="server" style="padding:18px">No assets yet — press <b style="color:var(--cyan)">Run collection</b> or add a target.</td></tr>';return;}
   list.forEach(a=>{const p=a.probe||{};const st=p.status;const tier=tierOf(a.score);const tr=document.createElement('tr');
-   tr.innerHTML=`<td><span class="score ${tier}">${a.score}</span></td><td><span class="host">${HX(a.host)}</span></td><td><span class="status ${sclassOf(st)}">${st==null?(p.error?'ERR':'—'):st}</span></td><td class="title-cell">${HX((p.title||'').slice(0,60))}</td><td><span class="server">${HX((p.server||'').slice(0,22))}</span></td><td><div class="chips">${chipsHtml(a.reasons)}</div></td>`;
+   tr.innerHTML=`<td><span class="score ${tier}">${HX(a.score)}</span></td><td><span class="host">${HX(a.host)}</span></td><td><span class="status ${sclassOf(st)}">${st==null?(p.error?'ERR':'—'):HX(st)}</span></td><td class="title-cell">${HX((p.title||'').slice(0,60))}</td><td><span class="server">${HX((p.server||'').slice(0,22))}</span></td><td><div class="chips">${chipsHtml(a.reasons)}</div></td>`;
    tr.addEventListener('click',()=>openDrawer({host:a.host,tier,score:a.score,status:st==null?'—':st,sclass:sclassOf(st),server:p.server||'—',title:p.title||'',ev:{first:a.first_seen||'',source:(a.sources||[]).join(', '),hash:p.body_hash||'—',ms:p.elapsed_ms||0},signals:(a.reasons||[]).map(r=>[REASONCLS[r]||'api',r]),chain:[p.final_url||('https://'+a.host+'/')],note:p.error?('probe error: '+p.error):''}));
    tb.appendChild(tr);});}
  function renderUrls(list){const tb=document.getElementById('rows-ep');tb.innerHTML='';
   if(!list.length){tb.innerHTML='<tr><td colspan="4" class="server" style="padding:18px">No endpoints yet — enable <b style="color:var(--cyan)">Read linked JS</b> and run collection.</td></tr>';return;}
-  list.forEach(u=>{const tr=document.createElement('tr');tr.innerHTML=`<td><span class="score ${tierOf(u.score)}">${u.score}</span></td><td><span class="url">${HX(u.url)}</span></td><td><span class="fam">${HX(u.family)}</span></td><td><span class="server">${HX((u.sources||[]).join(', '))}</span></td>`;tb.appendChild(tr);});}
+  list.forEach(u=>{const tr=document.createElement('tr');tr.innerHTML=`<td><span class="score ${tierOf(u.score)}">${HX(u.score)}</span></td><td><span class="url">${HX(u.url)}</span></td><td><span class="fam">${HX(u.family)}</span></td><td><span class="server">${HX((u.sources||[]).join(', '))}</span></td>`;tb.appendChild(tr);});}
  function renderChanges(list){const tl=document.getElementById('timeline');tl.innerHTML='';
   if(!list.length){tl.innerHTML='<div class="server" style="padding:14px">No changes recorded yet.</div>';return;}
   list.forEach((c,i)=>{const kind=/new/i.test(c.kind)?'new':'chg';const d=document.createElement('div');d.className='tl';d.innerHTML=`<div class="tl-rail"><span class="tl-node ${kind}"></span>${i<list.length-1?'<span class="tl-line"></span>':''}</div><div class="tl-body"><span class="tl-kind ${kind}">${HX(String(c.kind||'').toUpperCase())}</span><div class="tl-val">${HX(c.value)}</div><div class="tl-det">${HX(c.detail||'')} · run #${HX(c.run_id)}</div></div>`;tl.appendChild(d);});}
@@ -1787,8 +1795,8 @@ if(BACKEND){
    if(sd){let bud='';const wb=stats.workspace_budgets||{};
      for(const k in wb){const u=wb[k].used||0,l=wb[k].limit||0,name=k.split(/[\\\/]/).pop();
        const col=u>=l?'var(--magenta)':u>=l*0.8?'var(--amber)':'var(--text-2)';
-       bud+=`<span title="${HX(k)}">budget <b style="color:${col}">${u}/${l}</b> <span style="color:var(--text-3)">${HX(name)}</span></span>`;}
-     sd.innerHTML=`<span>workers <b>${stats.workers||0}</b></span><span>queued <b>${stats.queued||0}</b>/${stats.max_pending||0}</span><span>running <b>${by.RUNNING||0}</b></span><span>done <b>${by.DONE||0}</b></span><span>failed <b>${by.FAILED||0}</b></span>${bud}`;}
+       bud+=`<span title="${HX(k)}">budget <b style="color:${col}">${HX(u)}/${HX(l)}</b> <span style="color:var(--text-3)">${HX(name)}</span></span>`;}
+     sd.innerHTML=`<span>workers <b>${HX(stats.workers||0)}</b></span><span>queued <b>${HX(stats.queued||0)}</b>/${HX(stats.max_pending||0)}</span><span>running <b>${HX(by.RUNNING||0)}</b></span><span>done <b>${HX(by.DONE||0)}</b></span><span>failed <b>${HX(by.FAILED||0)}</b></span>${bud}`;}
    const banner=document.getElementById('tcBanner');
    if(banner){if(stats.emergency_stopped){banner.style.display='block';banner.style.cssText='display:block;margin-bottom:12px;padding:11px 15px;clip-path:var(--clip-s);background:rgba(255,42,109,.12);border:1px solid rgba(255,42,109,.4);color:#fff;font-family:var(--font-mono);font-size:12px';
        banner.innerHTML='◼ EMERGENCY STOP — new API target requests and collections are refused. Already admitted requests may finish. Cancelled work will not restart. <button class="tc-btn" id="tcResume" style="margin-left:10px">Allow new requests</button>';
@@ -1846,7 +1854,7 @@ if(BACKEND){
    openTerm();tprint(`<span class="cy">▸ collection queued</span> · passive=${passive} · probe=${probe} <span class="d3">(track it in Task Center)</span>`);nb.disabled=true;
    try{const sub=await fetch('/api/collect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passive,probe,discover:probe})}).then(x=>x.json());
      if(!sub.job_id){tprint('<span class="rd">collection was not queued</span>');nb.disabled=false;return;}
-     tprint(`<span class="d3">[job ${sub.job_id}]</span> queued`);refreshTasks();
+     tprint(`<span class="d3">[job ${HX(sub.job_id)}]</span> queued`);refreshTasks();
      let shown=[],job=null;
      while(true){await new Promise(r=>setTimeout(r,900));
        job=await getJSON('jobs/'+sub.job_id);if(!job||job.error)break;
@@ -1888,8 +1896,10 @@ if(BACKEND){
  /* Real shell for the integrated terminal (replaces the demo virtual filesystem).
     Runs through POST /api/v7/terminal/run — the same capability-gated, loopback +
     token protected route as RAVEN OS → Terminal. Output is escaped before display. */
- let ravenShellName='bash';
- fetch('/api/v7/terminal/status').then(r=>r.json()).then(d=>{if(d&&d.default_shell)ravenShellName=d.default_shell;}).catch(()=>{});
+ let ravenShellName='bash',ravenShellExec=false,ravenShellReason='checking…';
+ /* H01: the server decides; show its real state instead of promising a shell. */
+ fetch('/api/v7/terminal/status').then(r=>r.json()).then(d=>{if(d&&d.default_shell)ravenShellName=d.default_shell;ravenShellExec=!!(d&&d.exec_enabled===true);ravenShellReason=String((d&&d.exec_disabled_reason)||'');
+   if(!ravenShellExec)tprint(`<span class="am">host shell disabled</span> <span class="tx">${HX(ravenShellReason)}</span>`);}).catch(()=>{});
  window.ravenRealShell=async function(cmd){
   try{const r=await fetch('/api/v7/terminal/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command:cmd,shell:ravenShellName,timeout:60})});
    const d=await r.json();
@@ -1899,12 +1909,12 @@ if(BACKEND){
    if(d.timed_out)tprint('<span class="am">⏱ timed out</span>');else if(d.exit_code)tprint(`<span class="d3">exit ${HX(d.exit_code)}</span>`);
   }catch(e){tprint(`<span class="rd">shell error: ${HX(e.message)}</span>`);}};
  {const ps=document.getElementById('termPs');if(ps)ps.textContent='raven$';}
- CMDS.help=function(){return['<span class="cy">real shell</span>  any command runs in '+HX(ravenShellName)+' on this machine (60 s limit; each command is a fresh shell — chain with &amp;&amp;, cd does not persist)',
+ CMDS.help=function(){return[(ravenShellExec?'<span class="cy">real shell</span>  commands run in '+HX(ravenShellName)+' inside the sandbox (60 s limit; each command is a fresh shell)':'<span class="am">host shell</span>  disabled by the server: '+HX(ravenShellReason)),
    '<span class="cy">curl</span>        curl [-X METHOD] &lt;url&gt; — sent through RAVEN\'s scope-aware sender (blocked if out of scope)',
    '<span class="cy">raven scan</span>  run a real collection for the active workspace',
    '<span class="am">note</span>        other tools you run here (httpx, nuclei…) are NOT scope-checked by RAVEN — keep them in scope yourself',
    '<span class="cy">misc</span>        clear · help'];};
- tprint('<span class="cy">hacker@raven</span> — <span class="ac">real shell</span> · curl is scope-aware · type <span class="ac">help</span>');
+ tprint('<span class="cy">hacker@raven</span> — curl is scope-aware · type <span class="ac">help</span>');
  tprint('<span class="ac">●</span> connected to RAVEN local backend · Repeater / Intruder / curl are <span class="cy">LIVE</span>');
 }
 
@@ -2006,7 +2016,7 @@ const getJ=url=>fetch(url).then(r=>r.json());
 const postJ=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
 
 /* ---------- FINDINGS CENTER (V5-21, V5-22, V5-23, V5-24, V5-25) ---------- */
-let v5FSelected=null,v5FList=[];
+let v5FSelected=null,v5FList=[],v5FSelectedWs=null,v5FSelectedGen=-1;
 function renderFindings(list){
   const tb=document.getElementById('v5FBody');
   const n=document.getElementById('v5FN');
@@ -2030,7 +2040,7 @@ function renderFindings(list){
     tr.style.cursor='pointer';
     if(v5FSelected===f.id)tr.style.background='rgba(5,217,232,.06)';
     tr.innerHTML=`<td><span class="status ${rsClass}">${HX(f.review_status||'new')}</span></td><td><span class="status ${svClass}">${HX(f.severity||'info')}</span></td><td>${HX((f.title||'').slice(0,80))}</td><td><span class="host">${HX((f.url||'').slice(0,60))}</span></td><td class="server">${HX((f.created_at||'').replace('T',' ').slice(0,16))}</td>`;
-    tr.addEventListener('click',()=>{v5FSelected=f.id;loadFindingDetail(f);highlightFinding(f.id);});
+    tr.addEventListener('click',()=>{v5FSelected=f.id;v5FSelectedWs=(f.workspace_id==null?null:String(f.workspace_id));v5FSelectedGen=workspaceGeneration;loadFindingDetail(f);highlightFinding(f.id);});
     tb.appendChild(tr);
   });
 }
@@ -2129,10 +2139,14 @@ document.querySelectorAll('[data-rv]').forEach(btn=>btn.addEventListener('click'
   const action=btn.dataset.rv;
   const note=(document.getElementById('v5FDNote').value||'').trim();
   const out=document.getElementById('v5FDReviewOut');
+  /* H07: a decision is only sent for the workspace the finding was shown in. */
+  if(v5FSelectedGen!==workspaceGeneration){out.textContent='Workspace changed since this finding was opened; decision not sent. Reopen the finding.';return;}
   out.textContent='submitting…';
+  const sentGen=workspaceGeneration;
   try{
-    const body={action};if(note)body.note=note;
+    const body={action};if(note)body.note=note;if(v5FSelectedWs)body.workspace_id=v5FSelectedWs;
     const r=await postJ('/api/findings/'+encodeURIComponent(v5FSelected)+'/review',body);
+    if(sentGen!==workspaceGeneration){out.textContent='Workspace changed while saving; check the finding in its own workspace.';return;}
     if(r.ok){out.innerHTML='<span style="color:var(--cyan)">✓ review_status: '+HX(r.review_status)+' · verification_status: '+HX(r.verification_status)+'</span>';}
     else{out.innerHTML='<span style="color:var(--magenta)">'+HX(r.error||'unknown error')+'</span>';}
     loadFindings();
