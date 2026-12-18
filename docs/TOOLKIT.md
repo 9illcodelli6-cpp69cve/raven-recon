@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (83) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (88) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (245) | Implemented and tested. Every module below is reachable as one or more operations: 133 analyzers, 29 importers, 50 reportkit, 33 reqlab. |
+| Built-in operations (250) | Implemented and tested. Every module below is reachable as one or more operations: 138 analyzers, 29 importers, 50 reportkit, 33 reqlab. |
 
 ## Design rules
 
@@ -93,6 +93,11 @@ by hand, with evidence, before it becomes a finding or a report.
 | `upload_review` | Upload and download handling in captured exchanges: declared type, extension and magic bytes, where the file is stored and how it is served. |
 | `evm_abi` | Contract surface from ABI JSON with selectors (pure-Python Keccak-256), selector clashes between two ABIs and an upgrade diff. No calldata, no chain access. |
 | `storage_layout` | Slot map and upgrade diff of compiler storage-layout JSON: shifted or retyped variables, packing changes, gap arithmetic. |
+| `request_smuggling` | HTTP/1.x request-framing review of a raw captured request: conflicting or obfuscated Content-Length and Transfer-Encoding, ambiguous chunked framing, header oddities. Flags framing to confirm by hand; never builds a smuggling payload. |
+| `race_conditions` | TOCTOU and race review over captured requests: repeated state-changing calls, missing idempotency key or nonce, single-use operations worth a parallel-submission review. Sends and submits nothing. |
+| `ssrf_surface` | SSRF review surface from captured requests: inputs whose name or value looks like a URL, host or internal address. Flags your own captured inputs; never emits a URL to try. |
+| `deserialization_sinks` | Detection-only catalogue of serialized-object markers (Java, PHP, Python pickle, .NET, Ruby Marshal, Node) by shape, with where each sat. Never deserializes; no gadget chains or payloads. |
+| `auth_tokens` | Review of auth, reset, verify and session token hygiene: tokens in URLs, low-entropy or sequential reset tokens (a heuristic), reuse across requests, missing expiry. Token values are redacted. |
 
 ### Importers (`raven.importers`)
 
@@ -213,6 +218,7 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_hunt_web3` | `analyzers` | 12 | EVM ABI surface, storage layout |
 | `ops_hunt_report` | `reportkit` | 17 | hunt coverage ledger, proof-of-concept scaffold, work log |
 | `ops_hunt_poc` | `reportkit`, `reqlab` | 6 | HTTP reproduction, Foundry scaffold and catalogue, impact + CVSS, full PoC package, report draft |
+| `ops_hunt_vulns` | `analyzers` | 5 | request-smuggling framing, race/TOCTOU, SSRF surface, deserialization markers, auth-token hygiene |
 | `ops_hunt_upload` | `analyzers` | 3 | upload and download review |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
