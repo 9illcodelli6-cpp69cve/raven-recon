@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (67) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (78) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (186) | Implemented and tested. Every module below is reachable as one or more operations: 97 analyzers, 29 importers, 28 reportkit, 32 reqlab. |
+| Built-in operations (239) | Implemented and tested. Every module below is reachable as one or more operations: 133 analyzers, 29 importers, 45 reportkit, 32 reqlab. |
 
 ## Design rules
 
@@ -85,6 +85,14 @@ by hand, with evidence, before it becomes a finding or a report.
 | `iac_review` | Review of Dockerfile, compose, Kubernetes, Terraform and env file text. |
 | `ci_workflow` | Review of GitHub Actions and GitLab CI workflow text. |
 | `dependency_manifest` | Review of dependency manifests and lock files, an inventory and a CycloneDX document. It has no advisory data and never says a package is vulnerable. |
+| `authz_matrix` | Captures of the same requests under several of your own test identities, lined up as a matrix with ranked review candidates and coverage gaps. Identical bodies never prove a flaw. |
+| `id_patterns` | Kind of an object identifier (integer, UUID version, ULID, ObjectId, Snowflake, KSUID and others), what its format encodes and a predictability label. It never generates identifiers. |
+| `reflection_map` | Where each request input comes back in a captured response and in which output context. Harmless tracing markers only; no payloads. |
+| `mass_assignment` | Object properties sent in write requests against properties returned, per resource, with review classes for privilege, ownership, state and money fields. |
+| `shadow_api` | Documented API (OpenAPI or a path list) against observed traffic: undocumented endpoints, method gaps, version siblings, parameter gaps, coverage still to test. |
+| `upload_review` | Upload and download handling in captured exchanges: declared type, extension and magic bytes, where the file is stored and how it is served. |
+| `evm_abi` | Contract surface from ABI JSON with selectors (pure-Python Keccak-256), selector clashes between two ABIs and an upgrade diff. No calldata, no chain access. |
+| `storage_layout` | Slot map and upgrade diff of compiler storage-layout JSON: shifted or retyped variables, packing changes, gap arithmetic. |
 
 ### Importers (`raven.importers`)
 
@@ -118,6 +126,9 @@ headers are masked when a request is displayed or exported.
 | `tracker` | Tracker for your own submitted reports: lifecycle, timeline, metrics, follow-up drafts. |
 | `evidence_pack` | One finding's evidence as a redacted bundle: manifest, in-memory zip archive, verifier, preflight check list, Markdown index. Nothing is written to disk. |
 | `program_policy` | A program's policy text into a structured summary: assets, exclusions, testing rules, open questions. Unclear wording stays undetermined and a scope proposal is never applied. |
+| `hunt_coverage` | Ledger of which review classes you examined on which surface item (50 built-in classes). "Nothing found" needs a note, and a conclusion is not ready while high-priority cells are untested. |
+| `poc_scaffold` | Redacted steps to reproduce from your captured requests and an empty Foundry test skeleton, for a finding you already verified by hand. Text only; nothing is sent or run. |
+| `worklog` | Append-only engagement work log with a sha256 chain, per-day Markdown, summary and a hand-off note. Stores nothing and never reads the clock. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -192,6 +203,11 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_extra_analyzers` | `analyzers` | 18 | IaC review, CI workflows, dependency manifests, HTML intel, WebSocket inspection |
 | `ops_extra_importers` | `importers`, `reportkit` | 13 | scanner reports, proto and gRPC, WSDL and WADL, evidence pack |
 | `ops_extra_report` | `reportkit`, `reqlab` | 12 | program policy, assertions, collections |
+| `ops_hunt_access` | `analyzers` | 12 | access-control matrix, identifier patterns, object property gaps |
+| `ops_hunt_surface` | `analyzers` | 9 | reflection map, documented versus observed API |
+| `ops_hunt_web3` | `analyzers` | 12 | EVM ABI surface, storage layout |
+| `ops_hunt_report` | `reportkit` | 17 | hunt coverage ledger, proof-of-concept scaffold, work log |
+| `ops_hunt_upload` | `analyzers` | 3 | upload and download review |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
@@ -218,6 +234,21 @@ Rules every operation keeps:
 - `reportkit.evidence_pack_build` returns the archive as base64 text up to a size cap, otherwise
   the manifest and index only. `importers.proto_decode_*` mask credential-shaped values, best
   effort: a short secret in an unnamed field is not recognised.
+- `analyzers.authz_matrix_*`, `analyzers.id_patterns_*`, `analyzers.mass_assignment_*`,
+  `analyzers.reflection_map_*`, `analyzers.shadow_api_*` and `analyzers.upload_review_*` only
+  line up captures you paste in. They build no requests, hold no payloads and generate no
+  identifiers; every result is a review candidate with a note on what the measurement cannot
+  show.
+- `analyzers.evm_abi_*` and `analyzers.storage_layout_*` read ABI and storage-layout JSON you
+  produced locally. They never talk to a chain and never build a transaction or calldata;
+  `evm_abi_lookup` reads the 4-byte selector only.
+- `reportkit.hunt_coverage_*` and `reportkit.worklog_*` take the current ledger or log as a
+  parameter and return the updated one. Saving it is up to you. A time comes from `when` or
+  from the context, never from a guess.
+- `reportkit.poc_scaffold_*` return text for a human reader. Credentials become named
+  placeholders, an out-of-scope host is left out when a scope is set, and the Foundry skeleton
+  has TODO sections only and no broadcast calls. Redaction is best effort: read the text before
+  you paste it into a report.
 
 ## Command line
 

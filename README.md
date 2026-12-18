@@ -49,7 +49,7 @@ a local web UI, or in the terminal.
 | **Findings & evidence** | Candidate findings with evidence links, review workflow, Markdown workspace report export. |
 | **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **every request to a target and every command waits for your Approve**. Loads RAVEN's testing playbooks (API recon, API security, recon breadth, code audit, patch diff, PHP LFI, browser testing). |
 | **AI chat & terminal** | Ask questions, get payloads and code (`raven-sec` in the terminal). |
-| **Offline toolkit** | 67 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
+| **Offline toolkit** | 78 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
 | **Safety** | Emergency Stop, per-run budget and rate limits, offline command sandbox on Linux, encrypted API key, local-only data. |
 
 ---
@@ -199,7 +199,7 @@ Claude. Details and the advanced built-in RAVEN-Sec model: [`docs/LOCAL_AI.md`](
 
 ## Offline toolkit
 
-A library of 67 standard-library Python modules for working on data you already hold: a
+A library of 78 standard-library Python modules for working on data you already hold: a
 captured response, a HAR file, a JavaScript bundle, a certificate, a scope page, a report
 draft. **No module sends traffic or contacts a target.** What they produce are review
 signals for you to confirm, not vulnerability verdicts. Full reference:
@@ -207,9 +207,9 @@ signals for you to confirm, not vulnerability verdicts. Full reference:
 
 | Package | Modules | Examples |
 |---|---|---|
-| `raven/analyzers/` | 40 | security headers, CSP, cookies, CORS, caching, redirects, secrets and personal data in responses, JWT, OAuth/OIDC, SAML, X.509, JavaScript endpoints and source maps, DOM sinks, GraphQL, API shape, endpoint map, surface diff, WAF and technology fingerprints, takeover indicators, DNS mail records, mobile manifests, Solidity lint, word lists, de-duplication, saved HTML pages, captured WebSocket traffic, IaC files, CI workflows, dependency manifests |
+| `raven/analyzers/` | 48 | security headers, CSP, cookies, CORS, caching, redirects, secrets and personal data in responses, JWT, OAuth/OIDC, SAML, X.509, JavaScript endpoints and source maps, DOM sinks, GraphQL, API shape, endpoint map, surface diff, WAF and technology fingerprints, takeover indicators, DNS mail records, mobile manifests, Solidity lint, word lists, de-duplication, saved HTML pages, captured WebSocket traffic, IaC files, CI workflows, dependency manifests, access-control matrix across your own test identities, identifier patterns, input reflection map, object property gaps, documented versus observed API, upload and download handling, EVM ABI surface, storage layout diff |
 | `raven/importers/` | 11 | OpenAPI/Swagger, GraphQL SDL, HAR, Postman, Insomnia, Bruno, `.http` files, Burp XML, recon tool output, published program scope, saved scanner reports, proto and gRPC definitions, WSDL and WADL |
-| `raven/reportkit/` | 8 | CVSS calculator, weakness taxonomy, report drafts, pre-submission self-triage, export (SARIF, CSV, JSON, Markdown, HTML, JUnit), tracker for your own reports, redacted evidence packs, program policy reader |
+| `raven/reportkit/` | 11 | CVSS calculator, weakness taxonomy, report drafts, pre-submission self-triage, export (SARIF, CSV, JSON, Markdown, HTML, JUnit), tracker for your own reports, redacted evidence packs, program policy reader, hunt coverage ledger, proof-of-concept scaffold, engagement work log |
 | `raven/reqlab/` | 8 | raw HTTP parsing, curl conversion, encoders and smart decode, response variables, token sequencer, response diff, response assertions, request draft collections |
 
 Use a module from Python today:
@@ -232,7 +232,7 @@ A registry (`raven/toolkit/`) gives the toolkit one front door on four surfaces:
 | Web UI | **Toolkit** entry in the sidebar |
 | AI agent | `toolkit_list` and `toolkit_run`: local and read-only, so they need no approval and cannot reach a target |
 
-All 67 modules are registered as **186 operations** (97 analyzers, 29 importers, 28 reportkit,
+All 78 modules are registered as **239 operations** (133 analyzers, 29 importers, 45 reportkit,
 32 reqlab). Each one ships a runnable example:
 
 ```bash
@@ -310,7 +310,7 @@ raven/            application code (API server, recon engine, scope, runtime, AI
   claude/         Claude integration (key store, client, agent loop, tools, chat)
   analyzers/      offline toolkit: passive analyzers over captured data
   importers/      offline toolkit: OpenAPI, HAR, Postman, Burp, scanner report, proto, WSDL, scope importers
-  reportkit/      offline toolkit: CVSS, taxonomy, report drafts, export, tracker, evidence packs, policy reader
+  reportkit/      offline toolkit: CVSS, taxonomy, report drafts, export, tracker, evidence packs, policy reader, coverage ledger, PoC scaffold, work log
   reqlab/         offline toolkit: raw HTTP, curl, encoders, variables, diff, assertions, collections
   toolkit/        toolkit registry and the `raven toolkit` command line
   skills/         testing playbooks loaded by the agent
