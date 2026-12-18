@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (88) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (93) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (250) | Implemented and tested. Every module below is reachable as one or more operations: 138 analyzers, 29 importers, 50 reportkit, 33 reqlab. |
+| Built-in operations (255) | Implemented and tested. Every module below is reachable as one or more operations: 143 analyzers, 29 importers, 50 reportkit, 33 reqlab. |
 
 ## Design rules
 
@@ -98,6 +98,11 @@ by hand, with evidence, before it becomes a finding or a report.
 | `ssrf_surface` | SSRF review surface from captured requests: inputs whose name or value looks like a URL, host or internal address. Flags your own captured inputs; never emits a URL to try. |
 | `deserialization_sinks` | Detection-only catalogue of serialized-object markers (Java, PHP, Python pickle, .NET, Ruby Marshal, Node) by shape, with where each sat. Never deserializes; no gadget chains or payloads. |
 | `auth_tokens` | Review of auth, reset, verify and session token hygiene: tokens in URLs, low-entropy or sequential reset tokens (a heuristic), reuse across requests, missing expiry. Token values are redacted. |
+| `path_traversal` | Path-traversal and local-file-inclusion review surface of captured requests: dot-dot, encoded and absolute-path shapes, stream wrappers, null-byte tricks and path-named inputs. Flags your own captured inputs; never reads a file or emits a path to try. |
+| `xxe_surface` | XXE review surface: XML-accepting bodies and fields, DOCTYPE, ENTITY, SYSTEM/PUBLIC and XInclude markers by shape, and echoed content. No XML is parsed and nothing is fetched. |
+| `csrf_review` | CSRF-defence review of state-changing requests with no visible anti-CSRF token, read against SameSite cookie attributes and Origin/Referer. Flags defences to confirm by hand; builds no cross-site request. |
+| `host_header` | Host-header and routing-trust review: Host mismatch, duplicate Host, `X-Forwarded-*`/`Forwarded`/`X-Rewrite-URL`, and host reflected in `Location` or body. Reads your own captures; sends nothing. |
+| `nosql_surface` | NoSQL-operator review surface: bracketed `field[$op]`, operator objects where a scalar is expected, operator-keyed documents and `$where` server-side JavaScript, by shape. Flags inputs to confirm; runs no query. |
 
 ### Importers (`raven.importers`)
 
@@ -219,6 +224,7 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_hunt_report` | `reportkit` | 17 | hunt coverage ledger, proof-of-concept scaffold, work log |
 | `ops_hunt_poc` | `reportkit`, `reqlab` | 6 | HTTP reproduction, Foundry scaffold and catalogue, impact + CVSS, full PoC package, report draft |
 | `ops_hunt_vulns` | `analyzers` | 5 | request-smuggling framing, race/TOCTOU, SSRF surface, deserialization markers, auth-token hygiene |
+| `ops_hunt_web` | `analyzers` | 5 | path traversal/LFI, XXE surface, CSRF defence, host-header trust, NoSQL-operator surface |
 | `ops_hunt_upload` | `analyzers` | 3 | upload and download review |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,

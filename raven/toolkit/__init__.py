@@ -84,6 +84,7 @@ BUILTIN_MODULES: Tuple[str, ...] = (
     "ops_hunt_upload",
     "ops_hunt_poc",
     "ops_hunt_vulns",
+    "ops_hunt_web",
 )
 
 
