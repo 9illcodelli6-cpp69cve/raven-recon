@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (78) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (83) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (239) | Implemented and tested. Every module below is reachable as one or more operations: 133 analyzers, 29 importers, 45 reportkit, 32 reqlab. |
+| Built-in operations (245) | Implemented and tested. Every module below is reachable as one or more operations: 133 analyzers, 29 importers, 50 reportkit, 33 reqlab. |
 
 ## Design rules
 
@@ -129,6 +129,10 @@ headers are masked when a request is displayed or exported.
 | `hunt_coverage` | Ledger of which review classes you examined on which surface item (50 built-in classes). "Nothing found" needs a note, and a conclusion is not ready while high-priority cells are untested. |
 | `poc_scaffold` | Redacted steps to reproduce from your captured requests and an empty Foundry test skeleton, for a finding you already verified by hand. Text only; nothing is sent or run. |
 | `worklog` | Append-only engagement work log with a sha256 chain, per-day Markdown, summary and a hand-off note. Stores nothing and never reads the clock. |
+| `foundry_poc` | A local Foundry test scaffold (comments and TODO markers) for eight web3 finding classes, for a finding you already verified by hand. No `vm.broadcast`, no keys, addresses or RPC; reentrancy and price-oracle classes get a companion stub. Nothing is compiled, run or deployed. |
+| `impact_statement` | Neutral attacker-capability and impact text for a verified finding, a CVSS 3.1 vector and score built per metric (stated vs assumed), and a remediation outline. Absent facts stay "to be confirmed"; no verdict. |
+| `poc_builder` | Assembles one PoC package from a verified finding, routing by class (web to the HTTP reproduction, web3 to the Foundry scaffold) and adding impact and suggested CVSS. |
+| `report_builder` | Assembles a review DRAFT in a fixed order (summary, steps to reproduce, affected functions as `file:line`, attacker capability, impact, remediation) with a visible not-submitted banner. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -144,6 +148,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `textdiff` | What really differs between two responses or texts, with volatile values normalised. |
 | `assertions` | Declarative checks (status, header, body, JSON path, timing) evaluated against a captured response. |
 | `collection` | Request draft collections with folders, variables and ordering, masked export, and a review plan that is marked as not sent. |
+| `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
 
@@ -207,6 +212,7 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_hunt_surface` | `analyzers` | 9 | reflection map, documented versus observed API |
 | `ops_hunt_web3` | `analyzers` | 12 | EVM ABI surface, storage layout |
 | `ops_hunt_report` | `reportkit` | 17 | hunt coverage ledger, proof-of-concept scaffold, work log |
+| `ops_hunt_poc` | `reportkit`, `reqlab` | 6 | HTTP reproduction, Foundry scaffold and catalogue, impact + CVSS, full PoC package, report draft |
 | `ops_hunt_upload` | `analyzers` | 3 | upload and download review |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
@@ -245,6 +251,10 @@ Rules every operation keeps:
 - `reportkit.hunt_coverage_*` and `reportkit.worklog_*` take the current ledger or log as a
   parameter and return the updated one. Saving it is up to you. A time comes from `when` or
   from the context, never from a guess.
+- `reportkit.poc_build_report` and `reportkit.poc_build_package` assemble a report draft or
+  a PoC package from a finding you already verified by hand; the report draft carries a visible
+  not-submitted banner and nothing is ever submitted. `reportkit.poc_foundry_scaffold` emits a
+  Foundry test skeleton with the `vm.broadcast` family forbidden and no keys, addresses or RPC.
 - `reportkit.poc_scaffold_*` return text for a human reader. Credentials become named
   placeholders, an out-of-scope host is left out when a scope is set, and the Foundry skeleton
   has TODO sections only and no broadcast calls. Redaction is best effort: read the text before
