@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (140) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (147) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (309) | Implemented and tested. Every module below is reachable as one or more operations: 177 analyzers, 32 importers, 55 reportkit, 45 reqlab. |
+| Built-in operations (318) | Implemented and tested. Every module below is reachable as one or more operations: 181 analyzers, 33 importers, 56 reportkit, 48 reqlab. |
 
 ## Design rules
 
@@ -137,6 +137,10 @@ by hand, with evidence, before it becomes a finding or a report.
 | `debug_endpoints` | Exposed-debug-surface review of captured responses: debug/management paths (`/actuator`, `/phpinfo`, `/_profiler`, …), debug-console bodies, and GraphQL/Swagger playgrounds. Distinct from error-string review. |
 | `client_redirect` | Client-side/DOM open-redirect review of captured HTML/JS: a navigation sink (`location`, `location.assign/replace`, `window.open`) driven by a URL-derived source, and `meta refresh` targets. Shapes only. |
 | `form_action` | Form-action trust review of captured HTML: forms posting cross-origin or over http on an https page, and `formaction` overrides. Reads the submission-target trust only, never field values. |
+| `csti_surface` | Client-side template-injection review of captured HTML: an AngularJS/Angular/Vue context with interpolation shapes or raw-HTML bindings (`v-html`, `ng-bind-html`, `[innerHTML]`). Regex markers only; distinct from server-side SSTI. |
+| `iframe_embed` | Embedded-iframe trust review of captured HTML: off-origin frames with no/weak `sandbox`, broad `allow` grants, third-party frame hosts, and `srcdoc` with inline script. Reviews frames the page embeds, not framing of it. |
+| `service_worker` | Service-worker review of captured HTML/JS: a registration at origin root (broad scope), a script URL or scope derived from a user-controllable source, and off-host `importScripts`. Shapes only; never executes JS. |
+| `permissions_policy` | Permissions-Policy / Feature-Policy review of captured responses: powerful features (camera, geolocation, payment, …) granted broadly, missing policy on HTML, legacy Feature-Policy, and malformed directives. |
 
 ### Importers (`raven.importers`)
 
@@ -156,6 +160,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | `mitmproxy_flows` | mitmproxy / mitmdump JSON flow exports (array or JSONL) into request templates, exactly like the HAR importer. Parses only; never fetches or follows references; credential headers are masked. |
 | `charles_session` | Charles Proxy JSON session exports into request templates, like the HAR importer. Parses only; never fetches or follows references; credential headers are masked. |
 | `graphql_introspection` | A captured GraphQL `__schema` introspection JSON into a schema inventory and per-root-field POST request drafts. Parses only; never fetches; invents no operation the schema omits. |
+| `nuclei_output` | nuclei's own JSON / JSONL result output into leads to verify by hand, complementing the SARIF path. Never runs nuclei; parses only; credential headers in any request/response block are masked. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -185,6 +190,7 @@ headers are masked when a request is displayed or exported.
 | `finding_dedupe` | Clusters a batch of your candidate findings into likely-duplicate groups (same weakness and endpoint or parameter) with offline string similarity, so you can confirm by hand before submitting. Advice, never a verdict. |
 | `remediation_guide` | Maps a finding's weakness class (or CWE) to neutral remediation guidance: a fix summary, concrete root-cause fix steps, wrong fixes to avoid, and OWASP/CWE references, for the report's remediation section. |
 | `scope_check` | Classifies the targets you captured or plan to test against a program's published scope as in / out / uncertain, naming the matched rule (excludes win, no match is never widened in). Advice to confirm on the program page, not permission. |
+| `cvss_explain` | Reads a CVSS v3.x/v4.0 vector into a neutral plain-English explanation: each metric spelled out, plus the base score and severity band (reusing the scorer). A reading aid for the report's severity section. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -205,6 +211,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `jwt_decode` | Decodes one of your own JWTs into header, payload and standard claims, and whether a signature is present, with secret-shaped values redacted. Decode only: never verifies, signs, forges or re-encodes a token; reads no clock. |
 | `hash_tool` | One-way hex digests (md5/sha1/sha256/sha512/blake2b) of your own captured evidence, and whether two captures share a SHA-256 digest. Hashing only: no HMAC, no keys, no signing; md5/sha1 are labelled legacy-comparison. |
 | `query_builder` | Parses a captured URL or query string into ordered params, rebuilds and percent-encodes them (optionally onto a base URL), and diffs two query strings. Offline formatter; credential-shaped values redacted in reads; sends nothing. |
+| `header_editor` | Parses a captured HTTP header block into ordered fields with neutral hygiene notes (duplicate, unsafe-to-duplicate, obsolete headers), rebuilds it injection-safely, and diffs two blocks. Offline; credential header values masked. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -283,6 +290,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats4` | `reportkit`, `reqlab` | 3 | remediation guide, evidence hash digest and compare |
 | `ops_hunt_inject4` | `analyzers` | 5 | OAuth flow, postMessage, debug endpoints, client-side redirect, form action |
 | `ops_more_formats5` | `reportkit`, `reqlab` | 4 | scope check, query parse / build / diff |
+| `ops_hunt_web5` | `analyzers` | 4 | client-side template injection, iframe embedding, service worker, permissions policy |
+| `ops_more_formats6` | `importers`, `reportkit`, `reqlab` | 5 | nuclei import, CVSS explain, header parse / build / diff |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
