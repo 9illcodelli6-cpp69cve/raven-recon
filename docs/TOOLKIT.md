@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (199) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (202) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (373) | Implemented and tested. Every module below is reachable as one or more operations: 197 analyzers, 54 importers, 63 reportkit, 59 reqlab. |
+| Built-in operations (376) | Implemented and tested. Every module below is reachable as one or more operations: 197 analyzers, 57 importers, 63 reportkit, 59 reqlab. |
 
 ## Design rules
 
@@ -198,6 +198,9 @@ by hand, with evidence, before it becomes a finding or a report.
 | `osv` | OSV-Scanner JSON (`osv-scanner --format json`) into verify-by-hand dependency leads: the OSV id, package@version and ecosystem at the lockfile path, a review priority from the record's CVSS score, and CVE/GHSA aliases + references. Never runs the scanner. |
 | `grype` | Grype JSON (`grype -o json`, container/SBOM scan) into verify-by-hand leads: the CVE/GHSA id, artifact@version and location, severity mapped to a neutral review priority, and data-source / related-vuln references. Never runs Grype. |
 | `pip_audit` | pip-audit JSON into verify-by-hand Python dependency leads: the advisory id, package@version, a neutral (unrated) review priority, CVE/GHSA aliases and fix_versions as a note. Never runs pip-audit. |
+| `trufflehog` | TruffleHog v3 JSON / JSONL secret-scan output into verify-by-hand leads: the detector name and source location (file:line / repository / url), the detector's verified flag as a neutral note. The captured secret (Raw/RawV2) is never emitted, only a length-only masked preview. Never runs TruffleHog. |
+| `checkov` | Checkov JSON (`checkov -o json`, IaC policy scan of Terraform/CloudFormation/Kubernetes/Dockerfile) into verify-by-hand leads: the CKV check id and name, file_path:line and resource, severity mapped to a neutral review priority, and the guideline URL as a reference. Only failed_checks; never runs Checkov. |
+| `safety` | safety JSON (Python dependency scanner, modern object or legacy array form) into verify-by-hand leads: the advisory / CVE id, package@version, a review priority from safety's severity (neutral when unrated), the affected spec as a note and CVE / more-info URL as references. Never runs safety. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -361,6 +364,7 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats14` | `importers`, `reqlab` | 4 | Snyk import, Dependency-Check import, IIS-log import, IDN inspect |
 | `ops_more_formats15` | `importers` | 4 | Checkmarx import, Bandit import, Retire.js import, npm-audit import |
 | `ops_more_formats16` | `importers` | 3 | OSV import, Grype import, pip-audit import |
+| `ops_more_formats17` | `importers` | 3 | TruffleHog import, Checkov import, safety import |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
