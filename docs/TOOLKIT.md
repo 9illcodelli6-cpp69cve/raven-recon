@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (159) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (164) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (333) | Implemented and tested. Every module below is reachable as one or more operations: 188 analyzers, 34 importers, 58 reportkit, 53 reqlab. |
+| Built-in operations (338) | Implemented and tested. Every module below is reachable as one or more operations: 190 analyzers, 35 importers, 59 reportkit, 54 reqlab. |
 
 ## Design rules
 
@@ -148,6 +148,8 @@ by hand, with evidence, before it becomes a finding or a report.
 | `meta_refresh` | `<meta http-equiv="refresh">` redirect review of captured HTML: an off-origin target, a target carrying a parameter/template marker, a protocol-relative or non-http(s) scheme, or a 0-second off-origin bounce. The meta mechanism only, distinct from JS and server redirects. |
 | `mixed_content` | Mixed-content review of captured HTML: when the page is https, `http://` subresources — active (`script`/`link`/`iframe`/form action) or passive (`img`/`audio`/`video`) — and protocol-relative notes. Scheme only; distinct from SRI. |
 | `error_verbosity` | Verbose-error review of captured responses: stack traces, database error strings, absolute server paths (redacted), server/framework version banners, and debug-page markers in bodies/headers. Disclosure content, distinct from debug-endpoint paths. |
+| `hsts` | Strict-Transport-Security header review of https responses: missing HSTS, max-age=0 or below ~6 months, no includeSubDomains, no preload, or a malformed header. Header posture only, distinct from using http at all. |
+| `webauthn` | WebAuthn/FIDO2 ceremony-options review of captured options JSON: userVerification discouraged, a short or low-entropy or reused challenge (redacted), an rpId broader than the origin, attestation none, or a long/absent timeout. |
 
 ### Importers (`raven.importers`)
 
@@ -169,6 +171,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | `graphql_introspection` | A captured GraphQL `__schema` introspection JSON into a schema inventory and per-root-field POST request drafts. Parses only; never fetches; invents no operation the schema omits. |
 | `nuclei_output` | nuclei's own JSON / JSONL result output into leads to verify by hand, complementing the SARIF path. Never runs nuclei; parses only; credential headers in any request/response block are masked. |
 | `zap_report` | OWASP ZAP's native JSON report (traditional `site`/`alerts` shape or a flat alert list) into verify-by-hand leads: alert name, ZAP risk mapped to a neutral review priority, affected URL and masked evidence. Never runs ZAP; parses only. |
+| `copy_as_fetch` | A browser DevTools "Copy as fetch" / "Copy as Node.js fetch" snippet into request templates. The JavaScript is scanned as text, never executed (no eval); credential headers and URL userinfo are masked. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -201,6 +204,7 @@ headers are masked when a request is displayed or exported.
 | `cvss_explain` | Reads a CVSS v3.x/v4.0 vector into a neutral plain-English explanation: each metric spelled out, plus the base score and severity band (reusing the scorer). A reading aid for the report's severity section. |
 | `redaction_check` | Pre-submission redaction scan of a report draft: secret-shaped tokens/JWTs/keys, session cookies, private hosts/IPs, absolute local paths, and possible other-user PII — each flagged with a redacted preview and "review before submitting". Advisory, not a verdict. |
 | `cwe_map` | Offline reference lookup for a report's references section: maps a weakness name or analyzer kind to its canonical CWE id(s), OWASP Top 10 (2021) category, and the standards URLs (cwe.mitre.org / owasp.org). Unknown input returns no guessed CWE. |
+| `exchange_render` | Renders one captured request/response pair into a clean, redacted fenced HTTP exchange block for a report's steps-to-reproduce: credential headers and URL userinfo masked, bodies clipped. A formatter; reproduces, never a verdict. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -224,6 +228,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `header_editor` | Parses a captured HTTP header block into ordered fields with neutral hygiene notes (duplicate, unsafe-to-duplicate, obsolete headers), rebuilds it injection-safely, and diffs two blocks. Offline; credential header values masked. |
 | `time_tool` | Offline timestamp helper for token/cookie analysis: normalizes a supplied unix-seconds, unix-millis or ISO-8601 value to canonical UTC, and reports the signed gap between two supplied stamps. Never reads the system clock; pure arithmetic on the inputs. |
 | `json_tool` | Offline JSON inspector for captured bodies: pretty-print, minify, flatten to dotted paths, and read a value at a path — with credential-keyed values redacted. A formatter/inspector; makes no security claim. |
+| `extract_tool` | Offline pattern-extractor over a captured body or JS bundle: deduped URLs, relative endpoints, hosts, emails, credential-shaped tokens (redacted), parameter names, and comments — review targets for endpoint mapping, never verdicts. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -308,6 +313,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats7` | `reportkit`, `reqlab` | 3 | redaction check, timestamp parse / delta |
 | `ops_hunt_web6` | `analyzers` | 3 | meta-refresh redirect, mixed content, verbose errors |
 | `ops_more_formats8` | `importers`, `reportkit`, `reqlab` | 5 | ZAP import, CWE map, JSON pretty / flatten / get |
+| `ops_hunt_web7` | `analyzers` | 2 | HSTS header, WebAuthn options |
+| `ops_more_formats9` | `importers`, `reportkit`, `reqlab` | 3 | fetch-snippet import, exchange render, body extract |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
