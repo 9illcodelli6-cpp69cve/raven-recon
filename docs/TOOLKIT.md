@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (123) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (133) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (289) | Implemented and tested. Every module below is reachable as one or more operations: 164 analyzers, 32 importers, 53 reportkit, 40 reqlab. |
+| Built-in operations (300) | Implemented and tested. Every module below is reachable as one or more operations: 172 analyzers, 32 importers, 54 reportkit, 42 reqlab. |
 
 ## Design rules
 
@@ -124,6 +124,14 @@ by hand, with evidence, before it becomes a finding or a report.
 | `content_type_review` | MIME / content-type review of captured responses: missing `nosniff`, Content-Type that disagrees with a body sniff, HTML/SVG served inline, and missing charset. Stays narrow to content-type handling. |
 | `path_confusion` | URL-path-confusion review of captured request paths: encoded / double-encoded separators, dot segments, double slashes, trailing / matrix variants and mixed case that layers may resolve differently. Shapes only. |
 | `client_storage` | Client-side-storage review of captured browser localStorage/sessionStorage/cookies/IndexedDB: token-shaped values, PII shapes and secret-named keys, every value reduced to a redacted shape. |
+| `sql_injection_surface` | Classic SQL-injection review of captured request/response pairs: SQL metacharacter/keyword shapes in inputs, database error signatures in the response, and query-named fields. Shapes only; never a crafted payload. |
+| `webhook_security` | Webhook-receiver review of captured inbound traffic: endpoints with no signature header, and signed webhooks with no timestamp/nonce (replay). Reports header names only, never a signature value. |
+| `cache_deception` | Web-cache-deception review: authenticated requests to static-looking or path-confusion URLs whose response looks shared-cacheable. Distinct from cache correctness and cache poisoning. Credentials noted by presence only. |
+| `user_enumeration` | Account-enumeration review of captured auth/login/reset/register responses: pairs that differ by status, length or account-existence message, and account-revealing phrases. No timing claims. |
+| `cleartext_transport` | Request-side cleartext review: credentials or PII carried over `http://`, and reversible HTTP Basic auth. Values redacted; a Basic blob is noted present, never decoded. |
+| `tabnabbing` | Reverse-tabnabbing review of captured HTML: off-origin `target="_blank"` links without `rel=noopener`, and inline `window.open` without a noopener feature. Parses HTML offline; never fetches. |
+| `autocomplete_review` | Browser-autocomplete hygiene of captured HTML form controls that take a secret (password, card number/expiry/CVV, SSN, one-time code) and do not disable autocomplete. Reads attributes only, never a value. |
+| `password_reset` | Password-reset-flow review of captured requests: Host / X-Forwarded-Host override on a reset endpoint (link poisoning), a reset token in a URL, and identity-only reset requests. Token values redacted. |
 
 ### Importers (`raven.importers`)
 
@@ -170,6 +178,7 @@ headers are masked when a request is displayed or exported.
 | `retest_plan` | A remediation-retest plan from a verified finding: preconditions, retest steps that reuse only your own recorded reproduction, outcome-phrased expected results, regression checks and a sign-off checklist. Advice only; nothing sent or run. |
 | `disclosure_timeline` | A coordinated-disclosure timeline from your own dated report events (reported, triaged, fixed, disclosed …): events in date order with elapsed days and days-to-triage/fix/disclosure. Reads no clock; invents no date. |
 | `finding_dedupe` | Clusters a batch of your candidate findings into likely-duplicate groups (same weakness and endpoint or parameter) with offline string similarity, so you can confirm by hand before submitting. Advice, never a verdict. |
+| `remediation_guide` | Maps a finding's weakness class (or CWE) to neutral remediation guidance: a fix summary, concrete root-cause fix steps, wrong fixes to avoid, and OWASP/CWE references, for the report's remediation section. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -188,6 +197,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `multipart_builder` | Builds a well-formed `multipart/form-data` body and its Content-Type boundary from the parts you supply, and parses a captured multipart body back into parts. Offline formatter; reads no file from disk and sends nothing. |
 | `cookie_editor` | Parses captured `Set-Cookie` / `Cookie` headers into structured cookies and rebuilds them, with neutral attribute-hygiene notes (missing Secure/HttpOnly, SameSite=None without Secure, broad Domain/Path). Offline; sends nothing. |
 | `jwt_decode` | Decodes one of your own JWTs into header, payload and standard claims, and whether a signature is present, with secret-shaped values redacted. Decode only: never verifies, signs, forges or re-encodes a token; reads no clock. |
+| `hash_tool` | One-way hex digests (md5/sha1/sha256/sha512/blake2b) of your own captured evidence, and whether two captures share a SHA-256 digest. Hashing only: no HMAC, no keys, no signing; md5/sha1 are labelled legacy-comparison. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -262,6 +272,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats2` | `importers`, `reportkit`, `reqlab` | 6 | Charles session import, disclosure timeline, cookie parse/build (Cookie and Set-Cookie) |
 | `ops_hunt_inject2` | `analyzers` | 7 | JSONP, email-header injection, CRLF, security.txt, content-type, path confusion, client storage |
 | `ops_more_formats3` | `importers`, `reportkit`, `reqlab` | 4 | GraphQL introspection import, finding de-duplication, JWT decode and claims |
+| `ops_hunt_inject3` | `analyzers` | 8 | SQL injection, webhook auth, cache deception, user enumeration, cleartext transport, tabnabbing, autocomplete, password reset |
+| `ops_more_formats4` | `reportkit`, `reqlab` | 3 | remediation guide, evidence hash digest and compare |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
