@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (188) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (192) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (362) | Implemented and tested. Every module below is reachable as one or more operations: 197 analyzers, 44 importers, 63 reportkit, 58 reqlab. |
+| Built-in operations (366) | Implemented and tested. Every module below is reachable as one or more operations: 197 analyzers, 47 importers, 63 reportkit, 59 reqlab. |
 
 ## Design rules
 
@@ -188,6 +188,9 @@ by hand, with evidence, before it becomes a finding or a report.
 | `nikto` | Nikto's JSON web-scan output into verify-by-hand leads: the test id, the reconstructed URL and method, and the message, at a neutral (unrated) review priority. Scope-filtered. Never runs Nikto. |
 | `testssl` | testssl.sh's JSON into verify-by-hand TLS/config leads: the id, the host:port, the finding text, and the severity mapped to a neutral review priority (OK/INFO not flooded in). Never runs testssl. |
 | `wpscan` | WPScan's JSON into verify-by-hand WordPress leads: version/plugin/theme advisories and interesting findings, with the component and version, CVE references, and fixed_in as a remediation note. Never runs WPScan. |
+| `snyk` | Snyk's JSON (`snyk test --json`) into verify-by-hand dependency leads: id, package@version and dep-path, severity mapped to a neutral review priority, CVE/CWE references and fixedIn as a remediation note. Never runs Snyk. |
+| `dependency_check` | OWASP Dependency-Check's JSON into verify-by-hand leads: the CVE, the dependency file, severity mapped to a neutral review priority, CWE/reference URLs and the CVSS score as a note. Never runs the tool. |
+| `iis_log` | An IIS / W3C extended-format access log into request records: columns mapped by the `#Fields:` header (any order), method/path/query/status/user-agent, deduped, with URL userinfo and secret-named query values redacted. Parses only. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -253,6 +256,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `uuid_tool` | Offline UUID inspector for identifier-predictability review: version, variant, and the embedded UTC timestamp for v1/v6/v7 (decoded from the value, not the clock), with the node redacted. A parser; makes no security claim. |
 | `mime_tool` | Offline media-type / Content-Type parser: top-level type, subtype, structured-syntax suffix (+json/+xml), and parameters (charset, boundary), with neutral notes (charset absent on text/*, boundary on multipart/*). A header parser; sniffs no bytes. |
 | `ip_tool` | Offline IP / CIDR inspector for SSRF and scope review: version, normalized form, and the stdlib ipaddress classification (private, loopback, link-local, reserved, global, multicast), plus network size for a CIDR. Resolves nothing; opens no socket. |
+| `idn_tool` | Offline IDN / homograph inspector for a suspect hostname: decodes Punycode (xn--) labels to Unicode and back, flags non-ASCII and mixed-script labels (a classic homograph trick) as a neutral review note. Resolves nothing; makes no DNS call. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -347,6 +351,7 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats12` | `importers`, `reqlab`, `reportkit` | 5 | access-log import, Semgrep import, gitleaks import, MIME parse, findings summary |
 | `ops_hunt_web11` | `analyzers` | 1 | legacy browser plugins |
 | `ops_more_formats13` | `importers`, `reqlab` | 5 | Trivy import, Nikto import, testssl import, WPScan import, IP inspect |
+| `ops_more_formats14` | `importers`, `reqlab` | 4 | Snyk import, Dependency-Check import, IIS-log import, IDN inspect |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
