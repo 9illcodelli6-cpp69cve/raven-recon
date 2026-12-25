@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (147) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (153) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (318) | Implemented and tested. Every module below is reachable as one or more operations: 181 analyzers, 33 importers, 56 reportkit, 48 reqlab. |
+| Built-in operations (325) | Implemented and tested. Every module below is reachable as one or more operations: 185 analyzers, 33 importers, 57 reportkit, 50 reqlab. |
 
 ## Design rules
 
@@ -141,6 +141,10 @@ by hand, with evidence, before it becomes a finding or a report.
 | `iframe_embed` | Embedded-iframe trust review of captured HTML: off-origin frames with no/weak `sandbox`, broad `allow` grants, third-party frame hosts, and `srcdoc` with inline script. Reviews frames the page embeds, not framing of it. |
 | `service_worker` | Service-worker review of captured HTML/JS: a registration at origin root (broad scope), a script URL or scope derived from a user-controllable source, and off-host `importScripts`. Shapes only; never executes JS. |
 | `permissions_policy` | Permissions-Policy / Feature-Policy review of captured responses: powerful features (camera, geolocation, payment, …) granted broadly, missing policy on HTML, legacy Feature-Policy, and malformed directives. |
+| `otp_review` | OTP / 2FA / verification response review: a one-time code echoed in the body or a redirect (redacted), a very short numeric code field, a verify endpoint with no rate-limit header, or the same code reused across responses. Delivery/echo posture only, distinct from user-enumeration. |
+| `param_pollution` | HTTP parameter-pollution review of captured requests: the same parameter name repeated in the query string, in a urlencoded body, or across both (backends may parse differently). Duplicate-name hints only; values redacted. |
+| `html_comments` | Sensitive HTML-comment review of captured HTML: `<!-- -->` comments carrying an internal host/IP, a secret-shaped token (redacted), a dev note (TODO/FIXME/DEBUG) naming a path, or commented-out code referencing an endpoint. Comment context only. |
+| `log_injection` | Log-forging review of captured requests: a commonly-logged header or log-flavoured parameter whose value already carries a raw CR/LF, an ANSI escape, or a fake-log-line shape after a newline. Shapes only; distinct from CRLF response-header splitting. |
 
 ### Importers (`raven.importers`)
 
@@ -191,6 +195,7 @@ headers are masked when a request is displayed or exported.
 | `remediation_guide` | Maps a finding's weakness class (or CWE) to neutral remediation guidance: a fix summary, concrete root-cause fix steps, wrong fixes to avoid, and OWASP/CWE references, for the report's remediation section. |
 | `scope_check` | Classifies the targets you captured or plan to test against a program's published scope as in / out / uncertain, naming the matched rule (excludes win, no match is never widened in). Advice to confirm on the program page, not permission. |
 | `cvss_explain` | Reads a CVSS v3.x/v4.0 vector into a neutral plain-English explanation: each metric spelled out, plus the base score and severity band (reusing the scorer). A reading aid for the report's severity section. |
+| `redaction_check` | Pre-submission redaction scan of a report draft: secret-shaped tokens/JWTs/keys, session cookies, private hosts/IPs, absolute local paths, and possible other-user PII — each flagged with a redacted preview and "review before submitting". Advisory, not a verdict. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -212,6 +217,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `hash_tool` | One-way hex digests (md5/sha1/sha256/sha512/blake2b) of your own captured evidence, and whether two captures share a SHA-256 digest. Hashing only: no HMAC, no keys, no signing; md5/sha1 are labelled legacy-comparison. |
 | `query_builder` | Parses a captured URL or query string into ordered params, rebuilds and percent-encodes them (optionally onto a base URL), and diffs two query strings. Offline formatter; credential-shaped values redacted in reads; sends nothing. |
 | `header_editor` | Parses a captured HTTP header block into ordered fields with neutral hygiene notes (duplicate, unsafe-to-duplicate, obsolete headers), rebuilds it injection-safely, and diffs two blocks. Offline; credential header values masked. |
+| `time_tool` | Offline timestamp helper for token/cookie analysis: normalizes a supplied unix-seconds, unix-millis or ISO-8601 value to canonical UTC, and reports the signed gap between two supplied stamps. Never reads the system clock; pure arithmetic on the inputs. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -292,6 +298,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats5` | `reportkit`, `reqlab` | 4 | scope check, query parse / build / diff |
 | `ops_hunt_web5` | `analyzers` | 4 | client-side template injection, iframe embedding, service worker, permissions policy |
 | `ops_more_formats6` | `importers`, `reportkit`, `reqlab` | 5 | nuclei import, CVSS explain, header parse / build / diff |
+| `ops_hunt_inject5` | `analyzers` | 4 | OTP/2FA review, parameter pollution, HTML comments, log injection |
+| `ops_more_formats7` | `reportkit`, `reqlab` | 3 | redaction check, timestamp parse / delta |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an

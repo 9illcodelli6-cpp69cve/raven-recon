@@ -97,6 +97,8 @@ BUILTIN_MODULES: Tuple[str, ...] = (
     "ops_more_formats5",
     "ops_hunt_web5",
     "ops_more_formats6",
+    "ops_hunt_inject5",
+    "ops_more_formats7",
 )
 
 
