@@ -103,6 +103,8 @@ BUILTIN_MODULES: Tuple[str, ...] = (
     "ops_more_formats8",
     "ops_hunt_web7",
     "ops_more_formats9",
+    "ops_hunt_web8",
+    "ops_more_formats10",
 )
 
 
