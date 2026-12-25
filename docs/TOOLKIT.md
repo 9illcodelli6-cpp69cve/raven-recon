@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (93) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (103) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (255) | Implemented and tested. Every module below is reachable as one or more operations: 143 analyzers, 29 importers, 50 reportkit, 33 reqlab. |
+| Built-in operations (265) | Implemented and tested. Every module below is reachable as one or more operations: 150 analyzers, 30 importers, 51 reportkit, 34 reqlab. |
 
 ## Design rules
 
@@ -103,6 +103,13 @@ by hand, with evidence, before it becomes a finding or a report.
 | `csrf_review` | CSRF-defence review of state-changing requests with no visible anti-CSRF token, read against SameSite cookie attributes and Origin/Referer. Flags defences to confirm by hand; builds no cross-site request. |
 | `host_header` | Host-header and routing-trust review: Host mismatch, duplicate Host, `X-Forwarded-*`/`Forwarded`/`X-Rewrite-URL`, and host reflected in `Location` or body. Reads your own captures; sends nothing. |
 | `nosql_surface` | NoSQL-operator review surface: bracketed `field[$op]`, operator objects where a scalar is expected, operator-keyed documents and `$where` server-side JavaScript, by shape. Flags inputs to confirm; runs no query. |
+| `open_redirect` | Open-redirect review surface of captured requests: redirect-named params carrying a URL/host/path, off-host `Location` headers, and protocol-relative / encoded / host-confusion redirect shapes. Flags shapes to confirm; invents no redirect. |
+| `ssti_surface` | Detection-only catalogue of server-side template-injection markers in captured inputs (`{{ }}`, `${ }`, `#{ }`, `<% %>` shapes), their reflection in a captured response, and templating-context hints. Evaluates nothing. |
+| `cmd_injection_surface` | OS-command-injection review surface: command-sink-named fields and captured values that already carry shell metacharacters or path/binary shapes. Detection-only; builds no command and runs nothing. |
+| `ldap_injection_surface` | LDAP-injection review surface: directory/search-named fields and captured values carrying LDAP filter metacharacters, by shape. Flags inputs to confirm; invents no filter. |
+| `xpath_injection_surface` | XPath/XQuery-injection review surface: XML-query-named fields, captured values with XPath metacharacters/tokens, and an XML request/response context. No XML parser; invents no payload. |
+| `prototype_pollution` | JavaScript prototype-pollution review surface: `__proto__`, `constructor` and `prototype` keys (plain, bracketed or encoded) at any JSON path or param name, with the path reported. Parses JSON only; never executes. |
+| `resource_integrity` | Subresource-trust review of captured HTML: cross-origin scripts/styles missing SRI, http subresources on https pages, third-party hosts, and integrity-without-crossorigin. Parses HTML offline; never fetches. |
 
 ### Importers (`raven.importers`)
 
@@ -119,6 +126,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | `scanner_reports` | Saved reports of common scanners (ZAP, SARIF, Nikto, WPScan, testssl, Trivy, Semgrep, CSV) into leads to verify by hand. It never runs a scanner. |
 | `proto` | Protocol Buffers and gRPC definitions into request drafts, and schema-less decoding of captured messages. |
 | `wsdl` | WSDL and WADL service descriptions into request drafts and signals. DOCTYPE and entity declarations are refused. |
+| `mitmproxy_flows` | mitmproxy / mitmdump JSON flow exports (array or JSONL) into request templates, exactly like the HAR importer. Parses only; never fetches or follows references; credential headers are masked. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -143,6 +151,7 @@ headers are masked when a request is displayed or exported.
 | `impact_statement` | Neutral attacker-capability and impact text for a verified finding, a CVSS 3.1 vector and score built per metric (stated vs assumed), and a remediation outline. Absent facts stay "to be confirmed"; no verdict. |
 | `poc_builder` | Assembles one PoC package from a verified finding, routing by class (web to the HTTP reproduction, web3 to the Foundry scaffold) and adding impact and suggested CVSS. |
 | `report_builder` | Assembles a review DRAFT in a fixed order (summary, steps to reproduce, affected functions as `file:line`, attacker capability, impact, remediation) with a visible not-submitted banner. |
+| `retest_plan` | A remediation-retest plan from a verified finding: preconditions, retest steps that reuse only your own recorded reproduction, outcome-phrased expected results, regression checks and a sign-off checklist. Advice only; nothing sent or run. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -158,6 +167,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `textdiff` | What really differs between two responses or texts, with volatile values normalised. |
 | `assertions` | Declarative checks (status, header, body, JSON path, timing) evaluated against a captured response. |
 | `collection` | Request draft collections with folders, variables and ordering, masked export, and a review plan that is marked as not sent. |
+| `multipart_builder` | Builds a well-formed `multipart/form-data` body and its Content-Type boundary from the parts you supply, and parses a captured multipart body back into parts. Offline formatter; reads no file from disk and sends nothing. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -226,6 +236,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_hunt_vulns` | `analyzers` | 5 | request-smuggling framing, race/TOCTOU, SSRF surface, deserialization markers, auth-token hygiene |
 | `ops_hunt_web` | `analyzers` | 5 | path traversal/LFI, XXE surface, CSRF defence, host-header trust, NoSQL-operator surface |
 | `ops_hunt_upload` | `analyzers` | 3 | upload and download review |
+| `ops_hunt_inject` | `analyzers` | 7 | open redirect, SSTI markers, command / LDAP / XPath injection surface, prototype pollution, subresource integrity |
+| `ops_more_formats` | `importers`, `reportkit`, `reqlab` | 3 | mitmproxy flow import, remediation-retest plan, multipart/form-data builder |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
