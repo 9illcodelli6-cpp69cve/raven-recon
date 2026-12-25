@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (175) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (182) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (349) | Implemented and tested. Every module below is reachable as one or more operations: 194 analyzers, 37 importers, 62 reportkit, 56 reqlab. |
+| Built-in operations (356) | Implemented and tested. Every module below is reachable as one or more operations: 196 analyzers, 40 importers, 63 reportkit, 57 reqlab. |
 
 ## Design rules
 
@@ -154,6 +154,8 @@ by hand, with evidence, before it becomes a finding or a report.
 | `reporting_endpoints` | Browser reporting-config review of responses: Report-To / Reporting-Endpoints / NEL and CSP report directives pointing at an off-origin or cleartext collector (report data egress), or NEL sampling successful traffic. |
 | `etag_tracking` | ETag "supercookie" review of responses: a long high-entropy opaque ETag (redacted), an ETag kept despite Cache-Control no-store/private, or the same ETag across different paths. Distinct from the cache-keying analyzers. |
 | `webmanifest` | PWA Web App Manifest review of a captured manifest.json: an off-origin start_url or scope, a root ("/") scope, an off-origin related_application or share_target, or an http icon on an https manifest. Mostly informational. |
+| `directory_listing` | Auto-index review of a captured response body: Apache "Index of", nginx autoindex, IIS listing, or a generic file-link listing, detected by body shape (regex, no HTML parser). Evidence is a clipped sample of entry names. |
+| `viewstate` | Shape-level ASP.NET ViewState review of captured HTML: __VIEWSTATE present (with a note to confirm MAC/encryption server-side), no sibling __EVENTVALIDATION, an oversized value, or an exposed __VIEWSTATEGENERATOR. Never decodes the value; it is redacted to its length. |
 
 ### Importers (`raven.importers`)
 
@@ -178,6 +180,9 @@ by hand, with evidence, before it becomes a finding or a report.
 | `copy_as_fetch` | A browser DevTools "Copy as fetch" / "Copy as Node.js fetch" snippet into request templates. The JavaScript is scanned as text, never executed (no eval); credential headers and URL userinfo are masked. |
 | `eml` | A raw RFC 822 / .eml email into phishing-review material: one GET template per link in the body (deduped, userinfo stripped), plus a neutral header summary (From / Reply-To mismatch, Received hops, SPF/DKIM/DMARC results). Parses only; never fetches. |
 | `openid_config` | An OpenID Connect / OAuth2 discovery document (`/.well-known/openid-configuration`) into an endpoint inventory of GET templates, plus a neutral summary (advertised flows, PKCE presence, id_token signing algs). Parses only. |
+| `access_log` | An Apache/Nginx access log (common or combined format) into request records for review: method, path, status, size and user-agent, deduped, with URL userinfo and secret-named query values redacted. Parses only. |
+| `semgrep` | Semgrep's native JSON output into verify-by-hand source-code leads: rule id, file:line, message, and ERROR/WARNING/INFO mapped to a neutral review priority, with CWE/OWASP metadata as references. Never runs Semgrep. |
+| `gitleaks` | gitleaks' JSON report into verify-by-hand secret-scan leads at file:line with the rule id and description. The leaked Secret/Match value and the author/email are redacted — only presence is reported. Never runs gitleaks. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -213,6 +218,7 @@ headers are masked when a request is displayed or exported.
 | `wstg_map` | Offline methodology reference, complementary to `cwe_map`: maps a weakness name or analyzer kind to the applicable OWASP Web Security Testing Guide (WSTG) test id(s), neutral titles, and canonical owasp.org pages. Unknown input guesses no id. |
 | `vrt_map` | Offline Bugcrowd Vulnerability Rating Taxonomy lookup, companion to `cwe_map` / `wstg_map`: maps a weakness to its VRT category and neutral technical priority (P1-P5) with the canonical bugcrowd.com URL. A taxonomy reference, never a bounty value. |
 | `sarif_export` | Serializes a set of RAVEN findings into a valid SARIF 2.1.0 log (tool.driver, rules from the distinct kinds, results with severity-mapped levels and locations) for tool interoperability. A formatter; adds no finding. |
+| `findings_summary` | Neutral roll-up of a findings list for a report overview: total and counts by severity, analyzer and kind, plus the top kinds, as a small markdown table. A counter; re-ranks nothing and invents no finding. |
 | `exchange_render` | Renders one captured request/response pair into a clean, redacted fenced HTTP exchange block for a report's steps-to-reproduce: credential headers and URL userinfo masked, bodies clipped. A formatter; reproduces, never a verdict. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
@@ -240,6 +246,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `extract_tool` | Offline pattern-extractor over a captured body or JS bundle: deduped URLs, relative endpoints, hosts, emails, credential-shaped tokens (redacted), parameter names, and comments — review targets for endpoint mapping, never verdicts. |
 | `entropy_tool` | Offline token-strength inspector: character-diversity statistics (length, distinct count, Shannon bits/char, charset class, a neutral diversity band) for a captured session/CSRF/reset token. The token value is redacted; a description, never a verdict. |
 | `uuid_tool` | Offline UUID inspector for identifier-predictability review: version, variant, and the embedded UTC timestamp for v1/v6/v7 (decoded from the value, not the clock), with the node redacted. A parser; makes no security claim. |
+| `mime_tool` | Offline media-type / Content-Type parser: top-level type, subtype, structured-syntax suffix (+json/+xml), and parameters (charset, boundary), with neutral notes (charset absent on text/*, boundary on multipart/*). A header parser; sniffs no bytes. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -330,6 +337,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats10` | `reportkit`, `reqlab` | 3 | WSTG map, token entropy, UUID inspect |
 | `ops_hunt_web9` | `analyzers` | 1 | web app manifest |
 | `ops_more_formats11` | `importers`, `reportkit` | 4 | eml import, OIDC discovery import, VRT map, SARIF export |
+| `ops_hunt_web10` | `analyzers` | 2 | directory listing, ASP.NET ViewState |
+| `ops_more_formats12` | `importers`, `reqlab`, `reportkit` | 5 | access-log import, Semgrep import, gitleaks import, MIME parse, findings summary |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
