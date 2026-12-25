@@ -116,6 +116,7 @@ BUILTIN_MODULES: Tuple[str, ...] = (
     "ops_more_formats16",
     "ops_more_formats17",
     "ops_more_formats18",
+    "ops_more_formats19",
 )
 
 

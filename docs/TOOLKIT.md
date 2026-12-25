@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (205) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (208) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (379) | Implemented and tested. Every module below is reachable as one or more operations: 197 analyzers, 60 importers, 63 reportkit, 59 reqlab. |
+| Built-in operations (382) | Implemented and tested. Every module below is reachable as one or more operations: 197 analyzers, 63 importers, 63 reportkit, 59 reqlab. |
 
 ## Design rules
 
@@ -204,6 +204,9 @@ by hand, with evidence, before it becomes a finding or a report.
 | `tfsec` | tfsec JSON (`tfsec --format json`, Terraform static analysis) into verify-by-hand leads: the rule id and description, filename:line and resource, severity mapped to a neutral review priority, doc links as references and the resolution as a note. Never runs tfsec. |
 | `kube_bench` | kube-bench JSON (`kube-bench --json`, CIS Kubernetes benchmark) into verify-by-hand leads: only FAIL/WARN results, at control/section, the test number and description, FAIL→medium / WARN→low review priority and the remediation as a note. Never runs kube-bench. |
 | `clair` | Clair v4 vulnerability-report JSON (clairctl) into verify-by-hand container leads: the CVE id, package@version and repository, normalized severity mapped to a neutral review priority, the fixed version as a note and advisory links as references. Never runs Clair. |
+| `govulncheck` | Go `govulncheck -json` streaming output into verify-by-hand leads: the GO advisory id, CVE/GHSA aliases, the affected module/package (and function from the call trace), at a neutral unrated review priority with the advisory URL as a reference. Never runs govulncheck. |
+| `cargo_audit` | `cargo audit --json` (RustSec scan of Cargo.lock) into verify-by-hand leads: the RUSTSEC id, crate@version, a review priority from the advisory CVSS (neutral when absent), patched versions as a note and CVE / advisory URL as references; warnings (unmaintained, yanked) as lower-priority leads. Never runs cargo-audit. |
+| `sonarqube` | SonarQube / SonarCloud `api/issues/search` JSON into verify-by-hand leads: only VULNERABILITY and SECURITY_HOTSPOT issues, at file:line, the rule and message, severity mapped to a neutral review priority; BUG / CODE_SMELL are counted but not imported. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -369,6 +372,7 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats16` | `importers` | 3 | OSV import, Grype import, pip-audit import |
 | `ops_more_formats17` | `importers` | 3 | TruffleHog import, Checkov import, safety import |
 | `ops_more_formats18` | `importers` | 3 | tfsec import, kube-bench import, Clair import |
+| `ops_more_formats19` | `importers` | 3 | govulncheck import, cargo-audit import, SonarQube import |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
