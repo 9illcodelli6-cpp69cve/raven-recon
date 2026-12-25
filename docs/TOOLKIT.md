@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (182) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (188) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (356) | Implemented and tested. Every module below is reachable as one or more operations: 196 analyzers, 40 importers, 63 reportkit, 57 reqlab. |
+| Built-in operations (362) | Implemented and tested. Every module below is reachable as one or more operations: 197 analyzers, 44 importers, 63 reportkit, 58 reqlab. |
 
 ## Design rules
 
@@ -156,6 +156,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | `webmanifest` | PWA Web App Manifest review of a captured manifest.json: an off-origin start_url or scope, a root ("/") scope, an off-origin related_application or share_target, or an http icon on an https manifest. Mostly informational. |
 | `directory_listing` | Auto-index review of a captured response body: Apache "Index of", nginx autoindex, IIS listing, or a generic file-link listing, detected by body shape (regex, no HTML parser). Evidence is a clipped sample of entry names. |
 | `viewstate` | Shape-level ASP.NET ViewState review of captured HTML: __VIEWSTATE present (with a note to confirm MAC/encryption server-side), no sibling __EVENTVALIDATION, an oversized value, or an exposed __VIEWSTATEGENERATOR. Never decodes the value; it is redacted to its length. |
+| `legacy_plugin` | Deprecated browser-plugin embed review of captured HTML: Flash (`.swf` / x-shockwave-flash / classid), Silverlight (`.xap`), Java applet (`<applet>` / `.jar`), and generic ActiveX `classid`. A legacy-surface map; modern browsers no longer run these. |
 
 ### Importers (`raven.importers`)
 
@@ -183,6 +184,10 @@ by hand, with evidence, before it becomes a finding or a report.
 | `access_log` | An Apache/Nginx access log (common or combined format) into request records for review: method, path, status, size and user-agent, deduped, with URL userinfo and secret-named query values redacted. Parses only. |
 | `semgrep` | Semgrep's native JSON output into verify-by-hand source-code leads: rule id, file:line, message, and ERROR/WARNING/INFO mapped to a neutral review priority, with CWE/OWASP metadata as references. Never runs Semgrep. |
 | `gitleaks` | gitleaks' JSON report into verify-by-hand secret-scan leads at file:line with the rule id and description. The leaked Secret/Match value and the author/email are redacted — only presence is reported. Never runs gitleaks. |
+| `trivy` | Trivy's JSON (vulnerability + misconfiguration scan) into verify-by-hand leads: id, target and package@version, severity mapped to a neutral review priority, fixed version as a remediation note, and CWE/references. Never runs Trivy. |
+| `nikto` | Nikto's JSON web-scan output into verify-by-hand leads: the test id, the reconstructed URL and method, and the message, at a neutral (unrated) review priority. Scope-filtered. Never runs Nikto. |
+| `testssl` | testssl.sh's JSON into verify-by-hand TLS/config leads: the id, the host:port, the finding text, and the severity mapped to a neutral review priority (OK/INFO not flooded in). Never runs testssl. |
+| `wpscan` | WPScan's JSON into verify-by-hand WordPress leads: version/plugin/theme advisories and interesting findings, with the component and version, CVE references, and fixed_in as a remediation note. Never runs WPScan. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -247,6 +252,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `entropy_tool` | Offline token-strength inspector: character-diversity statistics (length, distinct count, Shannon bits/char, charset class, a neutral diversity band) for a captured session/CSRF/reset token. The token value is redacted; a description, never a verdict. |
 | `uuid_tool` | Offline UUID inspector for identifier-predictability review: version, variant, and the embedded UTC timestamp for v1/v6/v7 (decoded from the value, not the clock), with the node redacted. A parser; makes no security claim. |
 | `mime_tool` | Offline media-type / Content-Type parser: top-level type, subtype, structured-syntax suffix (+json/+xml), and parameters (charset, boundary), with neutral notes (charset absent on text/*, boundary on multipart/*). A header parser; sniffs no bytes. |
+| `ip_tool` | Offline IP / CIDR inspector for SSRF and scope review: version, normalized form, and the stdlib ipaddress classification (private, loopback, link-local, reserved, global, multicast), plus network size for a CIDR. Resolves nothing; opens no socket. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -339,6 +345,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats11` | `importers`, `reportkit` | 4 | eml import, OIDC discovery import, VRT map, SARIF export |
 | `ops_hunt_web10` | `analyzers` | 2 | directory listing, ASP.NET ViewState |
 | `ops_more_formats12` | `importers`, `reqlab`, `reportkit` | 5 | access-log import, Semgrep import, gitleaks import, MIME parse, findings summary |
+| `ops_hunt_web11` | `analyzers` | 1 | legacy browser plugins |
+| `ops_more_formats13` | `importers`, `reqlab` | 5 | Trivy import, Nikto import, testssl import, WPScan import, IP inspect |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
