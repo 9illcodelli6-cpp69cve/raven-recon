@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (153) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (159) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (325) | Implemented and tested. Every module below is reachable as one or more operations: 185 analyzers, 33 importers, 57 reportkit, 50 reqlab. |
+| Built-in operations (333) | Implemented and tested. Every module below is reachable as one or more operations: 188 analyzers, 34 importers, 58 reportkit, 53 reqlab. |
 
 ## Design rules
 
@@ -145,6 +145,9 @@ by hand, with evidence, before it becomes a finding or a report.
 | `param_pollution` | HTTP parameter-pollution review of captured requests: the same parameter name repeated in the query string, in a urlencoded body, or across both (backends may parse differently). Duplicate-name hints only; values redacted. |
 | `html_comments` | Sensitive HTML-comment review of captured HTML: `<!-- -->` comments carrying an internal host/IP, a secret-shaped token (redacted), a dev note (TODO/FIXME/DEBUG) naming a path, or commented-out code referencing an endpoint. Comment context only. |
 | `log_injection` | Log-forging review of captured requests: a commonly-logged header or log-flavoured parameter whose value already carries a raw CR/LF, an ANSI escape, or a fake-log-line shape after a newline. Shapes only; distinct from CRLF response-header splitting. |
+| `meta_refresh` | `<meta http-equiv="refresh">` redirect review of captured HTML: an off-origin target, a target carrying a parameter/template marker, a protocol-relative or non-http(s) scheme, or a 0-second off-origin bounce. The meta mechanism only, distinct from JS and server redirects. |
+| `mixed_content` | Mixed-content review of captured HTML: when the page is https, `http://` subresources — active (`script`/`link`/`iframe`/form action) or passive (`img`/`audio`/`video`) — and protocol-relative notes. Scheme only; distinct from SRI. |
+| `error_verbosity` | Verbose-error review of captured responses: stack traces, database error strings, absolute server paths (redacted), server/framework version banners, and debug-page markers in bodies/headers. Disclosure content, distinct from debug-endpoint paths. |
 
 ### Importers (`raven.importers`)
 
@@ -165,6 +168,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | `charles_session` | Charles Proxy JSON session exports into request templates, like the HAR importer. Parses only; never fetches or follows references; credential headers are masked. |
 | `graphql_introspection` | A captured GraphQL `__schema` introspection JSON into a schema inventory and per-root-field POST request drafts. Parses only; never fetches; invents no operation the schema omits. |
 | `nuclei_output` | nuclei's own JSON / JSONL result output into leads to verify by hand, complementing the SARIF path. Never runs nuclei; parses only; credential headers in any request/response block are masked. |
+| `zap_report` | OWASP ZAP's native JSON report (traditional `site`/`alerts` shape or a flat alert list) into verify-by-hand leads: alert name, ZAP risk mapped to a neutral review priority, affected URL and masked evidence. Never runs ZAP; parses only. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -196,6 +200,7 @@ headers are masked when a request is displayed or exported.
 | `scope_check` | Classifies the targets you captured or plan to test against a program's published scope as in / out / uncertain, naming the matched rule (excludes win, no match is never widened in). Advice to confirm on the program page, not permission. |
 | `cvss_explain` | Reads a CVSS v3.x/v4.0 vector into a neutral plain-English explanation: each metric spelled out, plus the base score and severity band (reusing the scorer). A reading aid for the report's severity section. |
 | `redaction_check` | Pre-submission redaction scan of a report draft: secret-shaped tokens/JWTs/keys, session cookies, private hosts/IPs, absolute local paths, and possible other-user PII — each flagged with a redacted preview and "review before submitting". Advisory, not a verdict. |
+| `cwe_map` | Offline reference lookup for a report's references section: maps a weakness name or analyzer kind to its canonical CWE id(s), OWASP Top 10 (2021) category, and the standards URLs (cwe.mitre.org / owasp.org). Unknown input returns no guessed CWE. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -218,6 +223,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `query_builder` | Parses a captured URL or query string into ordered params, rebuilds and percent-encodes them (optionally onto a base URL), and diffs two query strings. Offline formatter; credential-shaped values redacted in reads; sends nothing. |
 | `header_editor` | Parses a captured HTTP header block into ordered fields with neutral hygiene notes (duplicate, unsafe-to-duplicate, obsolete headers), rebuilds it injection-safely, and diffs two blocks. Offline; credential header values masked. |
 | `time_tool` | Offline timestamp helper for token/cookie analysis: normalizes a supplied unix-seconds, unix-millis or ISO-8601 value to canonical UTC, and reports the signed gap between two supplied stamps. Never reads the system clock; pure arithmetic on the inputs. |
+| `json_tool` | Offline JSON inspector for captured bodies: pretty-print, minify, flatten to dotted paths, and read a value at a path — with credential-keyed values redacted. A formatter/inspector; makes no security claim. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -300,6 +306,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats6` | `importers`, `reportkit`, `reqlab` | 5 | nuclei import, CVSS explain, header parse / build / diff |
 | `ops_hunt_inject5` | `analyzers` | 4 | OTP/2FA review, parameter pollution, HTML comments, log injection |
 | `ops_more_formats7` | `reportkit`, `reqlab` | 3 | redaction check, timestamp parse / delta |
+| `ops_hunt_web6` | `analyzers` | 3 | meta-refresh redirect, mixed content, verbose errors |
+| `ops_more_formats8` | `importers`, `reportkit`, `reqlab` | 5 | ZAP import, CWE map, JSON pretty / flatten / get |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
