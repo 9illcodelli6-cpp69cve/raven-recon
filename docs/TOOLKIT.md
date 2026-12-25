@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (170) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (175) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (344) | Implemented and tested. Every module below is reachable as one or more operations: 193 analyzers, 35 importers, 60 reportkit, 56 reqlab. |
+| Built-in operations (349) | Implemented and tested. Every module below is reachable as one or more operations: 194 analyzers, 37 importers, 62 reportkit, 56 reqlab. |
 
 ## Design rules
 
@@ -153,6 +153,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | `cross_origin_isolation` | COOP / COEP / CORP header review of https responses: absent or unsafe-none COOP, absent COEP, absent or cross-origin CORP, an isolation-intent pair that does not grant crossOriginIsolated, or a malformed value. Distinct from clickjacking and permissions-policy. |
 | `reporting_endpoints` | Browser reporting-config review of responses: Report-To / Reporting-Endpoints / NEL and CSP report directives pointing at an off-origin or cleartext collector (report data egress), or NEL sampling successful traffic. |
 | `etag_tracking` | ETag "supercookie" review of responses: a long high-entropy opaque ETag (redacted), an ETag kept despite Cache-Control no-store/private, or the same ETag across different paths. Distinct from the cache-keying analyzers. |
+| `webmanifest` | PWA Web App Manifest review of a captured manifest.json: an off-origin start_url or scope, a root ("/") scope, an off-origin related_application or share_target, or an http icon on an https manifest. Mostly informational. |
 
 ### Importers (`raven.importers`)
 
@@ -175,6 +176,8 @@ by hand, with evidence, before it becomes a finding or a report.
 | `nuclei_output` | nuclei's own JSON / JSONL result output into leads to verify by hand, complementing the SARIF path. Never runs nuclei; parses only; credential headers in any request/response block are masked. |
 | `zap_report` | OWASP ZAP's native JSON report (traditional `site`/`alerts` shape or a flat alert list) into verify-by-hand leads: alert name, ZAP risk mapped to a neutral review priority, affected URL and masked evidence. Never runs ZAP; parses only. |
 | `copy_as_fetch` | A browser DevTools "Copy as fetch" / "Copy as Node.js fetch" snippet into request templates. The JavaScript is scanned as text, never executed (no eval); credential headers and URL userinfo are masked. |
+| `eml` | A raw RFC 822 / .eml email into phishing-review material: one GET template per link in the body (deduped, userinfo stripped), plus a neutral header summary (From / Reply-To mismatch, Received hops, SPF/DKIM/DMARC results). Parses only; never fetches. |
+| `openid_config` | An OpenID Connect / OAuth2 discovery document (`/.well-known/openid-configuration`) into an endpoint inventory of GET templates, plus a neutral summary (advertised flows, PKCE presence, id_token signing algs). Parses only. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -208,6 +211,8 @@ headers are masked when a request is displayed or exported.
 | `redaction_check` | Pre-submission redaction scan of a report draft: secret-shaped tokens/JWTs/keys, session cookies, private hosts/IPs, absolute local paths, and possible other-user PII — each flagged with a redacted preview and "review before submitting". Advisory, not a verdict. |
 | `cwe_map` | Offline reference lookup for a report's references section: maps a weakness name or analyzer kind to its canonical CWE id(s), OWASP Top 10 (2021) category, and the standards URLs (cwe.mitre.org / owasp.org). Unknown input returns no guessed CWE. |
 | `wstg_map` | Offline methodology reference, complementary to `cwe_map`: maps a weakness name or analyzer kind to the applicable OWASP Web Security Testing Guide (WSTG) test id(s), neutral titles, and canonical owasp.org pages. Unknown input guesses no id. |
+| `vrt_map` | Offline Bugcrowd Vulnerability Rating Taxonomy lookup, companion to `cwe_map` / `wstg_map`: maps a weakness to its VRT category and neutral technical priority (P1-P5) with the canonical bugcrowd.com URL. A taxonomy reference, never a bounty value. |
+| `sarif_export` | Serializes a set of RAVEN findings into a valid SARIF 2.1.0 log (tool.driver, rules from the distinct kinds, results with severity-mapped levels and locations) for tool interoperability. A formatter; adds no finding. |
 | `exchange_render` | Renders one captured request/response pair into a clean, redacted fenced HTTP exchange block for a report's steps-to-reproduce: credential headers and URL userinfo masked, bodies clipped. A formatter; reproduces, never a verdict. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
@@ -323,6 +328,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_more_formats9` | `importers`, `reportkit`, `reqlab` | 3 | fetch-snippet import, exchange render, body extract |
 | `ops_hunt_web8` | `analyzers` | 3 | cross-origin isolation, reporting endpoints, ETag tracking |
 | `ops_more_formats10` | `reportkit`, `reqlab` | 3 | WSTG map, token entropy, UUID inspect |
+| `ops_hunt_web9` | `analyzers` | 1 | web app manifest |
+| `ops_more_formats11` | `importers`, `reportkit` | 4 | eml import, OIDC discovery import, VRT map, SARIF export |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an
