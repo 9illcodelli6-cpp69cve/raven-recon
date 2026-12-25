@@ -13,13 +13,13 @@ by hand, with evidence, before it becomes a finding or a report.
 
 | Part | State |
 |---|---|
-| Analysis, import, report and request-lab modules (103) | Implemented and tested. Usable today as Python libraries. |
+| Analysis, import, report and request-lab modules (113) | Implemented and tested. Usable today as Python libraries. |
 | Toolkit registry (`raven.toolkit`) | Implemented and tested. |
 | Command line (`raven toolkit`, `python -m raven.toolkit`) | Implemented and tested. |
 | Local API (`/api/v7/toolkit/...`) | Implemented and tested. |
 | Web UI "Toolkit" view | Implemented, covered by static and scripted tests. Not yet checked by hand in a browser or the desktop window. |
 | Agent tools (`toolkit_list`, `toolkit_run`) | Implemented and tested. |
-| Built-in operations (265) | Implemented and tested. Every module below is reachable as one or more operations: 150 analyzers, 30 importers, 51 reportkit, 34 reqlab. |
+| Built-in operations (278) | Implemented and tested. Every module below is reachable as one or more operations: 157 analyzers, 31 importers, 52 reportkit, 38 reqlab. |
 
 ## Design rules
 
@@ -110,6 +110,13 @@ by hand, with evidence, before it becomes a finding or a report.
 | `xpath_injection_surface` | XPath/XQuery-injection review surface: XML-query-named fields, captured values with XPath metacharacters/tokens, and an XML request/response context. No XML parser; invents no payload. |
 | `prototype_pollution` | JavaScript prototype-pollution review surface: `__proto__`, `constructor` and `prototype` keys (plain, bracketed or encoded) at any JSON path or param name, with the path reported. Parses JSON only; never executes. |
 | `resource_integrity` | Subresource-trust review of captured HTML: cross-origin scripts/styles missing SRI, http subresources on https pages, third-party hosts, and integrity-without-crossorigin. Parses HTML offline; never fetches. |
+| `clickjacking` | Framing / clickjacking posture of captured responses: missing X-Frame-Options and CSP frame-ancestors, ignored XFO values, permissive frame-ancestors, and XFO/CSP disagreement. Reads only the framing controls. |
+| `http_methods` | HTTP-method / verb-tampering review of captured responses: dangerous or broad advertised method sets, TRACE/TRACK (cross-site tracing), method-override headers, and observed state-changing verbs that were not rejected. |
+| `graphql_security` | GraphQL security-posture review of captured traffic: introspection responses, `Did you mean` field-suggestion leakage, array batching, mutations over GET, and high query complexity. Parses JSON; crafts no query. |
+| `cache_poisoning` | Web-cache-poisoning review of captured request/response pairs: an unkeyed request-header value reflected into a cacheable response, cacheable responses that set cookies, and missing `Vary`. Reads your own captures. |
+| `unicode_normalization` | Unicode-spoofing review of captured identifiers: mixed scripts, ASCII-confusable homoglyphs, `xn--` punycode, NFKC/casefold collisions, and combining / zero-width / bidi characters, reported as `U+XXXX`. Resolves nothing. |
+| `csv_injection` | CSV / spreadsheet-formula-injection review: captured values whose leading character is a formula trigger (`=` `+` `-` `@`) or a DDE shape, and export contexts that raise their priority. Recognises leading-character shapes only. |
+| `referrer_leak` | Referer-leakage review of captured responses: weak or absent Referrer-Policy, secret-looking query parameters in the URL or its links, and cross-origin links that would carry the page URL in a Referer. |
 
 ### Importers (`raven.importers`)
 
@@ -127,6 +134,7 @@ by hand, with evidence, before it becomes a finding or a report.
 | `proto` | Protocol Buffers and gRPC definitions into request drafts, and schema-less decoding of captured messages. |
 | `wsdl` | WSDL and WADL service descriptions into request drafts and signals. DOCTYPE and entity declarations are refused. |
 | `mitmproxy_flows` | mitmproxy / mitmdump JSON flow exports (array or JSONL) into request templates, exactly like the HAR importer. Parses only; never fetches or follows references; credential headers are masked. |
+| `charles_session` | Charles Proxy JSON session exports into request templates, like the HAR importer. Parses only; never fetches or follows references; credential headers are masked. |
 
 Importers never send the requests they read and never follow references to other files or
 URLs. `ImportResult` records what was imported, what was skipped and why, and credential
@@ -152,6 +160,7 @@ headers are masked when a request is displayed or exported.
 | `poc_builder` | Assembles one PoC package from a verified finding, routing by class (web to the HTTP reproduction, web3 to the Foundry scaffold) and adding impact and suggested CVSS. |
 | `report_builder` | Assembles a review DRAFT in a fixed order (summary, steps to reproduce, affected functions as `file:line`, attacker capability, impact, remediation) with a visible not-submitted banner. |
 | `retest_plan` | A remediation-retest plan from a verified finding: preconditions, retest steps that reuse only your own recorded reproduction, outcome-phrased expected results, regression checks and a sign-off checklist. Advice only; nothing sent or run. |
+| `disclosure_timeline` | A coordinated-disclosure timeline from your own dated report events (reported, triaged, fixed, disclosed …): events in date order with elapsed days and days-to-triage/fix/disclosure. Reads no clock; invents no date. |
 
 Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts.
 
@@ -168,6 +177,7 @@ Nothing in the report kit submits a report or posts anywhere. Drafts stay drafts
 | `assertions` | Declarative checks (status, header, body, JSON path, timing) evaluated against a captured response. |
 | `collection` | Request draft collections with folders, variables and ordering, masked export, and a review plan that is marked as not sent. |
 | `multipart_builder` | Builds a well-formed `multipart/form-data` body and its Content-Type boundary from the parts you supply, and parses a captured multipart body back into parts. Offline formatter; reads no file from disk and sends nothing. |
+| `cookie_editor` | Parses captured `Set-Cookie` / `Cookie` headers into structured cookies and rebuilds them, with neutral attribute-hygiene notes (missing Secure/HttpOnly, SameSite=None without Secure, broad Domain/Path). Offline; sends nothing. |
 | `http_poc` | A minimal HTTP reproduction built from your own captured requests, with a proof assertion and preconditions, for a finding you already verified by hand. Eight web finding classes; sensitive headers and known secrets are redacted. Nothing is sent. |
 
 ## Using a module from Python
@@ -238,6 +248,8 @@ Built-in operations are loaded lazily from `raven/toolkit/ops_*.py` modules, eac
 | `ops_hunt_upload` | `analyzers` | 3 | upload and download review |
 | `ops_hunt_inject` | `analyzers` | 7 | open redirect, SSTI markers, command / LDAP / XPath injection surface, prototype pollution, subresource integrity |
 | `ops_more_formats` | `importers`, `reportkit`, `reqlab` | 3 | mitmproxy flow import, remediation-retest plan, multipart/form-data builder |
+| `ops_hunt_web2` | `analyzers` | 7 | clickjacking, HTTP methods, GraphQL security, cache poisoning, unicode spoofing, CSV injection, referrer leakage |
+| `ops_more_formats2` | `importers`, `reportkit`, `reqlab` | 6 | Charles session import, disclosure timeline, cookie parse/build (Cookie and Set-Cookie) |
 
 An operation id starts with the module it wraps, for example `analyzers.jwt_inspect_decode`,
 `importers.har_import`, `reportkit.cvss_score`, `reqlab.curl_parse`. Every operation ships an

@@ -49,7 +49,7 @@ a local web UI, or in the terminal.
 | **Findings & evidence** | Candidate findings with evidence links, review workflow, Markdown workspace report export. |
 | **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **every request to a target and every command waits for your Approve**. Loads RAVEN's testing playbooks (API recon, API security, recon breadth, code audit, patch diff, PHP LFI, browser testing). |
 | **AI chat & terminal** | Ask questions, get payloads and code (`raven-sec` in the terminal). |
-| **Offline toolkit** | 103 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
+| **Offline toolkit** | 113 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
 | **Safety** | Emergency Stop, per-run budget and rate limits, offline command sandbox on Linux, encrypted API key, local-only data. |
 
 ---
@@ -199,7 +199,7 @@ Claude. Details and the advanced built-in RAVEN-Sec model: [`docs/LOCAL_AI.md`](
 
 ## Offline toolkit
 
-A library of 103 standard-library Python modules for working on data you already hold: a
+A library of 113 standard-library Python modules for working on data you already hold: a
 captured response, a HAR file, a JavaScript bundle, a certificate, a scope page, a report
 draft. **No module sends traffic or contacts a target.** What they produce are review
 signals for you to confirm, not vulnerability verdicts. Full reference:
@@ -232,7 +232,7 @@ A registry (`raven/toolkit/`) gives the toolkit one front door on four surfaces:
 | Web UI | **Toolkit** entry in the sidebar |
 | AI agent | `toolkit_list` and `toolkit_run`: local and read-only, so they need no approval and cannot reach a target |
 
-All 103 modules are registered as **265 operations** (150 analyzers, 30 importers, 51 reportkit,
+All 113 modules are registered as **278 operations** (157 analyzers, 31 importers, 52 reportkit,
 33 reqlab). Each one ships a runnable example:
 
 ```bash
