@@ -57,7 +57,7 @@ Copies from anywhere else ("PRO", "cracked", re-uploads) are not official and ma
 - This is the first public build of the Windows package — please report any install problem in Issues.
 
 ### Licence
-© 2026 mahmoud — **GNU AGPL-3.0-or-later** with additional terms in `NOTICE.md` (keep attribution; modified versions must be marked and may not claim to be the official RAVEN Recon; no rights to the RAVEN name or logo). Provided **without warranty**.
+© 2026 Salama Altori — **GNU AGPL-3.0-or-later** with additional terms in `NOTICE.md` (keep attribution; modified versions must be marked and may not claim to be the official RAVEN Recon; no rights to the RAVEN name or logo). Provided **without warranty**.
 
 ---
 
@@ -79,6 +79,6 @@ Copies from anywhere else ("PRO", "cracked", re-uploads) are not official and ma
 
 **الذكاء الاصطناعي (اختياري):** Claude من Settings، أو موديلك المحلي المجاني عن طريق Ollama. الدليل الكامل بالعربي: README.ar.md.
 
-**الترخيص:** © 2026 mahmoud — AGPL-3.0 أو أحدث مع شروط NOTICE.md. بدون أي ضمان.
+**الترخيص:** © 2026 Salama Altori — AGPL-3.0 أو أحدث مع شروط NOTICE.md. بدون أي ضمان.
 
 </div>

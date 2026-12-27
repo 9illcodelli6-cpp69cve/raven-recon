@@ -1,6 +1,6 @@
 # RAVEN Recon — copyright, licence and notices
 
-**RAVEN Recon** — Copyright © 2026 mahmoud. All rights reserved except as granted below.
+**RAVEN Recon** — Copyright © 2026 Salama Altori. All rights reserved except as granted below.
 
 This program is free software: you can redistribute it and/or modify it under the terms of
 the **GNU Affero General Public License** as published by the Free Software Foundation,
