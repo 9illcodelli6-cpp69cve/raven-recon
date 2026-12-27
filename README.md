@@ -337,7 +337,7 @@ must not present themselves as the official RAVEN Recon.
 
 ## Licence and copyright
 
-**RAVEN Recon — Copyright © 2026 mahmoud.**
+**RAVEN Recon — Copyright © 2026 Salama Altori.**
 
 Licensed under the **GNU Affero General Public License v3.0 or later**
 ([`LICENSE`](LICENSE)), with the additional terms in [`NOTICE.md`](NOTICE.md) (keep the

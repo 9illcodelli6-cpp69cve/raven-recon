@@ -215,7 +215,7 @@ gh attestation verify RAVEN-Recon-linux-x64.tar.gz --repo 9illcodelli6-cpp69cve/
 
 ## الترخيص وحقوق النشر
 
-**RAVEN Recon — حقوق النشر © 2026 mahmoud.**
+**RAVEN Recon — حقوق النشر © 2026 Salama Altori.**
 
 مرخّصة بـ **GNU AGPL-3.0 أو أحدث** ([`LICENSE`](LICENSE)) مع شروط إضافية بـ [`NOTICE.md`](NOTICE.md):
 لازم تضل حقوق النشر والإشارة للمصدر، وأي نسخة معدّلة لازم تنكتب إنها معدّلة وما تدّعي إنها RAVEN Recon الرسمية،
