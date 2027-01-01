@@ -5,6 +5,7 @@ pack: stack
 mode: offline
 when: file:php+tech:wordpress, file:php+path:*/wp-content/plugins/*
 cwe: CWE-862, CWE-89, CWE-79, CWE-434, CWE-502
+tools: routes, code
 ---
 # WordPress Plugin Hunting
 
@@ -18,7 +19,7 @@ Read a plugin the way its attacker would: start at hooks that an anonymous visit
 
 ## Workflow
 1. Get the exact version: the operator downloads `downloads.wordpress.org/plugin/<slug>.<version>.zip` and the next version. Diff both first; a quiet "security hardening" release points at the bug and at its siblings.
-2. List entry points with `run_command`:
+2. List entry points. `raven-active routes ./plugin` gives REST routes, ajax and admin-post actions, shortcodes and early hooks with their guard, and the leads `nonce_only`, `login_only`, `public_write` and `permission_missing`. `raven-active code --path ./plugin` follows request and shortcode values to `$wpdb`, files and output. To cross-check with `run_command`:
    `grep -rnE "add_action\(\s*['\"](wp_ajax_|admin_post_|init|admin_init|wp_loaded|parse_request|template_redirect)|register_rest_route|add_shortcode" .`
 3. Rank them by role:
    - anonymous: `wp_ajax_nopriv_*`, `admin_post_nopriv_*`, `init`, `wp_loaded`, and `admin_init`, which also runs for `admin-ajax.php` and `admin-post.php` without a login;

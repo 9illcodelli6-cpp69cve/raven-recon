@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:diff
 cwe: CWE-184, CWE-693
+tools: patchdiff
 ops: reqlab.textdiff_text
 ---
 # Security Patch Bypass Review
@@ -32,7 +33,7 @@ ops: reqlab.textdiff_text
 | Type check | arrays, nested objects, numeric strings |
 | Lock or transaction | a second code path writing the same row |
 
-3. List every caller of the vulnerable function, not only the patched caller. Then look for copies: forks of the helper, older API versions, a second language implementation, mobile back ends.
+3. List every caller of the vulnerable function, not only the patched caller. `raven-active patchdiff ./clone --old v1.4.2 --new v1.4.3` names routes that reach the change and functions that still look like the unrepaired one; it follows names, not types. Then look for copies: forks of the helper, older API versions, a second language implementation, mobile back ends.
 4. Compare check and use. Do both operate on the same variable, after the same decoding? Put the validator and the consumer in one harness and feed a table of inputs; any row where the validator says yes and the consumer does something outside the claim is a bypass.
 5. Read the regression test. It shows which single payload the author had in mind, and by omission which ones they had not.
 6. Check release reality: is the fix in every supported branch, was it reverted, is the patched package actually what the container image installs?

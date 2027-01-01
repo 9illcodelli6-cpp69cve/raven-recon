@@ -25,6 +25,7 @@ In GraphQL a type is reached through many edges, and the check often sits on one
    - workspace edges: `organization.members.nodes.user`, `invitations.nodes.email`, `billingAccount.owner`
    - wrappers: `search(...) { ... on User { email } }`, connections with `edges.node`, `totalCount` and aggregate fields
    - mutation payloads: a harmless mutation on your own object whose payload returns a related `viewer`, `user` or `organization`
+   With `--identity b='Cookie: B'` the operator's `raven-active graphql https://app.example.com/graphql --scope app.example.com -H 'Cookie: A'` compares queries that return one object by id for both accounts and lists in `data.field_access` which fields B gets; edges, unions and `node(id:)` stay yours.
 4. Repeat the three best candidates without any credentials. The `graphql` tool already samples sensitive-looking root fields anonymously; nested ones stay manual.
 5. Check arguments on fields as well: `user { orders(includeDeleted: true) }`, `showPrivate: true`, `asUser:`.
 6. Look at partial results carefully. `data` can contain the value while `errors` complains about a sibling field.

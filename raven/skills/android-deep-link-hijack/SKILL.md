@@ -19,9 +19,9 @@ Two different bugs share this surface. *Capture*: a link meant for the app, ofte
 - The association file is fetched with a single plain GET.
 
 ## Workflow
-1. Take `.data.deep_links` from `mobile.json`. Each row has pattern, component, `verified` (what the manifest asks for) and a ready `adb` command.
+1. Take `.data.deep_links` from `mobile.json`. Each row has pattern, component, `verify_requested` (what the manifest asks for) and a ready `adb` command. `verified` stays empty until you compare with the host's file (step 3).
 2. Custom scheme (`exampleapp://`): any app may register it, nothing verifies it. It only matters if something secret travels there, so search for who *creates* such links: OAuth redirect, magic link, payment return.
-3. For https links fetch `https://<host>/.well-known/assetlinks.json` with `http_request`. Verification needs status 200 without a redirect, a JSON content type, the package name, and the SHA-256 of the signing certificate. Compare the digest with `.data.signing.certificates`.
+3. For https links fetch `https://<host>/.well-known/assetlinks.json` with `http_request`. Verification needs status 200 without a redirect, a JSON content type, the package name, and the SHA-256 of the signing certificate. Compare the digest with `.data.signing.certificates`, or let the reader do it from the saved file: `raven-active mobile --file app.apk --assetlinks assetlinks.json --assetlinks-host app.example.com --cert-sha256 STORE-DIGEST`. The store may sign with another key than the file you hold.
 4. Check every host in the intent filter, including the forgotten ones. A host that no longer resolves is a takeover question: `dangling-dns-takeover`.
 5. The operator reads the device's own verdict: `adb shell pm get-app-links com.example.app`. `verified` is good; `legacy_failure` or a numeric error code means the system does not trust the link.
 6. For abuse, read the handler. Interesting parameters are `url`, `redirect`, `next`, `token`, `screen`, `amount`. Ask whether the action happens on open or waits for a confirmation.

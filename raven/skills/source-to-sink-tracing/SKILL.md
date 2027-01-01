@@ -4,6 +4,7 @@ description: Load when you hold one interesting input in source code and need to
 pack: code-report
 mode: offline
 when: file:source
+tools: code
 ---
 # Source to Sink Tracing
 
@@ -16,6 +17,7 @@ Follow one attacker-controlled value forward, hop by hop, and end with a clear v
 
 ## Workflow
 1. State the start precisely: parameter name, type after framework parsing, and length or charset limits imposed before your code sees it. A JSON body may give an object or array where the developer expected a string.
+   For Python, PHP and JavaScript `raven-active code --path ./src --only api/export.py --weak` may already print the way with `file:line` per step. Treat it as a draft of the table: `by name` and `assumed` mark the hops to check first, and its silence proves nothing.
 2. Write a hop table. One row per assignment, call, store or return that carries the value:
 
 | # | file:line | operation | value now | still controlled |

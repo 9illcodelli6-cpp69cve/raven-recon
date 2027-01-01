@@ -5,7 +5,7 @@ pack: stack
 mode: guided
 when: path:*/web/database/*, path:*/web/session/*, path:*/web/dataset/*, path:/web/assets/*, path:/jsonrpc
 cwe: CWE-862, CWE-639, CWE-284
-tools: authz
+tools: authz, routes
 ---
 # Odoo Review
 
@@ -24,7 +24,7 @@ Odoo's ORM enforces model access and record rules for the current user, until a 
 4. Files: `/web/content/<attachment_id>` and `/web/image/<model>/<id>/<field>`. Attachments follow the access of the record they hang on, and `public=True` ones do not. Check an attachment of your own ticket while signed out.
 5. Portal user over RPC: `/web/dataset/call_kw` with `model`, `method`, `args`, `kwargs`. Use `check_access_rights` style questions first, then `search_read` with `limit: 1` and named fields on `res.partner`, `sale.order`, `mail.message`, `project.task`, and custom models. Any method without a leading underscore can be called from outside.
 6. Mail thread: portal chatter accepts a record `token`, `hash` and `pid`. See whether internal notes (`subtype` Note) appear for the portal user.
-7. With addon source: `grep -rnE "auth=['\"](public|none)['\"]|csrf=False|\.sudo\(\)|t-raw|safe_eval|cr\.execute\(" .` For each public route, ask which record id comes from the request and what stands between it and `sudo().browse(id)`. Then read `ir.model.access.csv` for lines with an empty group and read permission.
+7. With addon source: `raven-active routes ./addons` lists controllers with their `auth` value and marks `sudo_by_id`, a `sudo()` on a record that the caller chooses. Then `grep -rnE "auth=['\"](public|none)['\"]|csrf=False|\.sudo\(\)|t-raw|safe_eval|cr\.execute\(" .` For each public route, ask which record id comes from the request and what stands between it and `sudo().browse(id)`. Then read `ir.model.access.csv` for lines with an empty group and read permission.
 
 ## Reading the answers
 | Answer | Meaning |

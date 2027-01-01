@@ -20,7 +20,7 @@ A destination check is only as good as its agreement with the client that connec
 
 ## Workflow
 1. Learn the rule with four values: the accepted host, your host, the accepted host on an unusual path, and your host with the accepted name in the query. Save answers with `write_file`.
-2. Infer the comparison from the table, and send only variants that match it.
+2. Infer the comparison from the table, and send only variants that match it. `ssrf.oob` already sends the accepted host as user info and as the first labels of the callback name when the captured value names one.
 3. Use `http_request` with one variant per call and a new token each. An accepted value without a callback may merely be stored.
 4. Test time of check: save a valid URL, then see whether an edit or an API update runs the same validation.
 5. Test redirects: an allowed host with an open redirect (`redirect.open` findings), or, where your own host is accepted, a `302` to a second token.

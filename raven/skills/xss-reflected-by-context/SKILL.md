@@ -5,7 +5,7 @@ pack: client
 mode: auto
 when: has:params+has:html, has:form+has:html, has:search+has:html
 cwe: CWE-79
-checks: xss.reflected
+checks: xss.reflected, xss.param_name
 tools: browser
 ops: analyzers.reflection_map_find, analyzers.reflection_map_markers, analyzers.csp
 ---
@@ -21,7 +21,7 @@ Turn "my value appears in the page" into either a working script in the visitor'
 
 ## Workflow
 1. Choose one URL per page template from `list_endpoints(contains="?")`. Values that are searched, echoed in headings, kept in hidden inputs or copied into analytics blocks reflect most.
-2. Run `active_scan(urls, checks=["xss.reflected"], budget=150)`. A `confirmed` result means a parser saw the inert marker as markup or code, twice.
+2. Run `active_scan(urls, checks=["xss.reflected"], budget=150)`. A `confirmed` result means a parser saw the inert marker as markup or code, twice. `xss.param_name` asks the same for the *name* of a parameter, which pagination and "share" links often copy unescaped.
 3. For a page with many echoes the scan did not prove, save one response and call `toolkit_run("analyzers.reflection_map_find")` to list each place with its context.
 4. Pick the breakout from the table and send it with one `http_request`, then a control with the same letters but no special characters.
 5. Read the CSP with `toolkit_run("analyzers.csp")`. If it blocks inline script, load `csp-weakness-review` before giving up or claiming impact.

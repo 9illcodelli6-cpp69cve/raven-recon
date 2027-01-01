@@ -27,7 +27,7 @@ Show that the database, not the application, evaluates a condition you add: the 
    - string: `shoes' AND '4821'='4821`, `shoes' AND '4821'='4822`
    - inside a function or list: `shoes') AND ('4821'='4821`
 5. Name the DBMS with a condition that only parses there: `CONNECTION_ID()=CONNECTION_ID()` (MySQL), `PG_BACKEND_PID()=PG_BACKEND_PID()` (PostgreSQL), `@@SPID=@@SPID` (SQL Server), `SQLITE_VERSION()=SQLITE_VERSION()` (SQLite).
-6. If true and false look alike but the value is used, the result may be swallowed: hand over to `sqli-time-based`.
+6. If true and false look alike but the value is used, the result may be swallowed. For reads the check then tries whether the statement *breaks and mends*: `ali'||'ce` must give the original page, `ali'4821'ce` another one, four times each. That proves SQL text, not that data can be read. Otherwise hand over to `sqli-time-based`.
 
 ## Reading the answers
 | Pattern | Conclusion |

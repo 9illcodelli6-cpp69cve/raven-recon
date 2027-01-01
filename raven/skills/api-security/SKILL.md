@@ -90,7 +90,7 @@ Never:
       - Skipping workflow steps (call step 3 without step 2).
       - Replaying single-use tokens or coupons.
       - Cross-tenant references.
-    - Race conditions (limit overrun) need parallel requests, which `http_request` cannot send. Write a script with 2–5 concurrent requests on your own account for the operator to run.
+    - Race conditions (limit overrun) need parallel requests, which `http_request` cannot send. `load_skill("limited-action-race")` has the operator's command; it writes, so it runs on their own account only.
 13. **Record.** For each proven issue, `record_finding(title, url, severity, description, evidence)`:
     - Title: "<class> in <METHOD path>".
     - Description: preconditions, accounts used (by label), and numbered reproduction steps.

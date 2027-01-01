@@ -14,14 +14,14 @@ Some statements give nothing back: an analytics insert, a login audit, a query w
 
 ## Boundaries
 - `sqli.time` is risk class intrusive. It runs only after the operator has enabled that class for this target.
-- Two or three seconds, one request at a time. Every sleeping request holds a database connection, and parallel sleeps are a denial of service.
+- Two to five seconds, one request at a time. Every sleeping request holds a database connection, and parallel sleeps are a denial of service.
 - Put the sleep in an uncorrelated sub-query, so that it runs once. `AND SLEEP(3)` in a WHERE over a large table sleeps per row.
 - Never inside anything that looks like a lock, a payment or a queue worker.
 
 ## Workflow
 1. Earn the test: show by `active_scan(urls, checks=["sqli.error","sqli.boolean"])` that the cheaper checks are silent, and explain why the input still looks like SQL.
-2. Measure the normal answer five times. If it swings by more than about 0.8 seconds, choose another hour or give up.
-3. Ask the operator for `raven-active scan "URL" --scope HOST --check sqli.time --allow intrusive --rate 1 --workers 1`. The check asks for 2, 0, 3, 0, 2, 0, 3 seconds and accepts only matching delays.
+2. Measure the normal answer five times. If it swings by seconds, choose another hour: the check then answers "undecided", which means not tested.
+3. Ask the operator for `raven-active scan "URL" --scope HOST --check sqli.time --allow intrusive --rate 1 --workers 1`. The check asks for 2 seconds; one early answer ends it. A late one is followed by three to five blocks of 0, 0, 2 and 5 seconds in random order, and the extra time must follow the number. It runs after all other checks, alone. Read the "not tested" lines for undecided inputs.
 4. For a manual look, use the form that suits the DBMS the fingerprint suggests, and change just the number:
 
 | DBMS | Expression or statement | Remark |
@@ -33,12 +33,12 @@ Some statements give nothing back: an analytics insert, a login audit, a query w
 | SQLite | none | no sleep exists; heavy computation is load, do not use it |
 
 5. Send the zero-second variant after every late answer. Same syntax, same length, no delay.
-6. If delays are multiples (4 and 6 seconds for 2 and 3), the statement runs twice, for instance once for the count and once for the rows. That supports the finding.
+6. If delays are multiples (4 and 10 seconds for 2 and 5), the statement runs twice, for instance once for the count and once for the rows. That supports the finding.
 
 ## Evidence to keep
 - A small table: seconds asked, milliseconds measured, in the order sent.
 - The baseline spread, and the network position you measured from.
-- The payload for 0 and for 3 seconds side by side.
+- The payload for 0 and for 5 seconds side by side.
 
 ## When to stop
 - One timeout or one 502: stop immediately and report it to the operator, because you may be holding connections open.

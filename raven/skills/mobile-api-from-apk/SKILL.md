@@ -20,8 +20,8 @@ Mobile backends get less testing than the website, because nobody sees the reque
 - Keep the app's own request rate. Keys found in the package identify the app in requests to its own API and serve no other purpose.
 
 ## Workflow
-1. From `mobile.json` list `.data.endpoints[]|select(.in_scope)` and `.data.paths[]`. The `where` field names the class, which tells you the feature.
-2. Decompiled code gives the verb and fields. Retrofit survives obfuscation, since annotation values are strings:
+1. From `mobile.json` list `.data.routes` (verb, path, query, header and body names of Retrofit calls), `.data.endpoints[]|select(.in_scope)` and `.data.paths[]`. The `where` field names the class, which tells you the feature.
+2. Where a route has no verb (the shrinker renamed the annotations) or comes from another HTTP library, decompiled code gives verb and fields:
    `grep -rnE '@(GET|POST|PUT|PATCH|DELETE|HTTP)\("|@(Query|Path|Field|Header|Body)\(' out/sources`
    With renamed annotations search for the path string and read the interface around it.
 3. Write down the request envelope from the OkHttp interceptor: app version and platform headers, device id, tenant or locale header, signature header. A backend that answers 400 or 426 without them is not "closed".

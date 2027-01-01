@@ -5,7 +5,7 @@ pack: code-report
 mode: offline
 when: file:javascript, file:typescript
 cwe: CWE-1321, CWE-943, CWE-20, CWE-78
-tools: routes
+tools: routes, code, patchdiff
 ---
 # JavaScript and TypeScript Source Audit
 
@@ -18,7 +18,7 @@ Find server-side bugs that come from the language: input that arrives as an obje
 
 ## Workflow
 1. Read `package.json` for `type`, framework, `scripts.start`, then find the real server entry and the order of `app.use` calls.
-   For Express, Koa, Fastify, Nest and Next.js, `raven-active routes ./src` prints the mounted paths with their middleware.
+   For Express, Koa, Fastify, Nest and Next.js, `raven-active routes ./src` prints the mounted paths with their middleware. `raven-active code --path ./src` traces request data, and browser sources such as `location.hash`, to the sinks of point 4 (tRPC and React included). An empty result is no proof: EJS templates, stored values and generated code are not read.
 2. Treat `req.body as CreateUserDto`, `: string` and generics as comments. Runtime checks are zod, joi, ajv, class-validator with a `ValidationPipe`. Look for `.passthrough()`, `additionalProperties` not set to false, and `whitelist` not enabled.
 3. Ask for each string parameter what happens with an object or array. Express with the extended query parser turns `?u[$ne]=x` into an object; Mongo filters, `mysql` placeholders given objects, and `.includes()` checks then behave differently.
 4. Sinks to search:

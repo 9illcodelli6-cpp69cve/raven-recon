@@ -19,7 +19,7 @@ An exported component is a public function of the app. This playbook finds the o
 - Pick inputs that are easy to undo. Skip a component that pays, deletes or messages a third person, and describe it from code instead.
 
 ## Workflow
-1. Start from the exported rows of `mobile.json` (see `apk-static-triage`). Drop the launcher activity and components guarded by a `signature` permission. A custom permission with level `normal` is no guard, and one that is *used* but never *declared* can be declared by any app installed first.
+1. Start from `.data.test_plan` in `mobile.json` (see `apk-static-triage`): one card per exported component with its guard, the extras its code reads, `adb` commands and what would be no finding. Cards with `may_change_state` can change data of the test account. Drop the launcher activity and components guarded by a `signature` permission. A custom permission with level `normal` is no guard, and one that is *used* but never *declared* can be declared by any app installed first.
 2. Read the code for the values it takes: `getStringExtra`, `getIntExtra`, `getSerializableExtra`, `getData`, `getAction`. Write down each extra name and what follows from it.
 3. Sort by effect:
    - activity: lands behind authentication, pre-fills a transfer, returns data with `setResult`;

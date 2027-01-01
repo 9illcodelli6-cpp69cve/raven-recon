@@ -36,7 +36,7 @@ Never:
    - Go: `git clone`, then diff the tags.
    - Distro packages: download the source package for both versions (`apt-get source <pkg>=<ver>`) and check the `debian/patches` directory.
    - Closed-source binaries: decompiled-text diffs from the operator's tools (Ghidra or similar). This skill handles the text side.
-4. **Diff and cut the noise.** With `run_command`:
+4. **Diff and cut the noise.** With a git clone the operator can start from `raven-active patchdiff ./clone --old v1.4.2 --new v1.4.3 --json patch.json`, or `--patch fix.diff`: changed functions ranked by security meaning, routes that reach them, unrepaired siblings. It runs offline and never starts git in the clone. Templates, configuration and binaries stay yours. With `run_command`:
    - `diff -ruN old new > full.diff`, or `git diff --no-index --stat old new` for an overview.
    - Exclude version bumps, changelogs, docs, translations, lockfiles, minified or generated files, and vendored dependencies unless the advisory points there.
    - Keep the tests. New test cases often contain the exploit input almost verbatim.

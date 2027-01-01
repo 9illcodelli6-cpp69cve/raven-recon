@@ -17,12 +17,12 @@ Binders fill every attribute whose name they recognise. The form shows three fie
 - Own account or own test object, and the earlier value written down first.
 - Prefer a field with a visible but trivial effect. Do not make yourself administrator if `created_at` already proves the point.
 - Balances, payout targets, ownership by another tenant and verification of identity documents are not to be set, even on your own record, without the program's agreement.
-- `massassign.reflected` writes, and needs the state-changing class.
+- `massassign.reflected` writes, and needs the state-changing class. It really changes a field of your record for a moment, so point it at a test account you can lose.
 
 ## Workflow
 1. Harvest names from: GET answers of the same object, admin bundles, GraphQL types, validation messages, OpenAPI read-only fields, public source. `toolkit_run("analyzers.mass_assignment_review", ...)` compares fields returned with fields accepted.
-2. Operator run on a captured update: `raven-active scan --import profile.curl --scope HOST --check massassign.reflected --allow state-changing`. It adds a random unknown property, and never gives a sensitive field a new value.
-3. Interpret: an unknown property that is *stored* means the schema is open (typical for document stores). "Silently dropped" says nothing about known names, so step 4 is needed.
+2. Operator run on a captured update: `raven-active scan --import profile.curl --scope HOST --check massassign.reflected --allow state-changing`. JSON and URL-encoded forms work. It adds a random unknown property; then it changes up to two fields that the object shows and the form does not offer, and writes the old value back. `role` gets its own value with a random ending, a flag the same value written as a number. It never sends a more privileged value, another owner, money or a new status text. Look for `NOT RESTORED` in the finding first: then put the value back by hand.
+3. Interpret: an unknown property that is *stored* means the schema is open (typical for document stores). A named field that changed and came back is the stronger proof. Whether `admin` would be accepted is not tested, and a clean result covers only the fields the object shows, so step 4 is needed.
 4. Single change by hand, in the order of harmlessness: a timestamp or `locale` missing from the form, then a flag such as `newsletter_forced`, and only with consent `plan`, `role` or `email_verified`. Read the object back with a *separate* GET.
 5. Test creation as well as update. Registration is frequently bound by another class with fewer restrictions.
 

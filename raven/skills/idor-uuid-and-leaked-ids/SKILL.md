@@ -5,7 +5,7 @@ pack: access-logic
 mode: guided
 when: param:uuid, param:guid, path:*uuid*, has:api+has:json+has:two-accounts
 cwe: CWE-639, CWE-200
-tools: authz, history
+tools: authz, history, proxy
 ops: reqlab.uuid_inspect, analyzers.id_patterns_classify
 ---
 # Unguessable Identifiers
@@ -27,6 +27,7 @@ A missing ownership check behind a random id is still a broken check, but triage
    - invitation mails, unsubscribe links, calendar files, exported documents
    - error texts ("already belongs to workspace ...") and redirect targets
    - archived URLs of the host: `raven-active history app.example.com --scope app.example.com` lists them without touching the target's data
+   When the operator browses as B through `raven-active proxy ./rec --scope app.example.com --label b --browser`, `raven-active proxy ./rec --trace A_OBJECT_ID` names the first answer that showed the id.
 4. Look for a resolver that turns something public into an id: `/users/by-email`, `/lookup?handle=`, a 409 answer to an invitation.
 5. Decode wrappers before you call an id random. Base64 of `User:123` is a GraphQL global id, Hashids and Sqids are encodings with a public algorithm, and `gid://app/Order/5` is a Rails GlobalID.
 

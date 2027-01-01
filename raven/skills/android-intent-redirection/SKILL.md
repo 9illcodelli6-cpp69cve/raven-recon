@@ -18,7 +18,7 @@ Show that a public component can be used as a proxy: the caller passes a second 
 - For the file variant read a file you created, or a preferences file of the test account, and only its first lines.
 
 ## Workflow
-1. Collect `mobile.intent.redirection` rows from `mobile.json`. Then search decompiled code for the wider pattern, since the reader sees one method at a time:
+1. Collect `mobile.intent.redirection` rows from `mobile.json`. The reader follows extras through the app's own methods, fields and the next screen; `detail.path` shows the way, and cases with a check on it are in `.data.review`. Callbacks, fragments and reflection are not followed, so search decompiled code as well:
    `grep -rnE 'getParcelable(Extra)?\(|Intent\.parseUri\(|getSelector\(|setResult\([^,]+, *getIntent\(\)' out/sources`
 2. Draw the flow: outer extra name, type, any check, final call (`startActivity`, `startActivityForResult`, `startService`, `sendBroadcast`, `bindService`).
 3. Judge the check, if there is one. `resolveActivity(...).getPackageName()` equal to the own package does *not* help, because the private components being protected are in that package. A component allowlist, or `IntentSanitizer` from androidx.core, does.

@@ -29,7 +29,7 @@ A six-digit code is safe only together with its surroundings: bound to one user,
    - a code issued for "change phone" in "confirm payment";
    - a code requested for number 1, submitted together with number 2 in the body.
 7. **Shape.** One request each: field missing, `""`, `null`, `0`, `[]`, `["000000"]`, `true`, and the code as number when it begins with zero. A 500 is a lead, a success is the finding.
-8. **Parallel tries** can pass a counter that is read before it is written. Hand over `raven-active race --request verify.txt --count 5 ... --allow state-changing` with wrong codes only, on the operator's account. `h2race` takes the same file where HTTP/2 is offered and hits a shorter window.
+8. **Parallel tries** can pass a counter that is read before it is written. Hand over `raven-active race --request verify.txt --count 5 ... --allow state-changing` with wrong codes only, on the operator's account. RAVEN stops after two refused codes per account to avoid a lock, so this run needs `--login-attempts 20`; do it on an account that may be locked. `h2race` takes the same file where HTTP/2 is offered and hits a shorter window.
 
 ## Reading the answers
 | Observation | Judgement |

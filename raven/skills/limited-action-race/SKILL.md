@@ -20,7 +20,7 @@ Code that counts first and writes afterwards has a gap between the two. Send a h
 
 ## Workflow
 1. Rank candidates from captured writes with `analyzers.race_conditions_review`. Best targets: one-time codes, accepting an invitation, "maximum 3 projects", likes and votes, trial activation, claiming a user name, and verification attempts on your own code.
-2. Prepare several fresh instances, because each group consumes one. Put them in a file, separated by lines that begin with `###`; the first request serves as the sequential control.
+2. Prepare several fresh instances, because each group consumes one. Put them in a file, separated by `###` lines; the first request serves as the sequential control. Two instances give `firm`, three `confirmed`. With a single unused value add `--limit 1`: the race goes first and single copies afterwards must be refused.
 3. Operator:
    `raven-active race --request redeem.txt --count 8 --rounds 2 --scope app.example.com -H 'Cookie: OWN_SESSION' --allow state-changing --json race.json`
    The tool holds back the last byte of each copy and releases them together over HTTP/1.1. If the host offers HTTP/2, run `raven-active h2race` with the same file and options: it completes all copies in a single packet, so network jitter no longer spreads them. That matters for a distant server. One negative result alone is weak evidence; try both.
@@ -28,7 +28,7 @@ Code that counts first and writes afterwards has a gap between the two. Send a h
    - PHP locks the session file, so copies with one session id wait in line. Use several sessions of the same account, one per request in the file.
    - a per-user queue, or a front end that forwards one request at a time
    - a check that is fast and a write that is slow: choose the variant with more work, for example the larger object
-5. Race two different routes too: accept by link and accept in the app, apply voucher and place order, change e-mail and confirm the old one. Two requests are often enough if one route takes the lock and the other does not.
+5. Race two different routes too: accept by link and accept in the app, apply voucher and place order, change e-mail and confirm the old one. Two requests are often enough if one route takes the lock and the other does not. In the file `###+` joins different requests to one group and `###` starts the next group with unused data; `--check https://app.example.com/me/orders` names a page that shows your state before and after. Four groups give `firm`, five `confirmed`. One release moment per round is tried, so a race that needs an offset is missed.
 6. Count the effect, not the answers: redemption list, number of members, number of votes, seen in a fresh page load.
 
 ## Reading the answers

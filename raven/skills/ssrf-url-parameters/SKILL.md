@@ -20,7 +20,7 @@ Show that a value in the request decides which address the server connects to, a
 
 ## Workflow
 1. Pull candidates with `list_endpoints(contains="url=")`, and again for `uri=`, `src=`, `feed=`, `host=`, `proxy`, `import`, `preview`. Run `toolkit_run` with `analyzers.ssrf_surface_map` on captured requests to catch JSON body fields as well.
-2. `active_scan(urls, checks=["ssrf.inband"])`. For each point it asks for the site's own `robots.txt` or home page through the parameter, then for a random missing path, then for a host that cannot resolve.
+2. `active_scan(urls, checks=["ssrf.inband"])`. For each point it asks for the site's own `robots.txt` or home page through the parameter, then for a random missing path, then for a host that cannot resolve. Scan a capture with a real value: when it names a host, `http://cdn.site@target/` is tried too, which passes checks that only compare text.
 3. Read which proof was produced: `content` (the fetched resource is in the answer) or `error` (a resolver or connection message only a server-side client writes).
 4. POST and JSON points are not reachable from `active_scan`. Give the operator `raven-active scan --import traffic.har --scope HOST --check ssrf.inband -H 'Cookie: ...'`.
 5. Establish three properties with single requests: does it accept a host other than the site (the `any_host` detail), does it follow a redirect, is the body returned raw, as an image, or only as a status.

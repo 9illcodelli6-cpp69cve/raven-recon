@@ -27,7 +27,7 @@ Show that one account can change something owned by another. Write routes are of
    2. B sends the write with A's object id.
    3. A reads the object again. The difference is the proof, not B's status code.
    4. A restores the old value.
-   For captured requests: `raven-active authz --requests a-writes.har --include-writes --allow state-changing --scope app.example.com -H 'Cookie: SESSION_A' --identity b='Cookie: SESSION_B'`. It leaves deletes, payments and messages alone.
+   For captured requests: `raven-active authz --requests a-writes.har --include-writes --allow state-changing --scope app.example.com -H 'Cookie: SESSION_A' --identity b='Cookie: SESSION_B'`. It leaves deletes, payments and messages alone, and sends B's own CSRF token. `--prove-writes` does the sequence above for one free-text field of a JSON object: B writes a marker, A reads it and writes the old text back. Without it an accepted write is only an answer. A first line `NOT RESTORED` names the field to repair by hand.
 4. Watch the quiet variants:
    - `PUT` with the full object changes the owner if `owner_id` is in the body
    - upsert: a `PUT` to a foreign id may create a shadow copy in B's space, which is no finding

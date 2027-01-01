@@ -27,7 +27,7 @@ Find places where the server already knows who you are from the session and stil
    - GraphQL variables and WebSocket subscribe messages
 3. For each carrier, three versions of one request: the value of the other account, the field removed, a nonsense value. Together they show whether the field is used, optional or decorative.
 4. Conflict test: keep the correct id in the URL and put the other one in the body, then the reverse. Frameworks that merge sources decide by precedence: an ASP.NET model binder, PHP's `$_REQUEST`, or a handler that spreads `{...req.query, ...req.body}`.
-5. Field absent from the request but present in the response? Add it, for example `"userId"` on a route that returns one. The operator can search unlinked names on a read route with `raven-active params URL --body-format query --scope HOST` (or `header`, `cookie`); JSON bodies go out as `POST` and need the state-changing permission.
+5. Field absent from the request but present in the response? Add it, for example `"userId"` on a route that returns one. The operator can search unlinked names on a read route with `raven-active params URL --body-format query --scope HOST` (or `header`, `cookie`); JSON bodies go out as `POST` and need the state-changing permission. With `--identity b='Cookie: B' --other-ids B_USER_ID` the same command tries names such as `user_id` and `X-User-Id` with B's id on reads and reports `params.identity_override` when A then gets B's data.
 6. Header identity that works without any session is the worst case: the gateway was meant to set it, and the client can. Confirm with an anonymous request carrying your own test user id.
 
 ## Reading the answers

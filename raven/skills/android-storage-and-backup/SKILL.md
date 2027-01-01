@@ -19,7 +19,7 @@ Separate the two cases that reports mix up: data another app or a person without
 - Copies pulled for analysis contain live session data: delete them afterwards and sign the account out.
 
 ## Workflow
-1. From `mobile.json` take `.data.flags.allow_backup`, `.data.sdk.target` and the findings `mobile.storage.*`.
+1. From `mobile.json` take `.data.flags.allow_backup`, `.data.sdk.target`, `.data.backup` (which areas each kind of backup includes) and the findings `mobile.storage.*`.
 2. Give the operator a before-and-after run: fresh install, snapshot, sign in, use three features, snapshot, sign out, snapshot. On a rooted emulator:
    `adb shell su -c 'tar cf /sdcard/app.tar /data/data/com.example.app'`, then `adb pull`.
 3. Unpack the copies with `run_command` and look in this order: `shared_prefs/*.xml`, `databases/`, `files/`, `cache/`, `app_webview/` (cookies and local storage), `no_backup/`. Use `grep -rlE 'eyJ[A-Za-z0-9_-]{10,}|refresh|Bearer'`, and `toolkit_run("analyzers.jwt_inspect_find", ...)` for the hits.

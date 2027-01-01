@@ -19,7 +19,7 @@ Learn whether failed logins are limited, by what key (account, address, device c
 
 ## Workflow
 1. Look for stated limits first: `RateLimit-*`, `X-RateLimit-*`, `Retry-After`, a captcha that appears in the page script, a lockout text in the help pages. Feed captured headers to `analyzers.rate_limit_parse_headers`.
-2. Ask the operator to send the wrong password up to the ceiling for their own account and to save every answer with its time.
+2. Ask the operator to send the wrong password up to the ceiling for their own account and to save every answer with its time. By hand: RAVEN's engine stops by itself after two refused logins per account.
 3. Cluster the answers with `reqlab.textdiff_cluster`. The attempt number where a new cluster begins is the threshold.
 4. Straight after the block, log in once with the correct password. Three outcomes matter: accepted (soft limit or none), refused (lockout), accepted only after a captcha.
 5. Compare the main form with the other entry points from `login-flow-mapping`: mobile API, `grant_type=password`, GraphQL `login` mutation, XML-RPC. Five attempts each show whether the counter is shared.
