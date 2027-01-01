@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from collections import Counter
 from typing import Callable, Iterable, List, Optional
 from urllib.parse import parse_qsl, urlsplit
 
@@ -230,7 +231,13 @@ def build(held: List[dict], writes: List[Req], reads: List[str], session, rules,
     cmd, ids, out = _Commands(session, rules), _Ids(ledger) if ledger is not None else None, []
     reads = [u for u in reads if mask(u) == u]              # an address with a token in it is not written down
     why = {(str(h.get("title")).partition(" ")[0], u.partition("?")[0]): h["reason"] for h in held for u in h.get("urls") or ()}
+    more = Counter(r.url.partition("?")[0] for r in writes if graphql_path(r.url))
     for req in writes[:500]:
+        here = req.url.partition("?")[0]
+        if here in more:                                # one review covers the endpoint, however many operations were captured
+            if (count := more[here]) < 0:
+                continue
+            more[here] = -1
         clean = sanitised(req, ids)
         u = urlsplit(clean.url)
         slug = re.sub(r"[^a-z0-9]+", "-", f"{clean.method}-{u.path}".lower()).strip("-")[:60]
@@ -240,6 +247,8 @@ def build(held: List[dict], writes: List[Req], reads: List[str], session, rules,
             before = [b for b in before if not b.startswith(("The id (", "Account B must"))]
         if "PUT-YOUR-" in clean.url + clean.body:
             before.append("Replace what reads PUT-YOUR-...-HERE in the file with the value your browser sends now (authz fetches a missing anti-CSRF token itself).")
+        if here in more and count > 1:
+            hand = [*hand, f"{count} different operations were seen here; the file holds the first. Replay the others from your browser or the recording proxy."]
         if not tries and not hand:
             continue
         out.append({"title": f"{clean.method} {u.path or '/'}", "reason": why.get((req.method, req.url.partition("?")[0]), "a request that may write data: yours to start"),

@@ -186,3 +186,9 @@ def test_files_are_written_for_the_owner_only_and_the_commands_name_them(lab, tm
 def test_a_query_that_auto_may_send_is_not_offered_as_one_it_may_not():
     step, = check(built(post("/graphql", '{"query": "{ me { id } }"}', JSONS)))
     assert not_a_read(post("/graphql", '{"query": "{ me { id } }"}', JSONS)) == "" and "--allow graphql-read" in step["by_hand"][0]
+
+
+def test_one_endpoint_is_one_entry_for_graphql():
+    ops = [post("/graphql", json.dumps({"query": "{ a%d { id } }" % i}), JSONS) for i in range(9)]
+    step, = check(built(*ops))
+    assert any(h.startswith("9 different operations") for h in step["by_hand"]) and len(step["commands"]) == 1

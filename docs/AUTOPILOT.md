@@ -17,6 +17,8 @@ its impact, before you write a report.
 - [Engagement profile](#engagement-profile)
 - [What stands between Auto and the target](#what-stands-between-auto-and-the-target)
 - [What is held for you](#what-is-held-for-you)
+- [Next steps for you](#next-steps-for-you)
+- [GraphQL queries in Auto](#graphql-queries-in-auto)
 - [What Auto never does](#what-auto-never-does)
 - [What the hunt hands on](#what-the-hunt-hands-on)
 - [What the AI agents may do in Auto](#what-the-ai-agents-may-do-in-auto)
@@ -110,7 +112,7 @@ Auto refused.
 | `--no-sweep` | only what skills select, no final pass with every allowed check |
 | `--no-browser` | do not use the installed browser |
 | `--nuclei-dir DIR` | your local copy of nuclei templates |
-| `--out DIR` | folder for `report.md`, `result.json`, `capsules.json` and `audit-<time>.jsonl` |
+| `--out DIR` | folder for `report.md`, `result.json`, `capsules.json`, `audit-<time>.jsonl` and `next/` ([requests to test yourself](#next-steps-for-you)) |
 | `--scope HOST[:PORT]` | host or quoted wildcard in scope; repeat for more; required unless the profile names the scope |
 | `--exclude HOST` | host to leave out |
 | `--allow-private` | allow private and loopback addresses, for your own lab only |
@@ -124,6 +126,7 @@ Auto refused.
 | `--budget N` | most requests, default 3000, at most 50000 |
 | `--timeout N` | seconds per request, default 15 |
 | `--allow intrusive\|state-changing` | also this risk class; `state-changing` has an effect in Manual only |
+| `--allow graphql-read` | Auto may send [single GraphQL queries](#graphql-queries-in-auto) by `POST`; off by default |
 | `--resolver IP` | DNS server |
 | `--oob-server HOST`, `--oob-token TOKEN` | your interactsh server for blind checks; that server learns the target's address |
 | `--json FILE`, `--md FILE` | write the result or the report to a file, `-` for standard output |
@@ -163,6 +166,7 @@ raven-active auto --profile program.json --policy rules.txt --dry-run
 
 - `reviewed` is your statement that you read the rules. `automation` is `allowed`, `forbidden` or `unknown`.
 - `window` is the program's testing hours in **UTC**. It can be set here, on the page and in the API, not by a flag.
+- `allow` takes `intrusive`, `state_changing` and `graphql_read`.
 - `deny_checks` takes check ids, tags and tool names. A name that does not exist keeps Auto off.
 - `headers` holds what identifies you to the program. Give a session with `-H` instead. On the command line a header given
   with `-H` counts as identification when the policy text names it or its name says so (`X-Bug-Bounty`, `User-Agent`, ...).
@@ -182,7 +186,7 @@ The rules are enforced by code, not by a model.
 | Your word | without `--rules-reviewed`, `"reviewed": true` or the tick box Auto stays off | `raven/autopilot/rules.py` |
 | `robots.txt` | read before any other request of the hunt to a host. Disallowed paths are left alone, `Crawl-delay` slows the run, a server error or no answer closes the host. Missing (4xx) means no limits. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
 | Excluded paths | also in other spellings: encoded, with dot segments, double slashes, other case, or a suffix | `raven/autopilot/guard.py` |
-| Methods | a step or check that sends a writing method is held, `smuggling.timing` included | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
+| Methods | a step or check that sends a writing method is held, `smuggling.timing` included. Each finished request is looked at once more right before it leaves, whoever made it: in Auto only `GET`, `HEAD` and `OPTIONS` pass, and none with a method override (`X-HTTP-Method-Override`, `?_method=`) or a GraphQL mutation in its address | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py`, `raven/active/http.py`, `raven/active/raw.py` |
 | Risk classes | `safe` runs, `intrusive` only if you allowed it, `state_changing` never | `raven/autopilot/guard.py` |
 | Total rate | one pace for all hosts together; in the app the hunt and the agents share it | `raven/active/http.py`, `raven/autopilot/guard.py` |
 | Request and time limits | the run ends. A tenth of both is kept for proving findings. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
@@ -202,17 +206,49 @@ All of this except the time limit and the conditions for switching Auto on appli
 Auto lists these under **Held for you** and goes on without them:
 
 - state-changing checks and requests found with a writing method, such as a form
-- GraphQL, MCP and gRPC reviews and the `smuggling.timing` check: they send `POST` even when they only read
+- GraphQL, MCP and gRPC reviews and the `smuggling.timing` check: they send `POST` even when they only read (for GraphQL queries see [below](#graphql-queries-in-auto))
 - intrusive checks, unless you allowed that class
 - addresses that look like a log-out, a deletion or an action, such as `/pay`, `/invite/accept` or `?_method=PUT`
 - not listed, but never run by Auto: tools that need your data, a write or ports outside the scope's list: `race`, `h2race`, `ports`, `upload`, `stored`, `llm`, and the offline tools
   `routes`, `code`, `patchdiff`, `contract`, `mobile`
 - browser tests when no browser is installed
 
-Start them yourself with the tool's own command, for example:
+## Next steps for you
+
+What was held is work for you, not a dead end. The report ends with **Next steps for you** and `result.json` has the same as `next_steps`: per held request or check why it was held, what it could
+show, and the command that tests it. The likely most valuable come first: codes and balances that should work once, writes on an object, resets, uploads, then the rest.
 
 ```bash
-raven-active graphql https://app.example.com/graphql --scope app.example.com
+raven-active race https://app.example.com/cart/coupon --request hunt/next/01-post-cart-coupon.txt --limit 1 \
+  --scope app.example.com --rate 3 --allow state-changing -H 'Cookie: <session of account A>'
+```
+
+- With `--out` each request stands in a file under `next/`, readable by you only. Without `--out` the request is in `next_steps` and you save it yourself.
+- **No session value is in any of it.** Put your own where the command says `<session of account A>` or `<session of account B>`, and in the file where it says `PUT-YOUR-...-HERE`.
+- The commands keep your scope, rate and program headers. They write to the target: read the file first, and use objects that belong to your test accounts.
+- "Could show" is a guess from names, not a finding. Prices and amounts are listed by hand only, RAVEN has no check for them.
+
+## GraphQL queries in Auto
+
+A GraphQL query reads, but most servers take it only by `POST`, so Auto holds it. If the program allows it you can open just that, in both modes of the command line and in the profile:
+
+```bash
+raven-active auto --scope app.example.com --policy rules.txt --mode auto --rules-reviewed --allow graphql-read --out hunt
+```
+
+Auto then reviews GraphQL endpoints and replays GraphQL queries as your second account. A `POST` passes only when all of this holds; RAVEN parses the document itself and refuses what it is not sure about:
+
+- the address is in scope and its path is a GraphQL one (`/graphql`, `/gql`, `/api/graphql`, ...), without a method override
+- the body is JSON with exactly one operation, and that is a `query`: no mutation, subscription, second operation, batch, stored query id or `extensions`, no comments, block strings or characters outside ASCII, no unknown directive
+- no field is named like an action (`deleteUser`, `sendInvite`) and no field or alias is repeated
+- it is small: at most 16 levels, 400 fields and 20,000 characters, 100 objects per page, 10 look-ups by id
+
+Everything else stays held, a mutation always. The audit log has a `graphql query` line with the address and the field names of each one, and the report says how many were sent.
+**What is left to you:** a server whose *query* changes data cannot be told from outside when its name does not say so. The switch is not on the Autopilot page; the API takes `"graphql_read": true` with the other limits.
+
+MCP and gRPC stay yours:
+
+```bash
 raven-active mcp --url https://app.example.com/mcp --scope app.example.com
 raven-active grpc https://api.example.com --scope api.example.com
 ```
@@ -222,6 +258,7 @@ raven-active grpc https://api.example.com --scope api.example.com
 - submit, publish or send a report
 - leave the scope, or raise one of its own limits
 - start a check or tool of the class `state_changing`, or replay a form or write request it found
+- send a `POST`, `PUT`, `PATCH` or `DELETE`, apart from GraphQL queries when you allowed them
 - create accounts, guess passwords, or cause load on purpose
 - solve a CAPTCHA, or push on after a host starts to refuse
 - switch itself on again after it ended
@@ -229,6 +266,11 @@ raven-active grpc https://api.example.com --scope api.example.com
 ## What the hunt hands on
 
 - **Requests from scripts.** Writes that JavaScript would send are worked out and listed under "Held for you"; reads are tested.
+- **Own ids in addresses.** Scripts name `/projects/{p}/invoices/{i}`, not your objects. The hunt completes such addresses with ids that account A was given, asks for the list an object stands in, drops
+  query values somebody made up, and adds a header such as `X-Tenant-Id` that the script sends. Then account B gets the same requests. At most 90 such reads per round; no id is guessed.
+- **Names such as `user_id`.** On a read that answers each account with its own data, account A asks with the id of account B (query, and header on a few), with a random id as control.
+- **A look without your session.** Up to 20 pages are read as a visitor, because login, sign-up and reset pages often show only then. Forms found there are held like all others.
+- **Order of the checks.** Requests with signals, errors or your own data are tested first, those that were refused or not found last, so that a short budget goes where it counts.
 - **API descriptions.** OpenAPI and Swagger documents in JSON and YAML are read, also the one that a Swagger UI, Redoc, RapiDoc or Scalar page is set up with. Requests go to the server the
   document names. When all of its servers are outside your scope (`localhost`, production), the same path is tried on the host that served the document, and the report says so.
 - **Whole requests.** The two-account replay gets the request as it was captured, with headers such as `X-Tenant-Id`. Account A's session, CSRF token and keys are taken out before it is sent as account B.
@@ -330,7 +372,7 @@ after a hunt has ended; check it with `verify_audit(text)` alone.
   took place; its single requests are not logged, and `robots.txt` does not hold it back. In Manual it is asked first. Login
   recipes work on the command line only.
 - **Connections without an HTTP request** (the TLS check) are counted, but have no line in the log.
-- **GraphQL, MCP and gRPC** are not tested in Auto, because they use `POST`.
+- **MCP and gRPC** are not tested in Auto, because they use `POST`; GraphQL only with `--allow graphql-read`. Without it a flaw that only a GraphQL `POST` shows is not found.
 - **Public suffixes:** only a subset of the list is known. A wildcard over a rare suffix or hosting service is not noticed.
 - **The switch lives in memory.** After a restart it is on Manual.
 - **Browser tests** need Chrome, Chromium or Edge on your machine (`RAVEN_BROWSER` names another path). Driving a browser was not tested on Windows.
