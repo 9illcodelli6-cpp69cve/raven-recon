@@ -292,14 +292,23 @@ def declare(unit: Unit) -> Unit:
     return unit
 
 
+def _names(target, value):
+    """Names that an assignment gives a value, with that value: also each name of ``const { a, b: c } = value``."""
+    if isinstance(target, Name):
+        yield target.id, value
+    elif isinstance(target, Map):
+        for key, part in target.pairs:
+            if isinstance(key, Const) and isinstance(key.value, str):
+                yield from _names(part.target if isinstance(part, Set) else part, Attr(target.line, value, key.value))
+
+
 def _top(unit, s):
     if isinstance(s, Def):
         unit.top.setdefault(s.what.name, s.what)
     elif isinstance(s, Do) and isinstance(s.value, (Set, Many)):
         for one in s.value.items if isinstance(s.value, Many) else [s.value]:
-            if isinstance(one, Set) and one.op in ("", ":") and isinstance(one.target, Name):
-                name = one.target.id
-                value = one.value.func if isinstance(one.value, Fn) else one.value
+            for name, value in _names(one.target, one.value) if isinstance(one, Set) and one.op in ("", ":") else ():
+                value = value.func if isinstance(value, Fn) else value
                 if name in unit.top and unit.lang != "php":
                     value = Const(one.line, None) if not isinstance(unit.top[name], (Func, Class)) else unit.top[name]
                 unit.top[name] = value

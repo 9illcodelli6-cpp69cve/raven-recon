@@ -182,6 +182,8 @@ JS = [
     ("const cp=require('child_process');\nrequire('http').createServer((request,response)=>{let b='';request.on('data',(c)=>{b+=c;}).on('end',()=>{cp.exec('ls '+Number(b));});});", ""),
     ("const fs=require('fs');const path=require('path');const B='/v';\nconst inside=(f)=>f.startsWith(B+path.sep);\nfunction rem(n){const f=path.resolve(B,n); if(!inside(f)) return; fs.rmSync(f);}\napp.get('/',(req,res)=>{rem(req.query.n)});", ""),
     ("const fs=require('fs');const path=require('path');const B='/v';\nconst inside=(f)=>f.startsWith(B+path.sep);\nfunction rem(n){const f=B+'/'+n; if(!inside(f)) return; fs.rmSync(f);}\napp.get('/',(req,res)=>{rem(req.query.n)});", "path"),
+    ("const { exec } = require('child_process');\nfunction f(a) { exec(a); }\napp.get('/',(req,res)=>{f(req.query.d)});", "cmd"),
+    ("const { exec: run, execFile: exec } = require('child_process');\nfunction f(a) { exec('ls', [a]); }\napp.get('/',(req,res)=>{f(req.query.d)});", ""),
 ]
 
 PHP = [
