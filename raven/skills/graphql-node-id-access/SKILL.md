@@ -18,7 +18,7 @@ Relay-style `node(id:)` and federation's `_entities` resolve any type from an id
 
 ## Workflow
 1. Collect global ids of A's and B's objects, for several types. Decode them: base64 of `User:123`, `gid://app/Order/5`, MessagePack or an opaque string. `run_command` with `base64 -d` is enough.
-2. Front door as A: `order(id: B)` must be refused. Without a refusal you already have a plain object-level finding.
+2. Front door as A: `order(id: B)` must be refused. The `graphql` tool with a second account tests such queries by itself (`--ids Order=9001` for a type without a list) and names the generic doors below as not tested. Without a refusal you already have a plain object-level finding.
 3. Generic door as A:
    ```graphql
    query($id: ID!) { node(id: $id) { __typename id ... on Order { number status total } } }

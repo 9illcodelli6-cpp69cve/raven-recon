@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:source, file:docker
 cwe: CWE-798, CWE-1188, CWE-321
+tools: patchdiff
 ops: analyzers.secrets, importers.gitleaks_import, importers.trufflehog_import, reportkit.redaction_check
 ---
 # Secrets and Configuration in Source
@@ -18,7 +19,7 @@ Two different bugs live here. One is a leaked credential of the organisation. Th
 - A default key may be tested against your own fresh installation, because there it is your secret.
 
 ## Workflow
-1. Run `analyzers.secrets` over configuration, CI files, scripts, mobile resources and documentation. If the operator has gitleaks or TruffleHog output, use its importer. Never ask those tools to verify online.
+1. Run `analyzers.secrets` over configuration, CI files, scripts, mobile resources and documentation. If the operator has gitleaks or TruffleHog output, use its importer. Never ask those tools to verify online. In a full git clone `raven-active patchdiff ./clone` also lists credential-shaped values that only old commits hold, masked.
 2. Read by hand where patterns fail: `config/`, `deploy/`, `*.properties`, `values.yaml`, seed data, Docker `ENV`, installers, Postman collections, notebook output cells.
 3. Classify each hit:
 

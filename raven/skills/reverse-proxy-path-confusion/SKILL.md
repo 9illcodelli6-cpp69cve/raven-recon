@@ -5,7 +5,7 @@ pack: server
 mode: guided
 when: tech:*nginx*+has:forbidden, tech:*tomcat*, tech:*envoy*, tech:*traefik*, tech:*haproxy*+has:forbidden, tech:spring*+has:forbidden, path:/api/*+has:forbidden
 cwe: CWE-436, CWE-441, CWE-863
-checks: access.bypass_403, lfi.normalisation
+checks: access.bypass_403, lfi.normalisation, lfi.alias_folder
 ops: analyzers.path_confusion_review, analyzers.tech_fingerprint_detect
 ---
 # Reverse Proxy Path Confusion
@@ -21,7 +21,7 @@ The proxy picks a back end from the text of the path; the back end interprets th
 ## Workflow
 1. Draw the routing map. Different error pages, headers, cookies (`JSESSIONID`, `connect.sid`) or latency per first path segment show which prefixes lead to different back ends.
 2. Collect refused or hidden paths: 401 and 403 in `list_endpoints`, `/manager/html`, `/actuator`, `/internal`, `/metrics`.
-3. `active_scan(urls, checks=["access.bypass_403"])` handles the refused ones; `forbidden-page-bypass-403` explains its output.
+3. `active_scan(urls, checks=["access.bypass_403"])` handles the refused ones; `forbidden-page-bypass-403` explains its output. `lfi.alias_folder` reports a front and a back end that disagree on `..;/` below a static folder.
 4. For the unrouted case send from a *permitted* prefix: `/app/..;/manager/html` (Tomcat drops `;` parameters, then resolves the dots), `/app/..%2finternal`, `/app/%2e%2e/internal`. The operator can paste the same into Repeater to be sure that no client rewrites it.
 5. Learn prefix rewriting. If `/svc/users` becomes `/users` at the back end, then `/svc//evil` may become a scheme-relative path, and `/svc../x` may become `/../x`.
 6. Check the decoding count: `/app/%252e%252e/` behaving like `/app/../` reveals two decoding steps.

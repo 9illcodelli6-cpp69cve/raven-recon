@@ -19,7 +19,7 @@ Read JVM server code for the defects its ecosystem produces: object graphs rebui
 
 ## Workflow
 1. Locate entry points: `@RequestMapping` family, `@Path` (JAX-RS), `web.xml` servlets and filters, `@MessageMapping`, `@KafkaListener`, RMI or Hessian exporters, actuator endpoints.
-   Spring MVC and WebFlux mappings come ready with their annotations from `raven-active routes ./src`; servlets, JAX-RS, messaging and RMI do not.
+   Spring MVC, WebFlux, JAX-RS and servlets with their filters and `web.xml` come ready from `raven-active routes ./src`; messaging and RMI do not. Read its `not_understood` and `unjudged_guard` lines first. There is no data-flow reader for Java here: `raven-active code` covers Python, PHP and JavaScript.
 2. Bytes to objects: `ObjectInputStream.readObject`, `XMLDecoder`, XStream without an allow-list, Hessian, Kryo without class registration, SnakeYAML before 2.0 with the default constructor, Jackson `activateDefaultTyping` or `@JsonTypeInfo(use = Id.CLASS)`, Fastjson auto-type. An `ObjectInputFilter` may already narrow it: look for one globally.
 3. Strings to behaviour:
    - SpEL `parseExpression(x)` with `StandardEvaluationContext`; OGNL, MVEL, JEXL; `ScriptEngine.eval`

@@ -20,12 +20,12 @@ Cover the whole captured surface once, mechanically, before any clever testing. 
 
 ## Workflow
 1. Ask the operator to prepare the accounts so that they cannot legitimately share anything: different workspaces, no mutual invitation, no common team. Every private field of A gets a unique word, such as `ravenA-invoice-7f3`.
-2. A clicks through every feature once with capture on: list, detail, edit form, export, settings, billing, notifications. Coverage of the capture is coverage of the test. Single-page apps load some calls only on hover or scroll.
+2. A clicks through every feature once with capture on: list, detail, edit form, export, settings, billing, notifications. Coverage of the capture is coverage of the test. Single-page apps load some calls only on hover or scroll. Without a capture tool at hand: `raven-active proxy ./rec --scope app.example.com --browser`, then `raven-active proxy ./rec --seeds a.har`.
 3. Collect A's own identifiers (user id, e-mail, object ids) with `toolkit_run("analyzers.id_patterns_extract", ...)` on a few responses. They are the evidence that an answer belongs to A.
 4. Hand over the run:
    `raven-active authz --requests a.har --scope app.example.com -H 'Cookie: SESSION_A' --identity b='Cookie: SESSION_B' --owner-ids A_USER_ID --owner-ids A_ORDER_ID --json authz.json`
    Add `--other-ids` with a few ids of B for the reverse direction, and `--variants` to try the neighbouring API version on refused reads.
-   If A's session ends during the run, `--login recipe.json` replaces A's header and renews it. B's header is static: take a fresh one.
+   If sessions end during the run, `--login recipe.json` renews A's and `--identity-login b=b.json` B's; `--identity-file b=state.json` takes a browser state or HAR of B instead.
 5. Sort the rows by the table below, and replay each candidate once by hand with a fresh session of B.
 6. For responses saved outside the tool, build the same picture offline with `analyzers.authz_matrix_build`.
 
@@ -37,6 +37,8 @@ Cover the whole captured surface once, mechanically, before any clever testing. 
 | 200 with an empty list or `null` | soft denial, fine |
 | reduced object (name, avatar) | maybe a public profile by design, check the interface |
 | anonymous gets it too | missing authentication, higher severity, or a public resource |
+| cell `csrf-refused` | refused for the token only, so the access check is not tested |
+| cell `not-signed-in`, `session-ended` | no live session, nothing learned |
 | 500 for B, 403 elsewhere | the check runs late; try sibling routes of that controller |
 
 ## Evidence to keep

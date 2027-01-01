@@ -29,7 +29,7 @@ A token field in a form proves nothing. Check that the server refuses the reques
    - F: same request as GET with the fields in the query.
    The engine does A, and a token replaced by another of the same shape, for URL-encoded forms, and states the cookie's `SameSite` with the result:
    `raven-active scan --import form.curl --scope HOST --check csrf.token --allow state-changing -H 'Cookie: OWN'`
-   It writes up to five times. JSON and multipart bodies, one-time tokens and variants B, D, E and F remain manual.
+   It writes up to five times. Left out: JSON and multipart bodies, one-time tokens, variants B, D, E and F, and forms for login, password, payment, newsletter or anything that sends a mail. A token that only comes from your own `-H` is not taken for the form's token.
 3. After each, read the value back in the interface. A 200 with an error text is a refusal; a 302 may be either.
 4. Double-submit designs (cookie equals field): change both to the same made-up value. If that passes, whoever can plant a cookie wins; see `cookie-tossing-and-scope`.
 5. No token but an origin check: send a foreign `Origin`, then none, then `null`; the same for `Referer`, including `https://other.test/?app.example.com`.

@@ -5,7 +5,7 @@ pack: client
 mode: auto
 when: has:error+has:html, param:filename+has:html, param:file+has:html, tech:php+has:html
 cwe: CWE-79
-checks: xss.path_echo
+checks: xss.path_echo, xss.folder_echo
 ops: analyzers.reflection_map_find
 ---
 # XSS Through Paths and File Names
@@ -18,7 +18,7 @@ Cover the two inputs parameter scanners skip: the URL path itself, and names tha
 - A file name test stores something: it belongs to the operator's own account and folder, and the file is deleted after the test.
 
 ## Workflow
-1. `active_scan(urls, checks=["xss.path_echo"])` with one URL per application, not per host only: `/shop/` and `/blog/` may have different error templates.
+1. `active_scan(urls, checks=["xss.path_echo","xss.folder_echo"])`. The first asks the site root, the second the folders of the URLs you give, at most ten per host. `/shop/` and `/blog/` may have different error templates, so crawl first or name one page of each application.
 2. Look at the markup around the echo. Typical places are "`/abc` was not found", `<form action="...">`, canonical and `og:url` tags, language switchers, pagination links and breadcrumbs.
 3. Old PHP pages that build a form from `PHP_SELF` accept extra path text after the script name: `/index.php/rvntest`. That variable is decoded, while `REQUEST_URI` keeps the client's encoding. Check both with one `http_request` each.
 4. Repeat any hit in a browser, or with the percent-encoded form a browser would send. In a path, browsers encode `<`, `>`, `"`, space and the backtick but leave `'` alone.

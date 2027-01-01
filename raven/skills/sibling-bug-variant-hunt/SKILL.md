@@ -4,6 +4,7 @@ description: Load right after one bug in a code base is confirmed, or after read
 pack: code-report
 mode: offline
 when: file:source
+tools: patchdiff
 ops: importers.semgrep_import, reportkit.finding_dedupe
 ---
 # Sibling Bug Variant Hunt
@@ -17,6 +18,7 @@ Developers repeat themselves. One confirmed bug tells you a habit, a copied bloc
 
 ## Workflow
 1. State the root cause without naming the location. Weak: "no check in `exportUser`". Strong: "handlers registered with `router.raw()` bypass the policy layer".
+   When the repair is known, `raven-active patchdiff ./src --patch fix.diff` lists functions that look like the repaired one before its repair and lack what the repair added.
 2. Begin with an exact pattern that matches the known bug and nothing else. If it misses the original, the pattern is wrong.
 3. Generalise one element at a time and read all new hits before the next step:
    - the variable names

@@ -29,6 +29,7 @@ In `/projects/{p}/files/{f}` developers often check `p` and then load `f` by its
 | `Pb / Ca` | 404 | child not tied to its parent, the usual find |
 | `Pa / Cb` | 403 or 404 | parent never checked; may leak the parent's name or settings |
 
+   `raven-active authz` does the last two lines for captured reads when it knows an id of B from a list, with a random child as control; array and filter forms stay manual.
 3. Go one level deeper only where a route exists, for example a comment of a file of a project: the lowest id is the one most often loaded globally.
 4. Arrays: `[Cb]`, `[Cb, Ca]`, `[Ca, Cb]`. The order matters when the check uses the first or the last element. Also try the array form on a route that documents a single value, and a comma list `ids=Cb,Ca`.
 5. Read bulk answers item by item. `207 Multi-Status` or `{"results":[{"ok":true},{"ok":true}]}` may hide one failure among successes, and sometimes the error entry itself contains the foreign object's title.

@@ -29,14 +29,17 @@ a local web UI, or in the terminal.
 5. [AI: Claude, your own local model, skills](#ai-claude-your-own-local-model-skills)
 6. [Active testing engine](#active-testing-engine)
 7. [Autopilot](#autopilot)
-8. [Offline toolkit](#offline-toolkit)
-9. [Safety model](#safety-model)
-10. [Your data and privacy](#your-data-and-privacy)
-11. [Build from source and run the tests](#build-from-source-and-run-the-tests)
-12. [Troubleshooting](#troubleshooting)
-13. [Project layout](#project-layout)
-14. [Contributing](#contributing)
-15. [Licence and copyright](#licence-and-copyright)
+8. [Record your browsing](#record-your-browsing)
+9. [Source analysis](#source-analysis)
+10. [RAVEN in Claude Code](#raven-in-claude-code)
+11. [Offline toolkit](#offline-toolkit)
+12. [Safety model](#safety-model)
+13. [Your data and privacy](#your-data-and-privacy)
+14. [Build from source and run the tests](#build-from-source-and-run-the-tests)
+15. [Troubleshooting](#troubleshooting)
+16. [Project layout](#project-layout)
+17. [Contributing](#contributing)
+18. [Licence and copyright](#licence-and-copyright)
 
 ---
 
@@ -49,12 +52,15 @@ a local web UI, or in the terminal.
 | **Request lab** | Repeater, Intruder (headers, body, baseline anomaly detection), Decoder, HTTP history. |
 | **Labs** | Access-control lab (compare two identities on the same resource) and XSS lab (reflection-context analysis, no script execution). |
 | **Findings & evidence** | Candidate findings with evidence links, review workflow, Markdown workspace report export. |
-| **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **in Manual, the default, every request to a target and every command waits for your Approve**; in Auto a guard in code decides. Searches and loads RAVEN's 419 testing playbooks. |
+| **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **in Manual, the default, every request to a target and every command waits for your Approve**; in Auto a guard in code decides. Keeps a notebook, can be resumed after an error, and only records a finding with a quote from a real answer. Searches and loads RAVEN's 419 testing playbooks. |
 | **AI chat & terminal** | Ask questions, get payloads and code (`raven-sec` in the terminal). |
-| **Active testing** | 58 checks that prove a vulnerability with a control request (SQL/NoSQL/LDAP/XPath/template/command injection, XSS, SSRF, XXE, file read, cache, CORS, CSRF, JWT, OAuth, smuggling and more) and 27 tools: crawler, browser, content and parameter discovery, two-account access control, GraphQL, gRPC, MCP and LLM review, API contract tests, races, nuclei templates, APK/IPA review, Solidity audit, re-check of saved findings. See [Active testing engine](#active-testing-engine). |
+| **Active testing** | 62 checks that prove a vulnerability with a control request (SQL/NoSQL/LDAP/XPath/template/command injection, XSS, SSRF, XXE, file read, cache, CORS, CSRF, JWT, OAuth, smuggling and more) and 30 tools: crawler, browser, content and parameter discovery, two-account access control, GraphQL, gRPC, MCP and LLM review, API contract tests, races, nuclei templates, APK/IPA review, Solidity audit, re-check of saved findings. It says what was **not** tested, and a scan can go on where the last one ended. See [Active testing engine](#active-testing-engine). |
 | **Autopilot** | Runs recon, skills, checks and a second proof as one hunt. Manual asks before each step; Auto works alone inside the scope and the program's rules. Nothing is ever submitted. See [Autopilot](#autopilot). |
+| **Recording proxy** | Records your own browsing of in-scope hosts: search, "where did this id come from", requests for the other commands. See [Record your browsing](#record-your-browsing). |
+| **Source analysis** | Offline: outside data followed to dangerous calls (Python, PHP, JavaScript/TypeScript), routes and missing guards, security-relevant changes between two versions. See [Source analysis](#source-analysis). |
+| **Claude Code** | An MCP server gives Claude Code RAVEN's tools inside limits you fix at the start. See [RAVEN in Claude Code](#raven-in-claude-code). |
 | **Offline toolkit** | 208 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
-| **Safety** | Emergency Stop, per-run budget and rate limits, offline command sandbox on Linux, encrypted API key, local-only data. |
+| **Safety** | Emergency Stop, per-run budget and rate limits, offline command sandbox on Linux, API key never written in plain text, local-only data. |
 
 ---
 
@@ -173,11 +179,13 @@ RAVEN works fully without AI. For AI features choose one:
 **Claude (recommended, best results).** Create an API key at
 [console.anthropic.com](https://console.anthropic.com) (set a monthly spend limit there), then
 RAVEN → **Settings → Claude (Anthropic API)** → paste the key → **Save & test**.
-- The key is stored **encrypted** in your data folder and never shown again; it is never
-  passed to commands RAVEN runs.
+- The key goes into the operating system's secret store when the optional `keyring` package finds a real one; otherwise
+  it stays in memory for this run and RAVEN says so. It is never shown again and never passed to commands RAVEN runs.
 - Used by **AI Chat**, the **AI Agent** page and `raven-sec`.
 - Each agent run has a **budget** (default $3) and a **turn limit** (default 40) — change them
-  in Settings. The estimated cost is shown next to every run.
+  in Settings. The estimated cost is shown next to every run, and an optional
+  limit per day covers all Claude calls. Resume, messages to a running agent, notebook and costs:
+  [`docs/CLAUDE_AGENT.md`](docs/CLAUDE_AGENT.md).
 - You pay Anthropic for your own usage and must follow Anthropic's Usage Policy.
 
 **Your own local model (free, offline).** Install [Ollama](https://ollama.com), pull a model
@@ -212,17 +220,22 @@ Sends benign probes to targets in your scope and reports a vulnerability only wh
 request does not show the same effect. Full reference: [`docs/ACTIVE_ENGINE.md`](docs/ACTIVE_ENGINE.md).
 
 ```bash
-raven-active checks                                                   # the 58 checks
+raven-active checks                                                   # the 62 checks
 raven-active scan "https://app.example.com/item?id=1" --scope app.example.com
 raven-active scan https://app.example.com/ --crawl --scope app.example.com --md report.md
+raven-active scan --import app.har --scope app.example.com --coverage app.json   # run it again: goes on where it ended
 raven-active authz --requests traffic.har --scope app.example.com \
   -H 'Cookie: session=ACCOUNT_A' --identity b='Cookie: session=ACCOUNT_B'   # IDOR, two own accounts
 raven-active graphql https://app.example.com/graphql --scope app.example.com
 raven-active browser --url https://app.example.com/ --mode domxss --scope app.example.com   # your installed Chrome
+raven-active race --request coupons.txt --scope app.example.com --allow state-changing   # writes: own account only
 raven-active verify --content report.json --scope app.example.com     # is a saved finding still there?
+raven-active verify --content report.json --script poc/               # stand-alone scripts for a report, sends nothing
 raven-active mobile --file app.apk                                    # offline
 raven-active contract --path ./src                                    # Solidity, offline
 ```
+
+More: [two accounts](docs/ACCESS_CONTROL.md) · [races](docs/RACES.md) · [evidence, scripts and findings over several runs](docs/FINDINGS.md).
 
 `--login recipe.json` keeps the session of your own test account alive during a run. The same engine is on
 the **Active scan** page and available to the AI agent, which can run only the safe checks and asks you first
@@ -256,10 +269,59 @@ raven-active auto --scope app.example.com --policy rules.txt --mode auto --rules
   military host, and until you state that you read the rules.
 - Default limits: 3 requests per second for all hosts together, 3000 requests, 120 minutes.
 - What may change data, and GraphQL, MCP and gRPC reviews, are held for you and listed.
+- The report says how many tests really ran, and why the others did not.
 - **Findings are candidates.** Check each one by hand before you report it. RAVEN never submits anything.
 
 **Current limits:** the rules text is read with patterns and can be misread, so read it yourself; the hunt was
 tested on local servers only, not on real targets; the page has not been checked by hand in a browser.
+
+---
+
+## Record your browsing
+
+A local proxy for your own browser. You click through the target; RAVEN records the in-scope requests and answers.
+Full reference: [`docs/RECORDING_PROXY.md`](docs/RECORDING_PROXY.md).
+
+```bash
+raven-active proxy ./acme --scope "*.example.com" --browser     # separate browser window, ends when you close it
+raven-active proxy ./acme --trace 481516                        # which answer first showed this id
+raven-active proxy ./acme --seeds seeds.har                     # for scan --import, authz --requests, auto --import
+```
+
+Hosts outside the scope are blocked and never recorded. Session values are replaced by placeholders, but the rest of the answers is
+stored as received: **treat the folder as confidential.** HTTP/2 and apps that pin their certificate are not seen.
+
+---
+
+## Source analysis
+
+For source you are allowed to audit. Offline: nothing is sent, and nothing in the folder is run. Full reference:
+[`docs/SOURCE_ANALYSIS.md`](docs/SOURCE_ANALYSIS.md).
+
+```bash
+raven-active routes ./app                                       # routes, guards, and the one without a guard
+raven-active code --path ./app                                  # request data followed to SQL, commands, files, HTML ...
+raven-active patchdiff ./clone --old v1.4.2 --new v1.4.3        # what a release repaired, and where the same code still stands
+raven-active mobile --file app.apk                              # Android and iOS packages
+raven-active contract --path ./src                              # Solidity
+```
+
+The results are leads to read, not vulnerabilities, and an empty list does not mean that the code is safe.
+
+---
+
+## RAVEN in Claude Code
+
+`serve-mcp` gives Claude Code RAVEN's crawler, scanner, hunt and skills as tools. Scope, program rules, budget, session and mode are
+fixed by you at the start; no tool can change them. Full reference: [`docs/MCP_SERVER.md`](docs/MCP_SERVER.md).
+
+```bash
+raven-active serve-mcp --profile ~/bb/acme/profile.json --policy ~/bb/acme/rules.txt --check     # shows the limits, sends nothing
+claude mcp add --scope local raven -- /path/to/raven-active serve-mcp --profile ~/bb/acme/profile.json --policy ~/bb/acme/rules.txt
+```
+
+Manual asks you before each step that sends. **It does not restrict Claude Code itself**, which has a shell of its own: read the page
+before you use it.
 
 ---
 
@@ -273,10 +335,10 @@ signals for you to confirm, not vulnerability verdicts. Full reference:
 
 | Package | Modules | Examples |
 |---|---|---|
-| `raven/analyzers/` | 48 | security headers, CSP, cookies, CORS, caching, redirects, secrets and personal data in responses, JWT, OAuth/OIDC, SAML, X.509, JavaScript endpoints and source maps, DOM sinks, GraphQL, API shape, endpoint map, surface diff, WAF and technology fingerprints, takeover indicators, DNS mail records, mobile manifests, Solidity lint, word lists, de-duplication, saved HTML pages, captured WebSocket traffic, IaC files, CI workflows, dependency manifests, access-control matrix across your own test identities, identifier patterns, input reflection map, object property gaps, documented versus observed API, upload and download handling, EVM ABI surface, storage layout diff |
-| `raven/importers/` | 11 | OpenAPI/Swagger, GraphQL SDL, HAR, Postman, Insomnia, Bruno, `.http` files, Burp XML, recon tool output, published program scope, saved scanner reports, proto and gRPC definitions, WSDL and WADL |
-| `raven/reportkit/` | 11 | CVSS calculator, weakness taxonomy, report drafts, pre-submission self-triage, export (SARIF, CSV, JSON, Markdown, HTML, JUnit), tracker for your own reports, redacted evidence packs, program policy reader, hunt coverage ledger, proof-of-concept scaffold, engagement work log |
-| `raven/reqlab/` | 8 | raw HTTP parsing, curl conversion, encoders and smart decode, response variables, token sequencer, response diff, response assertions, request draft collections |
+| `raven/analyzers/` | 112 | security headers, CSP, cookies, CORS, caching, redirects, secrets and personal data in responses, JWT, OAuth/OIDC, SAML, X.509, JavaScript endpoints and source maps, DOM sinks, GraphQL, API shape, endpoint map, surface diff, WAF and technology fingerprints, takeover indicators, DNS mail records, mobile manifests, Solidity lint, word lists, de-duplication, saved HTML pages, captured WebSocket traffic, IaC files, CI workflows, dependency manifests, access-control matrix across your own test identities, identifier patterns, input reflection map, object property gaps, documented versus observed API, upload and download handling, EVM ABI surface, storage layout diff |
+| `raven/importers/` | 45 | OpenAPI/Swagger, GraphQL SDL, HAR, Postman, Insomnia, Bruno, `.http` files, Burp XML, recon tool output, published program scope, saved scanner reports, proto and gRPC definitions, WSDL and WADL |
+| `raven/reportkit/` | 28 | CVSS calculator, weakness taxonomy, report drafts, pre-submission self-triage, export (SARIF, CSV, JSON, Markdown, HTML, JUnit), tracker for your own reports, redacted evidence packs, program policy reader, hunt coverage ledger, proof-of-concept scaffold, engagement work log |
+| `raven/reqlab/` | 23 | raw HTTP parsing, curl conversion, encoders and smart decode, response variables, token sequencer, response diff, response assertions, request draft collections |
 
 Use a module from Python today:
 
@@ -323,7 +385,8 @@ not yet been checked by hand in a browser or the desktop window.
 - **Offline sandbox** (bubblewrap, Linux) for agent commands: no network, no home directory.
 - **Active engine limits:** only safe checks by default; time delays, unusual framing and anything
   that writes data need your explicit choice. 5 requests per second per host and a request budget by
-  default. Your session goes only to the hosts you name.
+  default. Your session goes only to the hosts you name. Checks stop after two refused logins per account, and slow down when a
+  host asks for it.
 - **Emergency Stop**, per-workspace request budgets and rate limits, per-run AI budget.
 - **Local API** on `127.0.0.1` only, per-session token, Origin and Host checks.
 - **Offline toolkit stays offline:** its modules transform data you supply and have no way to
@@ -387,15 +450,17 @@ raven/            application code (API server, recon engine, scope, runtime, AI
   reportkit/      offline toolkit: CVSS, taxonomy, report drafts, export, tracker, evidence packs, policy reader, coverage ledger, PoC scaffold, work log
   reqlab/         offline toolkit: raw HTTP, curl, encoders, variables, diff, assertions, collections
   toolkit/        toolkit registry and the `raven toolkit` command line
-  active/         active testing engine: checks/, tools/, routes/, nuclei/, mobile/, web3/ and the `raven-active` command line
+  active/         active testing engine: checks/, tools/, code/, routes/, gitread/, nuclei/, mobile/, web3/ and the `raven-active` command line
   autopilot/      Manual/Auto switch: program rules, guard, hunt, report, command line, app
+  proxy/          recording proxy for your own browsing
+  mcp_server/     MCP server for Claude Code
   skills/         testing playbooks used by the agent and the autopilot
   sec_ai/         optional local RAVEN-Sec model, research browser, terminal CLI
 web/              RAVEN OS UI (index.html) and Recon Workbench (prototype.html)
 tests/            test suite (pytest)
 rust/ native/     optional Rust policy bridge and C++ accelerator
 packaging/        Linux desktop entry and icons
-docs/             guides, architecture notes, screenshots, development history
+docs/             guides and reference pages, architecture notes, screenshots, development history
 install.sh        Kali / Debian / Ubuntu installer
 install.ps1       Windows installer
 ```

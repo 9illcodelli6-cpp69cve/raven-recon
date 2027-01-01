@@ -3,8 +3,8 @@
 ## Reporting a vulnerability in RAVEN Recon
 
 Please **do not open a public issue** for security problems in RAVEN Recon itself (for
-example a way around the scope check, the approval gate, the sandbox, or the local API
-token). Report them privately through GitHub:
+example a way around the scope check, the approval gate, the sandbox, the recording proxy's
+masking, the limits of the MCP server, or the local API token). Report them privately through GitHub:
 **Security → Report a vulnerability** on
 `https://github.com/9illcodelli6-cpp69cve/raven-recon` (private vulnerability reporting).
 

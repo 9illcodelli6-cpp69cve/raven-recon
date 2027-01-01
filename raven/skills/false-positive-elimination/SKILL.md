@@ -36,7 +36,7 @@ Play the opponent of your own finding. Everything that a sceptical triager could
 | Race | two accepted requests, one later reversed |
 | Version-based CVE | backported distribution package |
 
-   Engine candidates can be run again from a fresh baseline by the operator: `raven-active verify --content scan.json --scope app.example.com --rounds 3`. It repeats the same idea, so it catches chance, not a wrong interpretation.
+   Engine candidates can be run again from a fresh baseline by the operator: `raven-active verify --content scan.json --scope app.example.com --rounds 3`. It repeats the same idea, so it catches chance, not a wrong interpretation. Read `not_tested` in the finding's detail as well.
 5. Start clean: new browser profile or fresh token, other network if possible, cache-buster, some time in between. Then follow your own written steps literally, without the knowledge in your head.
 6. Ask the "so what" question: what can an attacker do now that was impossible before? If the answer needs victim cooperation that nobody would give, or a position that already has the right, reject it.
 7. Run `reportkit.triage_check_run` on the draft and read `reportkit.triage_check_excluded_classes` against the program's list.

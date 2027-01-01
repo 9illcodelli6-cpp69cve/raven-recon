@@ -5,7 +5,7 @@ pack: code-report
 mode: offline
 when: file:php
 cwe: CWE-89, CWE-98, CWE-502, CWE-697
-tools: routes
+tools: routes, code, patchdiff
 ---
 # PHP Source Audit
 
@@ -37,8 +37,9 @@ Cover what is peculiar to PHP: files that are entry points by merely existing, l
 | `PDO` with interpolated SQL | preparing does not repair it |
 
 5. Loose logic: `==` on tokens or hashes (`"0e..."` strings compare as numbers), `in_array`/`array_search` without the strict flag, `switch`, `strcmp` given an array (returns null before 8, throws from 8), `is_numeric` with leading blanks or exponents, `md5($array)`.
-6. Framework pass (`raven-active routes ./src` lists Laravel and Symfony routes with middleware and attributes; directly reachable files are not in it): Laravel `DB::raw`, `whereRaw`, `{!! !!}`, `$guarded = []`; Symfony `|raw` and expression voters; WordPress `$wpdb->prepare` misuse, `wp_ajax_nopriv_*`, and `current_user_can` versus nonce-only checks.
-7. Output: `htmlspecialchars` leaves single quotes alone before 8.1 unless `ENT_QUOTES` is given, which matters inside single-quoted attributes.
+6. Two offline readers give the first candidates. `raven-active routes ./src` lists routes of Laravel, Symfony and WordPress (REST, `wp_ajax_*`, `admin_post_*`, shortcodes) and plain pages that run when called directly, each with its guard. `raven-active code --path ./src` follows request data to dangerous calls across files and prints each step. Both miss things: stored data, Blade and Twig files, reflection. Check every step in the code.
+7. Framework pass: Laravel `DB::raw`, `whereRaw`, `{!! !!}`, `$guarded = []`; Symfony `|raw` and expression voters; WordPress `$wpdb->prepare` misuse, `wp_ajax_nopriv_*`, and `current_user_can` versus nonce-only checks.
+8. Output: `htmlspecialchars` leaves single quotes alone before 8.1 unless `ENT_QUOTES` is given, which matters inside single-quoted attributes.
 
 ## Evidence to keep
 - PHP version evidence, because several verdicts flip with it.

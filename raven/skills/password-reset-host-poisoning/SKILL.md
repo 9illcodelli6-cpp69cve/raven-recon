@@ -18,7 +18,7 @@ Find out whether an attacker who requests a reset for a victim can make the appl
 - As foreign host use one the operator controls, or `raven-check.example`. The mailbox owner reads the link as text and does not open it. Mail scanners may open it by themselves, which is another reason not to use a stranger's host.
 
 ## Workflow
-1. `active_scan(urls=[the GET page of the reset form], checks=["host.reflection"])`. A hit tells you which header the application believes. No hit does not close the case: the mail builder is often other code than the page.
+1. `active_scan(urls=[the GET page of the reset form], checks=["host.reflection"])`. A hit tells you which header the application believes. No hit does not close the case: the mail builder is often other code than the page. With the operator's permission for writes the same check sends the POST too, and your own mailbox shows the result.
 2. Hand the operator one reset request at a time for their own account, each with exactly one change:
    - `X-Forwarded-Host: raven-check.example`
    - `Forwarded: host=raven-check.example`

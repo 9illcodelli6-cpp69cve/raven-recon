@@ -15,7 +15,7 @@ Access to an object can be right while access to one property of it is wrong: a 
 
 ## Boundaries
 - Needs the operator: at least two roles in a workspace they own. All writes go to that workspace.
-- The automatic check `massassign.reflected` writes data and runs only with the state-changing permission.
+- The automatic check `massassign.reflected` writes data and runs only with the state-changing permission. It changes a property for a moment and puts the old value back; read the finding for what was not restored.
 - Never set a property that triggers payment, mail to others or deletion to prove a point; a harmless property with the same protection is enough.
 
 ## Workflow

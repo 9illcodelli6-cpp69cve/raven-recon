@@ -84,7 +84,7 @@ def _use_problem(name: str, args, tool) -> str:
         return "writes: needs --allow state-changing"
     if name == "ports" and "intrusive" not in allow:
         return "needs --allow intrusive"
-    for cid in [*getattr(args, "check", ()), *getattr(args, "skip", ())]:
+    for cid in [*args.check, *args.skip] if name == "scan" else ():         # "race --check" is an address
         check = registry.load().get(cid)
         if check is None:
             return f"no such check {cid}"
@@ -97,7 +97,7 @@ def _use_problem(name: str, args, tool) -> str:
     scope = cli._scope(args)                     # raises without --scope
     urls = list(getattr(args, "targets", ()))
     for p in tool.PARAMS if tool else ():
-        if not p.file and p.name in ("url", "urls", "read_urls", "base_url", "history_url"):
+        if not p.file and p.name in ("url", "urls", "read_urls", "base_url", "history_url", "check"):
             value = getattr(args, p.name) or []
             urls += value if isinstance(value, list) else [value]
     for url in urls:

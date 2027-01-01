@@ -35,7 +35,7 @@ Capture once, completely, while the bug is alive; then produce a shareable copy 
 4. Run `importers.har_sanitize` on HAR files, `reportkit.templates_redact_evidence` on single exchanges, and `analyzers.pii_scan` on bodies. Then read the result yourself: the tools miss values inside encoded blobs, URLs, file names and images.
 5. Crop pictures, and cover with solid rectangles in a flattened export. Text remains the primary proof, as it can be copied.
 6. Steps must work without your session: put `<TOKEN_B>` where the triager inserts a token.
-   For engine findings `raven-active verify --content scan.json --make --scope app.example.com --json capsules.json` writes replayable capsules without credentials and sends nothing.
+   For engine findings `raven-active verify --content scan.json --make --scope app.example.com --json capsules.json` writes replayable capsules without credentials and sends nothing. `--script poc/` in place of `--make` writes one Python and one curl script per finding that a triager can run without RAVEN; `--pack evidence/` writes a redacted ZIP. Read both before you attach them: addresses and bodies stand there as they were sent.
 7. Before packing, `reportkit.evidence_pack_preflight`; then `reportkit.evidence_pack_build` creates manifest and hashes. Keep the original files read-only, apart from the redacted set, and delete them when the case closes or the program demands it.
 
 ## Evidence to keep

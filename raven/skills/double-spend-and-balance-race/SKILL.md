@@ -34,7 +34,7 @@ Money has an invariant: what goes out cannot exceed what came in. Choose the inv
 | transfer to yourself | debit and credit written on the same row |
 
 4. Sequential control first: with a balance of 1.00 send two transfers of 1.00 one after the other. The second must fail. This also shows the refusal text.
-5. The operator restores the balance and runs the pair with the `race` tool, or `h2race` where the server speaks HTTP/2, `--count 3`. For two different endpoints, a script with two threads and a common barrier is enough; write it with `write_file` and leave the execution to the operator.
+5. The operator restores the balance and runs the pair with the `race` tool, or `h2race` where the server speaks HTTP/2, `--count 3`. For two different endpoints join them with a `###+` line in the same file and give the balance page as `--check`: `raven-active race --request groups.txt --check https://app.example.com/wallet --scope app.example.com --allow state-changing`.
 6. Wait for settlement. Queued systems show a correct balance first and correct it later, or the reverse. Read the ledger again after a minute and after an hour.
 7. Single-request variants belong to the same review: a negative amount, an amount with more decimals than the currency, source equal to destination, and a fee that pushes the balance below zero.
 

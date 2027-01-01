@@ -16,7 +16,7 @@ Establish execution without output. A name lookup that only a shell could have c
 ## Boundaries
 - Callbacks go to a listener that the operator runs or has chosen: whoever runs it learns the target's address.
 - The lookup carries a random token and nothing else. Do not put `whoami`, paths or environment values into the host name.
-- `cmdi.time` is intrusive: it needs that permission class, keeps to three seconds, and never runs in parallel.
+- `cmdi.time` is intrusive: it needs that permission class, asks for at most five seconds at a time, and never runs in parallel.
 - Queued jobs may retry for hours. Note each payload you leave in a queue and tell the operator.
 
 ## Workflow
@@ -24,7 +24,7 @@ Establish execution without output. A name lookup that only a shell could have c
 2. They run `raven-active scan --import job.curl --scope HOST --check cmdi.oob --oob-server INTERACTSH-HOST --oob-wait 120`, adding `--allow state-changing` for a write request. Three payloads per input: `;`, `$( )` and the Windows `&`.
 3. The token host is broken by an escape character (`abc\def.listener`). Only a shell removes it, so a mail gateway or link scanner that resolves names found in text asks for something else.
 4. No contact? Distinguish "not executed" from "not allowed out": does any normal feature of the same server (webhook, URL import) reach the listener?
-5. If egress is closed and the response waits for the command, request approval for `--check cmdi.time --allow intrusive --workers 1`. The delay must follow 3, 0, 2, 0, 0, 3.
+5. If egress is closed and the response waits for the command, request approval for `--check cmdi.time --allow intrusive --workers 1`. The delay must follow 0, 0, 2 and 5 seconds in random order, in at least three blocks. "Undecided" means the noise was too large, not that the input is clean.
 6. Delay works in one place only: repeat that single input once, later, at another time of day.
 
 ## Reading a callback

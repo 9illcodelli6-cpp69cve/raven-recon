@@ -21,7 +21,7 @@ A document store takes a query as an object. When the application passes the cli
 ## Workflow
 1. Recognise the store: 24-digit hex ids, `_id`, `__v` (Mongoose), messages such as `CastError` or `E11000 duplicate key`.
 2. Run `active_scan(urls, checks=["nosqli.operator","nosqli.error"])`. It turns `name=x` into `name[$in][]=x`, and sends an invented operator as its control.
-3. JSON and form bodies go to the operator: `raven-active scan --import login.curl --check nosqli.operator --check nosqli.error --scope HOST --allow state-changing`.
+3. JSON and form bodies go to the operator: `raven-active scan --import login.curl --check nosqli.operator --check nosqli.error --scope HOST --allow state-changing`. A login request is held back after two refusals, and its password field is not changed at all; for the operator's own disposable account add `--fuzz-login --login-attempts 60`.
 4. By hand, take one parameter through four forms and compare:
    - `status=open` (original)
    - `status[$eq]=open` should equal the original if operators run

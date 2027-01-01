@@ -24,7 +24,7 @@ Never:
    - List files and count lines by extension. If `cloc` is missing, use `find /work/src -type f | sed 's/.*\.//' | sort | uniq -c | sort -rn | head`.
    - Find the dependency manifests (`package.json`, `requirements*.txt`, `pyproject.toml`, `composer.json`, `pom.xml`, `build.gradle`, `go.mod`, `Gemfile`, `*.csproj`), framework, entry files, config and deployment files (Dockerfile, k8s, nginx).
    - Note which directories are tests, examples or dead code.
-2. **Map entry points.** Grep for route registration and write `entrypoints.md` with route, method, handler `file:line`, middleware applied, and the auth level required:
+2. **Map entry points.** Ask the operator for `raven-active routes ./src --json routes.json` (offline; the common Node, Python, PHP, Java, Ruby, .NET, Go and Rust frameworks) and, for Python, PHP and JavaScript/TypeScript, `raven-active code --path ./src --json flows.json`, which follows request data to dangerous calls. Both give leads, miss paths, and name what they did not understand. Fill the gaps by grep for route registration and write `entrypoints.md` with route, method, handler `file:line`, middleware applied, and the auth level required:
    - Express/Koa: `(app|router)\.(get|post|put|patch|delete|all|use)\(`
    - Flask/FastAPI: `@\w+\.(route|get|post|put|delete)\(`
    - Django: `urls.py` `path(`/`re_path(`, and DRF viewsets.

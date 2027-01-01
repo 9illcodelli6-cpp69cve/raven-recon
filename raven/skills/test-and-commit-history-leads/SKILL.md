@@ -4,6 +4,7 @@ description: Load when you have the Git history and test suite of a target and w
 pack: code-report
 mode: offline
 when: file:source, file:diff
+tools: patchdiff
 ops: analyzers.secrets
 ---
 # Test and Commit History Leads
@@ -18,6 +19,7 @@ Developers leave notes about what worried them: a silent fix, a disabled test, a
 
 ## Workflow
 1. Confirm the history is usable: `git rev-list --count HEAD`, and `git rev-parse --is-shallow-repository`. A shallow clone hides most of this; ask for a full one.
+   Let the operator run `raven-active patchdiff ./clone --history 4000 --seconds 1200 --json history.json`: it ranks repairs by what the code change does (marked `quiet` when the message says nothing), guards that disappeared, reverts, and credential-shaped values that only old commits hold. It reads the clone without starting git, and skips merge commits. The next points are for what it does not see.
 2. Quiet fixes. Search messages for `sanit|escape|valid|bypass|permission|leak|overflow|crash|harden|security`, and also for bland words on sensitive files: `git log --oneline -- auth/ session/ upload/`. Compare dates with published advisories: a fix without an advisory may be unreleased in supported branches.
 3. Reverts: `git log --grep='^Revert'`. Did the reverted change contain a check? Was it ever re-applied?
 4. Track one guard through time with `git log -S'checkOwner(' --oneline` (number of occurrences changes) or `-G` with a regex. A call that disappeared in a refactoring is a first-class lead.

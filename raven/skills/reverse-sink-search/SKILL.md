@@ -4,6 +4,7 @@ description: Load when a code base is too large to follow every input and you wa
 pack: code-report
 mode: offline
 when: file:source
+tools: code
 ops: analyzers.deserialization_markers
 ---
 # Reverse Sink Search
@@ -16,7 +17,7 @@ Start from operations that hurt when misused and climb to whoever feeds them. On
 - Keep patterns and scripts in the run folder, apart from the audited tree, so that a file planted in the source is never imported by your tools.
 
 ## Workflow
-1. Find the project's own wrappers first. Teams rarely call `exec` directly; they have `runCmd()`, `dbRaw()`, `renderString()`, `httpFetch()`. Grep the raw primitive, note the enclosing function, then search for that function's name. Two rounds usually reveal the real sink list.
+1. Find the project's own wrappers first. Teams rarely call `exec` directly; they have `runCmd()`, `dbRaw()`, `renderString()`, `httpFetch()`. Grep the raw primitive, note the enclosing function, then search for that function's name. Two rounds usually reveal the real sink list. `raven-active code --path ./src --classes cmd,deser,template,include` covers the tier 1 calls of Python, PHP and JavaScript that request data reaches directly; what stays for you are wrappers it lists as not understood, stored data and other languages.
 2. Rank by what a hit gives an attacker and by how rarely the call is safe:
    - Tier 1: code or command execution, unsafe deserialisation, template compilation from strings, dynamic class or file loading
    - Tier 2: raw SQL fragments, file write, archive extraction, outbound requests with a variable host

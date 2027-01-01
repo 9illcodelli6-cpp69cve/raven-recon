@@ -1,6 +1,6 @@
 # RAVEN Recon — Threat Model
 
-_Verified against HEAD `d72e362`. Companion to `RAVEN_SECURITY_REVIEW.md`._
+_The first tables were verified against `d72e362`; the sections from "Active engine" on follow the current code. Companion to `RAVEN_SECURITY_REVIEW.md`._
 
 ## Trust boundaries
 1. **WebView / browser UI ↔ local HTTP API** — the UI is trusted (we ship it) but the
@@ -17,7 +17,7 @@ _Verified against HEAD `d72e362`. Companion to `RAVEN_SECURITY_REVIEW.md`._
 ## Assets to protect
 Session token; workspace scope integrity; the researcher's machine/network (no SSRF to
 internal/metadata); the integrity of stored evidence; the researcher's own credentials
-(future Access Control Lab — memory-only).
+(Access Control Lab, `--identity` accounts).
 
 ## Threats and current mitigations
 | Threat | Vector | Mitigation | Status |
@@ -48,6 +48,13 @@ internal/metadata); the integrity of stored evidence; the researcher's own crede
 | An agent scanning without consent | in Manual `active_scan` waits for approval; in Auto the operator has switched it on and the guard decides; safe checks only, no session headers |
 | Password in a login recipe | must come from an environment variable; sent only to the hosts of the recipe, never logged; few logins per run, none after a failure |
 | A page in the local browser reaching other hosts | every request of the browser is intercepted and sent by the same scoped client; other hosts and writes are blocked |
+| Checks locking somebody's account | one guard counts refused logins on every way out (normal, raw, parallel, HTTP/2) and stops after 2 per account; checks never try another password, code or name unless the operator said `--fuzz-login` |
+| A changed `Host` header reaching another site on a shared address | `RawSender.send_host` is the one place where `Host` differs from the URL: same pinned address, same name, another port, optionally followed by `@` and a random `.example` name. Anything else is refused in code |
+| Two accounts mixed on a kept connection | the key of a connection holds the credential headers; only complete answers put a connection back; writes never reuse one |
+| A check that leaves a changed record behind | `massassign.reflected` and `authz --prove-writes` write the old value back and read it again, also when the scan is stopped; a failure is the first thing the finding says |
+| A clone that runs programs through its git configuration | `patchdiff` reads the object store with its own code and opens no configuration, hooks or attributes; sizes, chains and time are limited |
+| Somebody else's data in a copied finding | credentials are blanked and excerpts veiled; only markup, field names and the tester's own values stay readable. Generated scripts hold URLs and bodies as they were sent |
+
 
 ## Autopilot (`raven/autopilot/`, see `AUTOPILOT.md`)
 | Threat | Mitigation |
@@ -64,6 +71,43 @@ Open: the program's text is read with patterns and can be misread; only a subset
 an address that changes something on a plain `GET` without saying so cannot be recognised; the login of `--login`
 is not held back by `robots.txt`.
 
+## AI agents and target text
+| Threat | Mitigation |
+|---|---|
+| Target text that gives an agent orders | it is framed with a number drawn for each run. That helps the model; it is no barrier. The barriers are in code: scope, read-only rules, the value watch, approval, the sandbox without a network |
+| A value of one host sent to another | the value watch holds such a request in Auto and marks it in Manual; also percent-encoded, base64, hex or reversed. Not seen: pieces under 12 characters, a description in words, short ids |
+| An approval card that hides what is sent | the card shows the request as it will be sent, says how much of a long body is missing and names weighty fields in that part; hidden and direction characters are spelled out |
+| A command that uses up the machine | 2 GB memory per process and 4 GB for all, 256 processes, 256 MB per file, 512 MB and 50,000 new files in `/work`, 256 MB `/tmp`, 64 MB output, 120 s. Memory of all processes, disk and output are measured a few times a second, so a command can pass them for a moment. There is no system-call filter while the sandbox is offline |
+| Keys of the operator in child processes | collectors, terminal, browser and helpers get an allow-list of environment variables. `RAVEN_TOOL_ENV=SHODAN_API_KEY raven ...` adds names for tools that need a key; keys of model providers and RAVEN's own never go along |
+| An agent's finding without proof | `record_finding` compares the quote with answers RAVEN received and with a control. It compares text: a page that prints the quoted text for another reason passes, and a badly chosen control weakens it |
+| A lost or repeated request after a crash | a call that was running is never sent again by itself |
+
+`tests/autopilot/test_hostile_target.py` runs both agents with a model that obeys every order it reads, and checks the effects.
+
+`claude-agent/<id>/state.json` holds the conversation and `observations/` whole responses, secrets in them included. Both are readable by the owner only, are never in an API answer, and lie outside the
+folder the sandbox sees. When a run ends for good the conversation is deleted, and so is every observation that nothing cites. An interrupted run keeps them until it is resumed to its end or you delete its
+folder.
+
+## Recording proxy (`raven/proxy/`)
+| Threat | Mitigation |
+|---|---|
+| Used by a web page or another user of the machine | listens on 127.0.0.1 only, password per run. The port of the `--browser` window has none but accepts only your own user (checked on Linux only). Web pages reach nothing but a read-only status page that wants a key |
+| Stolen CA key | readable by the owner only, one per folder, 7 days, critical name constraints for the scope; never in a trust store. The browser window trusts an in-memory key, not the CA |
+| A target that hides from the record | the decision is taken from scope and options before the connection; nothing a target does turns recording off. What is not kept is noted in the row or counted |
+| Credentials in the record | masked before the first write; a value recognised only later is then replaced in earlier rows of the run too. Until then, and if it is never used as a credential or the process is killed first, it can be in the file |
+| An agent that reads or starts the proxy | no agent tool names it, and its folder is a command-line-only parameter, so the local API refuses it |
+
+Other people's data in the recorded answers is **not** masked. The folder is confidential.
+
+## MCP server (`serve-mcp`)
+| Threat | Mitigation |
+|---|---|
+| Target text that talks to the model | returned between markers with a random number for each answer, hidden and direction characters spelled out, RAVEN's own facts outside. This does not stop a model from being misled; what it may do is decided by the guard |
+| Session values in an answer | replaced, also URL-, JSON- or HTML-encoded; other credential shapes are masked as in the logs. A target that returns your session in another encoding (base64, split up) is not recognised |
+| The client approving for you | Manual asks through the client's dialog, and only a clear yes sends. A hook or client that answers dialogs by itself removes your question |
+| The client working around RAVEN | not prevented: Claude Code runs as you and has a shell. See `MCP_SERVER.md` |
+| Malformed messages | strict JSON-RPC, 4 MiB a message, 8 calls at a time |
+
 ## Residual risks (not yet mitigated)
 - **Untrusted content is not yet rendered in a sandboxed context.** Today the UI only
   displays *escaped text* of target content; the future XSS Lab / preview must use an
@@ -78,4 +122,4 @@ is not held back by `robots.txt`.
 No anti-bot/WAF evasion; UA profiles are compatibility settings. No credential stuffing,
 password guessing, or account/identifier enumeration of third-party resources. No active
 state-changing tests without explicit consent. No disabling TLS verification. No
-untrusted CA installation.
+untrusted CA installation: the recording proxy's CA stays in its folder and out of every trust store.
