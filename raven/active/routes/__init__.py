@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from importlib import import_module
 
+from . import gaps
 from .model import Result, compose
 from .tree import Tree, TreeError, read_tree
 
@@ -22,6 +23,7 @@ def extract(tree: Tree) -> Result:
             compose(import_module(f"{__name__}.{name}").extract(tree, res), res)
         except (RecursionError, ArithmeticError, LookupError, TypeError, ValueError, AttributeError) as exc:
             res.note(f"the {name} extractor stopped: {type(exc).__name__}: {str(exc)[:200]}; its routes are missing or incomplete")
+    gaps.scan(tree, res)
     res.notes = tree.done() + res.notes
     res.routes.sort(key=lambda r: (r.path, r.method, r.file, r.line))
     return res

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import posixpath
 import re
+from contextlib import contextmanager
 from dataclasses import replace
 
 from ...analyzers.base import clip
@@ -17,6 +18,7 @@ _LOOSE = frozenset(("server", "instance", "f", "api", "routes"))       # a route
 _HOOKS = frozenset(("onRequest", "preParsing", "preValidation", "preHandler"))
 _SOURCES = {"query": "query", "body": "body", "headers": "header", "cookies": "cookie"}
 _EXTS = ("", ".ts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".mts", "/index.ts", "/index.js", "/index.mjs", "/index.cjs")
+LATE = 1 << 60                      # registered from another file: after everything the router's own file does
 HINT = r"\b(?:express|koa|fastify|Router|router|app|server|instance)\b"
 
 
@@ -272,6 +274,9 @@ class Program:
         self.files: dict = {}
         self.nodes: list = []
         self.judge = Judge(self.resolve)
+        self.helpers: dict = {}                 # id of a Function -> (Function, registrations whose path is its parameter)
+        self.env: dict = {}                     # while one is replayed: name -> (file, first token, end)
+        self.site = None                        # (src, token) the replayed registration counts for
 
     def body(self, fn, mode: str = "next") -> Body:
         return Body(fn.file.src, fn.a, fn.b, tuple(p[0] for p in fn.params), mode, fn.file, fn.name)
@@ -540,6 +545,10 @@ class Program:
             return []
         if t[a] == "...":
             a += 1
+        given = self.given(f, a, b)
+        if given:
+            with self.outside():
+                return self.middleware(*given, level, depth + 1, fw)
         if t[a] == "[":
             return [g for x, y in s.args(a)[:30] for g in self.middleware(f, x, y, level, depth + 1, fw)]
         fn = f.function_at(a)
@@ -573,6 +582,10 @@ class Program:
         """``(name, file, body range or None)`` of a handler expression; wrappers such as asyncHandler(fn) are opened."""
         s = f.src
         t = s.t
+        given = self.given(f, a, b)
+        if given:
+            with self.outside():
+                return self.handler(*given, depth + 1)
         fn = f.function_at(a)
         if fn:
             return fn.name or "inline", fn.file, (fn.a, fn.b)
@@ -632,8 +645,174 @@ class Program:
                 guards += self.judge.handler(Body(where.src, *body, ref=where))
                 params = self.body_params(where, body)
         for rng in paths[:50]:
-            path = None if s.k[rng[0]] == "r" else self.tree.string(s, *rng)
-            node.ends.append(Endpoint(methods, path, name, s, at, guards, params, text or s.raw(*rng), body=(where.src, *body) if body else None))
+            path = None if s.k[rng[0]] == "r" else self.text(f, *rng)
+            src, token = self.site or (s, at)
+            node.ends.append(Endpoint(methods, path, name, src, token, guards, params, text or s.raw(*rng), body=(where.src, *body) if body else None,
+                                      order=token if src is node.src else at if s is node.src else LATE))
+
+    # ── helpers and tables that register routes ──────────────────────────────
+
+    @contextmanager
+    def outside(self):
+        """What a call site gives to a helper is read without the helper's names."""
+        env, self.env = self.env, {}
+        try:
+            yield
+        finally:
+            self.env = env
+
+    def given(self, f: JsFile, a: int, b: int):
+        """``(file, first token, end)`` a name of a replayed registration stands for, as ``path`` or ``row.path``."""
+        if not self.env:
+            return None
+        name, first = f.src.before(b - 1)
+        return self._given(name) if name and first == a else None
+
+    def _given(self, name: str):
+        if name in self.env:
+            return self.env[name]
+        root, _, key = name.partition(".")
+        if root not in self.env or not key or "." in key:
+            return None
+        there, x, y = self.env[root]
+        got = self.option(there, (x, y), key)
+        return (there, *got) if got else None
+
+    def text(self, f: JsFile, a: int, b: int):
+        s = f.src
+        if not self.env:
+            return self.tree.string(s, a, b)
+        out = []
+        for x, y in s.split(a, b, "+"):
+            given = self.given(f, x, y)
+            if given:
+                out.append(self.tree.string(given[0].src, *given[1:]))
+            elif y - x == 1 and s.k[x] == "d":
+                for kind, part in s.parts.get(x, ()):
+                    row = self._given(part) if kind == "e" else None
+                    out.append(part if kind == "s" else self.tree.string(row[0].src, *row[1:]) if row else self.tree._lookup(s, part) if re.fullmatch(r"[\w.]{1,100}", part) else None)
+            else:
+                out.append(self.tree.string(s, x, y))
+        return None if None in out else "".join(out)
+
+    def deferred(self, f: JsFile, node: Node, verb, path_rng, rest: list, at: int) -> bool:
+        """Keep a registration whose path is a parameter of the function around it, or a field of a table row, until
+        the calls or the table are known. ``verb``: the methods, or the range of the expression that gives them."""
+        s = f.src
+        if self.env or not path_rng or verb and isinstance(verb[0], str) and self.tree.string(s, *path_rng) is not None:
+            return False
+        names = {s.t[i] for i in range(*path_rng) if s.k[i] == "i" and s.t[i - 1] not in (".", "?.")}
+        names |= {re.split(r"\W", part)[0] for i in range(*path_rng) for kind, part in s.parts.get(i, ()) if kind == "e"}
+        row = (node, verb, path_rng, rest, at, f)
+        fn = next((g for g in sorted(f.by_brace.values(), key=lambda g: g.b - g.a) if g.a <= at < g.b and names & {p[0] for p in g.params}), None) \
+            or next((g for g in f.lambdas.values() if g.a <= at < g.b and names & {p[0] for p in g.params}), None)
+        rows, var = self._table(f, fn, at, names)
+        if rows is not None:
+            for there, x, y in rows[:500]:
+                self.env = self._row(there, x, y, var)
+                self._replayed(row, (there.src, x))
+            self.env = {}
+            return bool(rows)
+        if fn is None:
+            return False
+        self.helpers.setdefault(id(fn), (fn, []))[1].append(row)
+        return True
+
+    def _table(self, f: JsFile, fn, at: int, names: set) -> tuple:
+        """``(elements, loop variable)`` when the registration runs over an array written in the project."""
+        s, t = f.src, f.src.t
+        found = var = None
+        if fn is not None:                           # rows.forEach((row) => ...)
+            start = next((i for i, g in f.lambdas.items() if g is fn), -1)
+            paren = s.up[start] if start >= 0 else -1
+            if paren > 2 and t[paren - 1] in ("forEach", "map") and t[paren - 2] == ".":
+                p = s.end(start) if t[start] == "(" else start
+                found = (s.m[paren - 3], paren - 2) if t[paren - 3] == "]" else (s.before(paren - 3)[1], paren - 2)
+                var = (start + 1, p) if t[start] == "(" else (start, start + 1)
+        if found is None:                            # for (const row of rows) { ... }
+            i = at
+            for _ in range(6):
+                brace = s.block_of(i)
+                head = s.m[brace - 1] if brace > 0 and t[brace - 1] == ")" else -1
+                if head > 0 and t[head - 1] == "for":
+                    mark = next((x for x in range(head, brace) if t[x] == "of"), -1)
+                    if mark > 0:
+                        found, var = (mark + 1, brace - 1), (head + 1 + (t[head + 1] in ("const", "let", "var")), mark)
+                        break
+                if brace < 0:
+                    break
+                i = brace
+        if found is None or not names & {t[x] for x in range(*var)}:
+            return None, None
+        where, a, b = f, *found
+        name = t[a] if b - a == 1 and s.k[a] == "i" else ""
+        if name:
+            if name in f.values:
+                a, b = f.values[name]
+            elif name in f.imports:
+                target = resolve_import(self.tree, s.name, f.imports[name][0])
+                got = self.exported(target, f.imports[name][1]) if target else None
+                if not got or got[1] < 0:
+                    return None, None
+                where, a, b = got
+                if b - a == 1 and where.src.t[a] in where.values:
+                    a, b = where.values[where.src.t[a]]
+        if where.src.t[a] != "[":
+            return None, None
+        return [(where, x, y) for x, y in where.src.args(a)], [t[x] for x in range(*var)]
+
+    def _row(self, f: JsFile, a: int, b: int, var: list) -> dict:
+        """Names a loop header binds for one element: ``row``, ``{ path, handler }`` or ``[path, handler]``."""
+        if var[0] == "{":
+            keys = [w for w in var if re.fullmatch(r"[\w$]+", w)]
+            return {k: (f, *got) for k in keys for got in [self.option(f, (a, b), k)] if got}
+        if var[0] == "[" and f.src.t[a] == "[":
+            return {k: (f, *r) for k, r in zip([w for w in var if re.fullmatch(r"[\w$]+", w)], f.src.args(a))}
+        return {var[0]: (f, a, b)}
+
+    def _replayed(self, row: tuple, site: tuple, node=None) -> None:
+        here, verb, path_rng, rest, at, f = row
+        self.site = site
+        if verb and not isinstance(verb[0], str):
+            a, b = verb
+            while f.src.t[b - 1] == ")" and f.src.t[b - 3] in ("toLowerCase", "toUpperCase"):
+                b -= 4
+            word = (self.text(f, a, b) or "").lower()
+            if word not in _VERBS:
+                self.res.skip("express", site[0], site[1], site[0].raw(site[1], site[1] + 12), "the method is computed at run time")
+                self.site = None
+                return
+            verb = _VERBS[word]
+        self.endpoint(f, node or here, verb, path_rng, rest, at)
+        self.site = None
+
+    def replay(self) -> None:
+        """Every call of a registration helper as the registration it makes."""
+        names = {n for fn, _ in self.helpers.values() for n in {fn.name} | {n for n, row in fn.file.values.items() if fn.file.function_at(row[0]) is fn} if n}
+        used: set = set()
+        for f in [f for f in self.files.values() if f] if names else ():
+            s = f.src
+            for i in range(s.n):
+                if s.t[i] not in names or s.t[i + 1] != "(" or s.k[i] != "i" or s.t[i - 1] == "function" or s.t[s.end(i + 1) + 1] == "{":
+                    continue
+                fn = self.value(f, s.before(i)[1], i + 1)
+                if not isinstance(fn, Function) or id(fn) not in self.helpers or fn.file is f and fn.a <= i < fn.b:
+                    continue
+                args = s.args(i + 1)
+                used.add(id(fn))
+                for row in self.helpers[id(fn)][1]:
+                    index = next((n for n, v in fn.nodes.items() if v is row[0]), None)
+                    node = row[0] if index is None else self.value(f, *args[index]) if index < len(args) else None
+                    if not isinstance(node, Node):
+                        self.res.skip("express", s, i, s.raw(i, s.end(i + 1) + 1), "the router given to the helper was not found")
+                        continue
+                    self.env = {p[0]: (f, *args[n]) for n, p in enumerate(fn.params) if p[0] and n < len(args)}
+                    self._replayed(row, (s, i), node)
+                    self.env = {}
+        for key, (fn, rows) in self.helpers.items():
+            if key not in used:
+                for _, _, rng, _, at, f in rows:
+                    self.res.skip("express", f.src, at, f.src.raw(*rng), f"the path is a parameter of {fn.name or 'a function'}, and no call of it was found")
 
     # ── calls ────────────────────────────────────────────────────────────────
 
@@ -689,6 +868,9 @@ class Program:
                 self._passed(f, i)
             elif t[i + 1] == "[" and t[s.end(i + 1) + 1] == "(" and (f.bound(t[i], i) or t[i] in _PARAMS and self._param(f, t[i], i)):
                 paren = s.end(i + 1) + 1
+                args = s.args(paren)
+                if len(args) > 1 and self.deferred(f, f.bound(t[i], i) or self._param(f, t[i], i), (i + 2, s.end(i + 1)), args[0], args[1:], i):
+                    continue
                 self.res.skip("express", s, i, s.raw(i, s.end(paren) + 1), "the method is computed at run time")
 
     def _passed(self, f: JsFile, i: int) -> None:
@@ -741,7 +923,8 @@ class Program:
                 rest = rest[1:] or ([handler] if handler else [])
                 if not rest:
                     return
-            self.endpoint(f, node, _VERBS[x], first, rest, i, extra)
+            if extra or not self.deferred(f, node, _VERBS[x], first, rest, i):
+                self.endpoint(f, node, _VERBS[x], first, rest, i, extra)
         elif x == "route" and args and t[args[0][0]] == "{":
             self._fastify_route(f, node, args[0], i)
         elif x == "route" and args:
@@ -822,4 +1005,7 @@ def extract(tree, res: Result) -> list:
             seen.add(name)
             if prog.files[name]:
                 prog.calls(prog.files[name])
+    prog.replay()
+    for n in prog.nodes:
+        n.mounts = [m for m in n.mounts if m[1].ends or m[1].mounts]
     return [n for n in prog.nodes if n.ends or n.mounts]

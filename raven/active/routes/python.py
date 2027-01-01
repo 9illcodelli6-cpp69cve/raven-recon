@@ -187,6 +187,9 @@ class PyProgram:
         self.files: dict = {}
         self.nodes: list = []
         self.judge = Judge(self.resolve)
+        self.helpers: dict = {}                     # id of a Def -> (Def, registrations whose path is its parameter)
+        self.env: dict = {}                         # while one is replayed: name -> (file, first token, end)
+        self.site = None
 
     def body(self, d: Def, mode: str = "next") -> Body:
         return Body(d.src, d.a, d.b, tuple(p[0] for p in d.params()), mode, self.file(d.src.name), d.name)
@@ -594,12 +597,19 @@ class PyProgram:
                 if d and d.is_class:
                     self.view_class(f, node, d, self.tree.string(s, a, b), s.raw(a, b), i, s)
             return
+        if self.deferred(f, node, x, i, paren):
+            return
         rng = s.named_arg(paren, ("rule", "path")) or (rows[0] if rows else None)
         view = s.named_arg(paren, ("view_func", "endpoint" if x == "add_api_route" else "view_func")) or (rows[1 if x == "add_api_route" else 2] if len(rows) > (1 if x == "add_api_route" else 2) else None)
         if not rng or not view:
             return
-        path, text = self.tree.string(s, *rng), s.raw(*rng)
-        methods = self.methods(f, s.named_arg(paren, ("methods",)))
+        path, text = self.text(f, *rng), s.raw(*rng)
+        given = s.named_arg(paren, ("methods",))
+        there, given = self.given(f, given)
+        methods = self.methods(there, given)
+        f, view = self.given(f, view)
+        src, at = self.site or (s, i)
+        s = f.src
         wraps, a, b = [], *view
         while s.dotted(a)[0] and s.t[s.dotted(a)[1]] == "(" and not s.dotted(a)[0].endswith(".as_view"):
             name, j = s.dotted(a)
@@ -607,14 +617,102 @@ class PyProgram:
             if not s.args(j):
                 break
             a, b = s.args(j)[-1]
+        f, (a, b) = self.given(f, (a, b))
+        s = f.src
         name = s.dotted(a)[0]
         d = self.definition(f, name.removesuffix(".as_view"))
         if d and d.is_class:
-            self.view_class(f, node, d, path, text, i, s, methods)
+            self.view_class(f, node, d, path, text, at, src, methods)
         else:
             guards, params = self.handler(self.file(d.src.name), d, d.decos) if d else ([], [])
-            node.ends.append(Endpoint(methods or ("GET",), path, name, s, i, wraps + guards, params if node.fw == "fastapi" or not d else self._reads(d), text,
+            node.ends.append(Endpoint(methods or ("GET",), path, name, src, at, wraps + guards, params if node.fw == "fastapi" or not d else self._reads(d), text,
                                       blind="" if d else "the view was not found in the tree", body=(d.src, d.a, d.b) if d else None))
+
+
+    # ── helpers and tables that register routes ──────────────────────────────
+
+    def given(self, f: PyFile, rng):
+        """``(file, range)`` an argument stands for while a helper or a table row is replayed."""
+        if rng and self.env and rng[1] - rng[0] == 1 and f.src.t[rng[0]] in self.env:
+            there, a, b = self.env[f.src.t[rng[0]]]
+            return there, (a, b)
+        return f, rng
+
+    def text(self, f: PyFile, a: int, b: int):
+        s, out = f.src, []
+        for x, y in s.split(a, b, "+") if self.env else ((a, b),):
+            there, rng = self.given(f, (x, y))
+            if there is f and y - x == 1 and s.k[x] == "d" and self.env:
+                for kind, part in s.parts.get(x, ()):
+                    row = self.env.get(part) if kind == "e" else None
+                    out.append(part if kind == "s" else self.tree.string(row[0].src, *row[1:]) if row else self.tree._lookup(s, part) if re.fullmatch(r"[\w.]{1,100}", part) else None)
+            else:
+                out.append(self.tree.string(there.src, *rng))
+        return None if None in out else "".join(out)
+
+    def deferred(self, f: PyFile, node: Node, x: str, i: int, paren: int) -> bool:
+        """``add_url_rule(path, ...)`` whose path is a parameter of the function around it or a loop variable."""
+        s, t = f.src, f.src.t
+        rows = s.plain_args(paren)
+        rng = s.named_arg(paren, ("rule", "path")) or (rows[0] if rows else None)
+        if self.env or not rng or self.tree.string(s, *rng) is not None:
+            return False
+        names = {t[y] for y in range(*rng) if s.k[y] == "i"} | {re.split(r"\W", p)[0] for y in range(*rng) for k, p in s.parts.get(y, ()) if k == "e"}
+        for j in range(i, max(i - 400, 0), -1):      # for path, view in [("/x", f), ...]:
+            if t[j] == "for" and s.first[j] and s.col(j) < s.col(next(y for y in range(i, -1, -1) if s.first[y])):
+                mark = next((y for y in range(j, i) if t[y] == "in"), -1)
+                end = mark + 1
+                while mark > 0 and end < i and t[end] != ":":
+                    end = s.m[end] + 1 if s.m[end] > end else end + 1
+                var = [t[y] for y in range(j + 1, mark) if s.k[y] == "i"]
+                if mark < 0 or not names & set(var):
+                    break
+                a = mark + 1
+                if s.k[a] == "i" and end - a == 1:
+                    a = next((y + 2 for y in range(s.n) if t[y] == t[a] and t[y + 1] == "=" and s.first[y]), a)
+                if t[a] not in ("[", "("):
+                    return False
+                for p, q in s.args(a)[:500]:
+                    cells = s.args(p) if t[p] in ("(", "[") and len(var) > 1 else [(p, q)]
+                    self.env, self.site = {v: (f, *c) for v, c in zip(var, cells)}, (s, p)
+                    self._call(f, node, x, i, paren)
+                self.env, self.site = {}, None
+                return True
+        d = next((d for d in f.enclosing(i) if names & {p[0] for p in d.params()}), None)
+        if d is None:
+            return False
+        self.helpers.setdefault(id(d), (d, []))[1].append((f, node, x, i, paren))
+        return True
+
+    def replay(self) -> None:
+        """Every call of a registration helper as the registration it makes."""
+        names, used = {d.name for d, _ in self.helpers.values()}, set()
+        for f in [f for f in self.files.values() if f] if names else ():
+            s = f.src
+            for i in range(1, s.n):
+                if s.t[i] not in names or s.t[i + 1] != "(" or s.t[i - 1] == "def" or s.k[i] != "i":
+                    continue
+                d = self.definition(f, s.before(i)[0])
+                if d is None or id(d) not in self.helpers:
+                    continue
+                used.add(id(d))
+                params = [p[0] for p in d.params()]
+                env = {p: (f, *row) for p, row in zip(params, s.plain_args(i + 1))}
+                env.update({s.t[a]: (f, a + 2, b) for a, b in s.args(i + 1) if s.t[a + 1] == "=" and s.t[a] in params})
+                for there, node, x, at, paren in self.helpers[id(d)][1]:
+                    index = next((n for n, v in d.nodes.items() if v is node), None)
+                    row = env.get(params[index]) if index is not None else None
+                    node = node if index is None else self.node(f, s.dotted(row[1])[0], i) if row else None
+                    if node is None:
+                        self.res.skip("flask", s, i, s.raw(i, s.end(i + 1) + 1), "the router given to the helper was not found")
+                        continue
+                    self.env, self.site = env, (s, i)
+                    self._call(there, node, x, at, paren)
+                    self.env, self.site = {}, None
+        for key, (d, rows) in self.helpers.items():
+            if key not in used:
+                for f, node, _, at, _ in rows:
+                    self.res.skip(node.fw, f.src, at, f.src.raw(at, at + 6), f"the path is a parameter of {d.name}(), and no call of it was found")
 
 
 def extract(tree, res: Result) -> list:
@@ -629,5 +727,8 @@ def extract(tree, res: Result) -> list:
             if prog.files[name]:
                 prog.routes(prog.files[name])
                 prog.calls(prog.files[name])
+    prog.replay()
+    for n in prog.nodes:
+        n.mounts = [m for m in n.mounts if m[1].ends or m[1].mounts]
     return [n for n in prog.nodes if n.ends or n.mounts]
 

@@ -16,6 +16,7 @@ _UPPER = {m: (m,) for m in METHODS} | {"Any": (ANY,)}
 _TITLE = {m.capitalize(): (m,) for m in METHODS} | {"All": (ANY,)}
 _CALLS = frozenset((*_UPPER, *_TITLE, "Handle", "HandleFunc", "Method", "MethodFunc", "Match", "Add", "Group", "Use", "Pre", "Route", "Mount", "With", "PathPrefix", "Path",
                     "Subrouter", "Methods", "StrictSlash", "Handler", "HandlerFunc", "Name", "Queries", "Headers", "Host", "Schemes", "NewRoute", "UseEncodedPath", "SkipClean"))
+LATE = 1 << 60                      # registered from another file: after everything the router's own file does
 _WRAP = frozenset(("http.HandlerFunc", "http.StripPrefix", "http.TimeoutHandler", "gin.WrapF", "gin.WrapH", "echo.WrapHandler", "http.MaxBytesHandler"))
 _READS = {"Query": "query", "DefaultQuery": "query", "GetQuery": "query", "QueryParam": "query", "PostForm": "body", "DefaultPostForm": "body", "FormValue": "body",
           "GetHeader": "header", "FormFile": "body", "PostFormValue": "body"}
@@ -407,7 +408,7 @@ class Go:
                     continue
                 rows = s.args(i + 1)
                 params = fn.params
-                if len(rows) != len(params) or fn.a <= i < fn.b:
+                if len(rows) != len(params) or fn.file is f and fn.a <= i < fn.b:
                     continue
                 used.add(id(fn))
                 env = {p: (f, *row) for p, row in zip(params, rows)}
@@ -452,6 +453,9 @@ class Go:
         j = s.up[i]
         while j >= 0 and s.t[j] == "(" and s.k[j - 1] == "i" and len(out) < 8:
             name, first = s.before(j - 1)
+            fn = self.function(f, name)
+            if fn and not any(fn.file.src.t[x] in ("Handler", "HandlerFunc") for x in range(fn.file.src.end(fn.paren) + 1, fn.a - 1)) or s.t[first - 1] not in ("(", ",", "=", ":=", ":", "return"):
+                break
             if name.rpartition(".")[2] in _CALLS or name in _WRAP or s.t[first - 1] == "func" or name.startswith("http."):
                 break
             g = guard(self.res, name + "()", "app", name, self.verdict(f, name))
@@ -589,6 +593,7 @@ class Go:
     def _end(self, f, node, methods, path, text, handler, mws, i, chain=None) -> None:
         name, guards, params, body = self.handler(f, *handler[0])
         src, at, marks = self.site or (f.src, i, [])
+        i = at if src is node.src else i if f.src is node.src else LATE
         end = Endpoint(methods, path, name, src, at, marks + self.middleware(f, mws, "route") + guards, params, text, order=i, body=body)
         node.ends.append(end)
         if chain is not None and node.fw == "gorilla":

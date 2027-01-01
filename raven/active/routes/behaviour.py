@@ -35,6 +35,8 @@ _MESSAGE = re.compile(r"(?i)un-?auth|not (?:been )?(?:logged|signed|auth|allowed
 _LOGIN = re.compile(r"(?i)log[-_]?in|sign[-_]?in|\bsso\b|(?:^|/)auth|oauth|saml|authenticate")
 _NEXT = frozenset(("get_response", "next", "$next", "call_next", "_next", "doFilter", "proceed", "done", "nxt"))
 _NEXT_CALL = frozenset(("ServeHTTP", "Next", "run", "handle", "doFilter", "InvokeAsync"))
+_READERS = frozenset(("get", "header", "Get", "GetHeader", "getHeader", "cookie", "Cookie", "getCookie", "input", "query", "param", "post", "has", "filled", "string", "FormValue", "Query",
+                      "getParameter", "GetString"))
 _STOP = frozenset(("exit", "die", "wp_die", "wp_send_json", "wp_send_json_error", "wp_send_json_success", "abort", "panic", "auth_redirect", "halt"))
 _ASKS = frozenset("verify require ensure check validate authorize authenticate assert decode loads unsign enforce protect parse introspect".split())
 _REQUEST = frozenset("req request res resp response reply ctx context c w r rw writer event self this cls e err error args kwargs user".split())
@@ -817,7 +819,7 @@ class _Walk:
             if k[i] == "i":
                 _, j = s.dotted(i)
                 chain = [t[x] for x in range(i, j) if k[x] == "i"]
-                while t[j] in ("[", "(") and self.m[j] > j and (t[j] == "[" or chain[-1] in ("get", "header", "Get", "GetHeader", "getHeader", "cookie", "Cookie", "getCookie")):
+                while t[j] in ("[", "(") and self.m[j] > j and (t[j] == "[" or chain[-1] in _READERS):
                     chain += [t[x] for x in range(j, self.m[j]) if k[x] == "s"]
                     nxt = self.m[j] + 1
                     if t[nxt] in (".", "?.", "->") and k[nxt + 1] == "i":
