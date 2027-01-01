@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 
 from .behaviour import Body
-from .model import ANY, METHODS, Guard, Result, Route, template
+from .model import ANY, Guard, Result, Route, template
 from .python import Def, PyFile, PyProgram
 
 HINT = r"(?m)^\s{0,40}@(?:http\.)?route\(|from odoo(?:\.http)? import|from openerp"

@@ -86,6 +86,7 @@ _METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 _STATE_CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _MISSING = object()
 
+_FIXED_QUERY = re.compile(r"\?[\w.-]{1,100}=[\w.-]{1,200}(?:&[\w.-]{1,100}=[\w.-]{1,200}){0,5}\Z", re.A)
 _PATH_VAR = re.compile(r"\{([^{}/]{1,128})\}")
 _SERVER_VAR = re.compile(r"\{([^{}]{1,128})\}")
 _HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}")
@@ -841,7 +842,8 @@ def _param_value(ctx: _Context, param: dict, budget: _Budget) -> tuple[str, str,
 
 
 def _fill_path(path: str, values: dict, ctx: _Context) -> str:
-    path, mark, fixed = path.partition("?")         # "/admin-ajax.php?action=x": the query names the operation
+    named = _FIXED_QUERY.search(path)                # "/admin-ajax.php?action=x": the query is part of the address
+    path, fixed = (path[:named.start()], named[0]) if named else (path, "")
     out: list[str] = []
     position = 0
     for match in _PATH_VAR.finditer(path):
@@ -854,7 +856,7 @@ def _fill_path(path: str, values: dict, ctx: _Context) -> str:
             out.append("string")
         position = match.end()
     out.append(quote(path[position:], safe=_PATH_SAFE, errors="replace"))
-    return "".join(out) + mark + quote(fixed, safe="=&-._~", errors="replace")
+    return "".join(out) + fixed
 
 
 def _pick_media(media_types: list[str]) -> str:

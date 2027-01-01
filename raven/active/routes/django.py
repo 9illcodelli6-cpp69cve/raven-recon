@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from .behaviour import guard
-from .model import ANY, Guard, Node, Result, Endpoint, kind_of
+from .model import ANY, Guard, Node, Result, Endpoint
 from .python import PyProgram, statement_end
 
 _PATHS = frozenset(("path", "re_path", "url"))

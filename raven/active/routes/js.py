@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from ...analyzers.base import clip
 from .behaviour import Body, Judge, guard
-from .model import ANY, METHODS, Endpoint, Guard, Node, Result, Scopes, kind_of
+from .model import ANY, METHODS, Endpoint, Node, Result, Scopes, kind_of
 
 _VERBS = {m.lower(): (m,) for m in METHODS} | {"all": (ANY,), "del": ("DELETE",)}
 _LIBS = {"express": "express", "express-promise-router": "express", "koa": "koa", "koa-router": "koa", "@koa/router": "koa", "fastify": "fastify"}

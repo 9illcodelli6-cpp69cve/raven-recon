@@ -636,6 +636,18 @@ app.get("/safe/:id", (req, res) => { const n = req.query.next; res.redirect("/ho
     assert "source: app.js:2 inline [requireLogin]" in capsys.readouterr().out
 
 
+def test_scan_in_the_app_shows_the_source_line_too(tmp_path, monkeypatch):
+    from raven.active import app
+
+    from .app_env import finished, running_app
+    with running_app(tmp_path, monkeypatch) as env:
+        base = env.url.split("?")[0].rsplit("/", 1)[0]
+        doc, _ = openapi.document(read({"a.js": 'const app = require("express")(); app.get("/say", (req, res) => res.send(req.query.q));'}), base)
+        job = finished(app.submit_scan({"import_text": json.dumps(doc), "checks": ["t.echo"]})["job_id"])
+    finding, = job["result"]["findings"]
+    assert finding["detail"]["source"]["at"] == "a.js:1" and finding["param"] == "q"
+
+
 def test_source_marks_are_checked_text():
     m = SourceMap()
     assert m.learn('{"paths": {"/a": {"get": {"x-raven-source": "a.js:1\\u001b[31m"}}}}') == 0 and not m.learn("not json \"x-raven-source\"") and not m.learn("x" * 10)

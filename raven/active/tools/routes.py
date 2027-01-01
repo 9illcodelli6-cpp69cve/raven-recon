@@ -116,9 +116,11 @@ def analyse(tree: Tree, *, base_url: str = "", only=(), unmounted: bool = False,
     }
     if against:
         data["spec"] = against
+    by_name = sum(r.protected and not any(g.by == "body" or g.kind == "denial" for g in r.effective) for r in routes)
+    data["guarded_by_name_only"] = by_name
     unsure = data["guard_states"].get("unknown", 0) - blind
     lines = [f"{len(routes)} routes in {len({r.file for r in routes})} files: " + (", ".join(f"{n} {c}" for n, c in frameworks.most_common()) or "no supported framework recognised"),
-             f"{sum(r.protected for r in routes)} with a recognised guard, {len(data['unguarded_writes'])} writes without one, {len(res.unresolved)} computed paths, "
+             f"{sum(r.protected for r in routes)} with a recognised guard{f' ({by_name} by its name only, its code was not read)' if by_name else ''}, {len(data['unguarded_writes'])} writes without one, {len(res.unresolved)} computed paths, "
              f"{len(lost)} with an unknown prefix" + (f", {blind} whose controller or view is not in the tree (no statement about their guards)" if blind else "") + (f", {unsure} with a guard that could not be judged" if unsure > 0 else "")]
     if res.missed:
         lines.append(f"{len(res.missed)} calls look like a route registration and were not understood, so this list is not complete:")

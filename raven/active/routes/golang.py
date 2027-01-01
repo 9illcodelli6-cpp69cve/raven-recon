@@ -413,7 +413,7 @@ class Go:
                     continue
                 used.add(id(fn))
                 env = {p: (f, *row) for p, row in zip(params, rows)}
-                marks = [Guard.of(s.raw(*row, 60), "route") for row in rows if s.k[row[0]] == "i" and self.policy(f, *row)]
+                marks = [Guard(s.raw(*row, 60), "route", kind_of(s.raw(*row, 60)), "name", f"given to {name}() at the registration") for row in rows if s.k[row[0]] == "i" and self.policy(f, *row)]
                 for there, x, at, node, _ in self.helpers[id(fn)][1]:
                     index = next((n for n, v in fn.nodes.items() if v is node), None)
                     if index is not None:
