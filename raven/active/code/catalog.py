@@ -26,7 +26,6 @@ CLASSES = {
     "xml": ("Input is parsed as XML with entities enabled", "CWE-611", "low", "the installed library version does not load external entities, or the document type is rejected first", "Turn off entity resolution and document types in the parser."),
 }
 ALL = frozenset(CLASSES)
-INJECT = ALL - {"deser", "xml", "archive"}
 
 SQL_TEXT = re.compile(r"\b(?:select\b[\s\S]{0,400}?\bfrom|insert\s+into|replace\s+into|update\s+\S+\s+set|delete\s+from|where|order\s+by|group\s+by|having|limit|union|drop\s+(?:table|database)|create\s+\w+|alter\s+table|truncate|call|exec|values|set)\b", re.I)
 _DB = re.compile(r"(?:^|[^a-z])(?:db|dbh|database|conn|connection|cursor|cur|cr|pool|client|pg|mysql|mysqli|sql|sqlite|postgres|knex|sequelize|session|engine|tx|trx|transaction|pdo|"
@@ -79,7 +78,7 @@ class Ctx:
 def maybe_sql(c, s) -> bool:
     """``x.query(text)`` where neither x nor the text is known yet: the callers decide."""
     v = c.arg(0)
-    return s.cls == "sql" and s.when is _sqlish and v is not None and v.text in (None, "\0") and isinstance(c.recv.typ, (str, type(None))) and c.recv_text not in ("re", "regex")
+    return s.cls == "sql" and s.when in (_sqlish, _sql_text) and c.method not in ("get", "each", "any", "many", "one", "none") and v is not None and v.text in (None, "\0") and isinstance(c.recv.typ, (str, type(None))) and c.recv_text not in ("re", "regex")
 
 
 # ── conditions ───────────────────────────────────────────────────────────────
@@ -253,7 +252,7 @@ def _redirects(c) -> bool:
 
 def _http_client(c) -> bool:
     text = c.recv_text + " " + (c.recv.typ if isinstance(c.recv.typ, str) else "")
-    return bool(re.search(r"(?:^|\W)Http\.|axios|requests\.Session|httpx|aiohttp|http_?(?:client|service)|guzzle|urllib3|PoolManager|superagent|(?:^|\W)got\b|Http$", text, re.I))
+    return bool(re.search(r"(?:^|\W)Http\.|axios|requests\.Session|httpx|aiohttp|http_?(?:client|service)|guzzle|httpclient|urllib3|PoolManager|superagent|(?:^|\W)got\b|Http$", text, re.I))
 
 
 def _page_goto(c) -> bool:

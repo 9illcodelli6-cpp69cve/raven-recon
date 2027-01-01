@@ -18,7 +18,6 @@ _JS_CALLS = {**dict.fromkeys("json text formData param query arrayBuffer blob pa
 _PHP_CALLS = {**dict.fromkeys("""input query get post all route file json getContent get_param get_params get_json_params get_body get_query_params get_body_params get_url_params get_file_params getQueryParams getParsedBody
     getUploadedFiles getVar getPost getGet getPostGet getGetPost getJSON getRawInput string str only except validated safe collect toArray getBody getQueryParam getBodyParam getParam get_post post_get getQuery getRequest any segment path_""".split(), "input"),
     "header": "header", "cookie": "cookie", "getHeader": "header", "getHeaderLine": "header", "getCookieParams": "cookie", "getCookie": "cookie", "userAgent": "header", "server": "header"}
-_PHP_SAFE = frozenset("integer boolean float getInt getBoolean getAlnum getAlpha getDigits date enum user ip method isMethod ajax getClientIp getMethod session has filled ".split())
 ATTRS = {"py": _PY, "js": _JS, "php": _PHP}
 CALLS = {"py": _PY_CALLS, "js": _JS_CALLS, "php": _PHP_CALLS}
 REQUEST_NAMES = {"py": frozenset(("request", "req")), "js": frozenset(("req", "request")), "php": frozenset(("$request", "$req"))}
@@ -208,6 +207,6 @@ def seeded(lang: str, text: str) -> bool:
 HINT = {
     "py": re.compile(r"\brequest\b|\breq\.|\.route\(|@\w+\.(?:get|post|put|patch|delete|websocket|api_route)\(|get_argument|\binfo\b|odoo|HTTPRequestHandler"),
     "php": re.compile(r"\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b|\$GLOBALS\b|php://input|\$req(?:uest)?\b|Request\b|getallheaders|get_query_var|#\[Route|add_shortcode|->input->|filter_input|Input::|request\("),
-    "js": re.compile(r"\breq\b|\brequest\b|\bctx\b|\bcontext\b|\blocation\b|searchParams|useSearchParams|useParams|useLocation|@(?:Query|Body|Param|Args|Headers|UploadedFile|MessageBody)\b|use server|referrer|"
+    "js": re.compile(r"\breq\b|\brequest\b|\bctx\b|\bcontext\b|\blocation\b|[pP]arams\b|useParams|useLocation|@(?:Query|Body|Param|Args|Headers|UploadedFile|MessageBody)\b|use server|referrer|"
                      r"\bwindow\.name\b|\bargs\b|['\"]message['\"]|\bsocket\b|\bevent\b|router\.query|document\.URL|formData|\binput\b"),
 }

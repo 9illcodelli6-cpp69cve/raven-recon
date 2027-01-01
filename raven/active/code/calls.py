@@ -53,6 +53,9 @@ class Calls:
         else:
             target = self.ev(f, st)
         ref = target.ref
+        if ref is None and isinstance(target.typ, ir.Class) and not method:
+            m = self.project.method(target.typ, "__call__" if lang == "py" else "__invoke")
+            ref = ("bound", m, target) if m is not None else None
         full = ref[1] if ref and ref[0] in ("lib", "free") else ""
         if not full and not ref:
             full = f.id if isinstance(f, ir.Name) else spell(f) if method and recv.ref is None and not isinstance(recv.typ, ir.Class) else ""
@@ -138,7 +141,7 @@ class Calls:
         if x.new and kind in ("func", "closure") and what.cls is not None and what.name == what.cls.name:
             kind, what = "class", what.cls                         # function X() {} with a prototype
         if kind == "closure":
-            return self.inline(what, st, args, x.line, None, kw)
+            return self.inline(what, st, args, x.line, None, kw, ref[2])
         if kind == "many":
             out = NONE
             for fn in what:
@@ -180,7 +183,7 @@ class Calls:
 
     def callback(self, v: Val, args: list, line, st, rows=None) -> Val:
         if v.ref and v.ref[0] == "closure":
-            return self.inline(v.ref[1], st, args, line, rows)
+            return self.inline(v.ref[1], st, args, line, rows, None, v.ref[2])
         if v.ref and v.ref[0] in ("func", "bound"):
             return self.call(v.ref[1], args, {}, v.ref[2] if v.ref[0] == "bound" else NONE, line, 0, (), st)
         return NONE
@@ -265,7 +268,7 @@ class Calls:
                 v = c.recv if key == "recv" else c.arg(key)
                 if v is None:
                     continue
-                taints = deep(v) if s.deep else v.taints
+                taints = [t.but(marks=t.marks | {"deep"}) for t in deep(v)] if s.deep else v.taints
                 if not taints and v.fields and not s.deep:         # fetch({url}), query({text, values})
                     inner = {"ssrf": ("url", "uri", "host", "hostname", "baseURL", "CURLOPT_URL"), "sql": ("text", "sql", "query"), "redirect": ("url", "Location", "location")}.get(s.cls, ())
                     taints = [t for k in inner for t in (v.fields[k].taints if k in v.fields else ())]
@@ -312,7 +315,7 @@ class Calls:
         if kind is None:
             if m == "validate" and lang == "php":
                 return self.validated(c, st)
-            return None if "." + m in SINKS[lang] or c.ref in SINKS[lang] else NONE
+            return None if m in ("on", "once") or "." + m in SINKS[lang] or c.ref in SINKS[lang] else NONE
         label = {"py": "request", "js": "req", "php": "$request"}[lang] + ("->" if lang == "php" else ".") + m + ("()" if lang != "php" else "")
         v = self.source(label, kind, line)
         if kind == "header" and (key or "").lower() in ("host", "referer", "referrer"):
@@ -381,6 +384,8 @@ class Calls:
                 args = [c.args[1] if len(c.args) > 1 else NONE, self.element(c.recv)]
             elif m == "addEventListener" and c.lit(0) == "message":
                 args = [Val((), {"data": self.source("message event data", "url", c.node.line)})]
+            elif m in ("on", "once") and c.recv.typ == "request" and c.lit(0) == "data":
+                args = [self.source("request body", "input", c.node.line)]
             elif m in ("on", "once") and _SOCKET.search(c.recv_text) and c.lit(0) not in ("connection", "connect", "error", "close", "disconnect", "open", "end"):
                 args = [self.source(f"socket message {c.lit(0)!r}", "input", c.node.line)]
             elif m in _VERBS and c.lang == "js" and i and a.ref[0] == "closure" and len(a.ref[1].params) >= 2 and isinstance(c.args[0].text, str) and c.args[0].text[:1] in "/*":
@@ -401,7 +406,7 @@ class Calls:
             return out
         if rows and m == "filter" and (c.recv.taints or c.recv.fields):
             return self.filtered(rows[0][1], self.element(c.recv), st)
-        if rows and m in ("sort", "find", "finally", "catch", "tap"):
+        if rows and (m in ("sort", "find", "finally", "catch", "tap") or m in ("on", "once") and c.recv.typ == "request"):
             return c.recv if m != "find" else self.element(c.recv)
         return None
 
@@ -463,7 +468,9 @@ class Calls:
                 return merge(got, c.args[1]) if len(c.args) > 1 else got
             if name in ("values", "copy", "items", "entries", "slice", "toArray", "to_dict", "dict", "model_dump", "clone", "toObject", "flat", "reverse", "concat", "all"):
                 return recv if name not in ("items", "entries") else Val((), {"*": Val((), {"0": self.element(recv, True), "1": self.element(recv)})})
-            return Val(dedupe(rows), None, typ)
+            return Val(dedupe(rows), None, typ or ("path" if recv.typ == "path" else None))
+        if name == "concat":
+            return Val((), {"*": merge(self.element(recv), merge(*(v if not v.fields else self.element(v) for v in (c.args * 2)[:2])))}) if c.args else recv
         if _KNOWN[name] == 2:
             return Val(typ=typ or (c.ref or name)[:80])
         for a in (*c.args, *c.kw.values()):
@@ -611,7 +618,7 @@ def _format(e, c, st):
         if m[0] in ("{{", "}}"):
             parts.append(Val(text=m[0][0]))
             continue
-        name, _, tail = (m[1] or "").partition(".")
+        name, _, _ = (m[1] or "").partition(".")
         head = name.partition("[")[0]
         v = None
         if not head or head.isdigit():

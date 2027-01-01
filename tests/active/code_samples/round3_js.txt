@@ -1,0 +1,984 @@
+=== chat_history vuln
+--- lib/store.js
+const sqlite3 = require('sqlite3').verbose();
+
+class Store {
+  constructor(file) {
+    this.db = new sqlite3.Database(file);
+  }
+
+  all(sql, params = []) {
+    return new Promise((resolve, reject) => {
+      this.db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows))); // HIT sql
+    });
+  }
+
+  history(room, { before, direction = 'DESC' } = {}) {
+    const clauses = ['room = ?'];
+    const params = [room];
+    if (before) {
+      clauses.push('id < ?');
+      params.push(before);
+    }
+    return this.all(`SELECT * FROM messages WHERE ${clauses.join(' AND ')} ORDER BY id ${direction} LIMIT 50`, params);
+  }
+}
+
+module.exports = { Store };
+--- app.js
+const express = require('express');
+const { Store } = require('./lib/store');
+
+const store = new Store('chat.db');
+const app = express();
+
+app.get('/rooms/:room/messages', (req, res, next) => {
+  const options = { before: req.query.before, direction: req.query.dir };
+  store.history(req.params.room, options).then((rows) => res.json(rows), next);
+});
+
+app.listen(3000);
+=== chat_history_direction safe
+--- lib/store.js
+const sqlite3 = require('sqlite3').verbose();
+
+class Store {
+  constructor(file) {
+    this.db = new sqlite3.Database(file);
+  }
+
+  all(sql, params = []) {
+    return new Promise((resolve, reject) => {
+      this.db.all(sql, params, (err, rows) => (err ? reject(err) : resolve(rows)));
+    });
+  }
+
+  history(room, { before, direction = 'DESC' } = {}) {
+    const clauses = ['room = ?'];
+    const params = [room];
+    if (before) {
+      clauses.push('id < ?');
+      params.push(before);
+    }
+    const order = String(direction).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    return this.all(`SELECT * FROM messages WHERE ${clauses.join(' AND ')} ORDER BY id ${order} LIMIT 50`, params);
+  }
+}
+
+module.exports = { Store };
+--- app.js
+const express = require('express');
+const { Store } = require('./lib/store');
+
+const store = new Store('chat.db');
+const app = express();
+
+app.get('/rooms/:room/messages', (req, res, next) => {
+  const options = { before: req.query.before, direction: req.query.dir };
+  store.history(req.params.room, options).then((rows) => res.json(rows), next);
+});
+
+app.listen(3000);
+=== deploy_hooks vuln
+--- src/deploy/deploy.controller.ts
+import { Body, Controller, Headers, HttpCode, Post } from '@nestjs/common';
+import { DeployService } from './deploy.service';
+
+class DeployDto {
+  branch: string;
+  service: string;
+  dryRun?: boolean;
+}
+
+@Controller('deploy')
+export class DeployController {
+  constructor(private deploy: DeployService) {}
+
+  @Post()
+  @HttpCode(202)
+  async run(@Body() body: DeployDto, @Headers('x-hook-id') hook: string) {
+    await this.deploy.start(body.service, body.branch);
+    return { accepted: true, hook };
+  }
+}
+--- src/deploy/deploy.service.ts
+import { Injectable } from '@nestjs/common';
+import { exec } from 'child_process';
+import { promisify } from 'util';
+
+const sh = promisify(exec);
+
+@Injectable()
+export class DeployService {
+  private steps(service: string, branch: string): string[] {
+    return [`cd /srv/${service}`, 'git fetch', `git reset --hard origin/${branch}`, 'docker compose up -d'];
+  }
+
+  async start(service: string, branch: string) {
+    const script = this.steps(service, branch).join(' && ');
+    const { stdout } = await sh(script, { timeout: 60_000 }); // HIT cmd
+    return stdout;
+  }
+}
+=== deploy_hooks_checked safe
+--- src/deploy/deploy.controller.ts
+import { BadRequestException, Body, Controller, Headers, HttpCode, Post } from '@nestjs/common';
+import { DeployService } from './deploy.service';
+
+class DeployDto {
+  branch: string;
+  service: string;
+  dryRun?: boolean;
+}
+
+const SERVICES = ['web', 'api'] as const;
+
+@Controller('deploy')
+export class DeployController {
+  constructor(private deploy: DeployService) {}
+
+  @Post()
+  @HttpCode(202)
+  async run(@Body() body: DeployDto, @Headers('x-hook-id') hook: string) {
+    if (!SERVICES.includes(body.service as any) || !/^[\w-]{1,60}$/.test(body.branch)) {
+      throw new BadRequestException();
+    }
+    await this.deploy.start(body.service, body.branch);
+    return { accepted: true, hook };
+  }
+}
+--- src/deploy/deploy.service.ts
+import { Injectable } from '@nestjs/common';
+import { exec } from 'child_process';
+import { promisify } from 'util';
+
+const sh = promisify(exec);
+
+@Injectable()
+export class DeployService {
+  private steps(service: string, branch: string): string[] {
+    return [`cd /srv/${service}`, 'git fetch', `git reset --hard origin/${branch}`, 'docker compose up -d'];
+  }
+
+  async start(service: string, branch: string) {
+    const script = this.steps(service, branch).join(' && ');
+    const { stdout } = await sh(script, { timeout: 60_000 });
+    return stdout;
+  }
+}
+=== asset_route vuln
+--- app/assets/[...slug]/route.ts
+import { promises as fs } from 'fs';
+import path from 'path';
+import { NextResponse } from 'next/server';
+
+const TYPES: Record<string, string> = { css: 'text/css', js: 'text/javascript' };
+
+export async function GET(_: Request, { params }: { params: { slug: string[] } }) {
+  const name = params.slug.join('/');
+  const ext = name.split('.').pop() ?? '';
+  const full = path.join(process.cwd(), 'assets', decodeURIComponent(name));
+  try {
+    const data = await fs.readFile(full); // HIT path
+    return new NextResponse(data, { headers: { 'Content-Type': TYPES[ext] ?? 'text/plain' } });
+  } catch {
+    return NextResponse.json({ error: 'not found' }, { status: 404 });
+  }
+}
+=== asset_route_manifest safe
+--- app/assets/[...slug]/route.ts
+import { promises as fs } from 'fs';
+import path from 'path';
+import { NextResponse } from 'next/server';
+import manifest from './manifest.json';
+
+const TYPES: Record<string, string> = { css: 'text/css', js: 'text/javascript' };
+const files: Record<string, string> = manifest;
+
+export async function GET(_: Request, { params }: { params: { slug: string[] } }) {
+  const name = params.slug.join('/');
+  const ext = name.split('.').pop() ?? '';
+  const target = files[name];
+  if (!target) {
+    return NextResponse.json({ error: `no asset ${name}` }, { status: 404 });
+  }
+  const data = await fs.readFile(path.join(process.cwd(), 'assets', target));
+  return new NextResponse(data, { headers: { 'Content-Type': TYPES[ext] ?? 'text/plain' } });
+}
+=== webmention vuln
+--- src/webmention.js
+import fetch from 'node-fetch';
+import { parse } from 'node-html-parser';
+
+export async function verify(source, target) {
+  const response = await fetch(source, { redirect: 'follow' }); // HIT ssrf
+  const html = await response.text();
+  const links = parse(html).querySelectorAll('a').map((a) => a.getAttribute('href'));
+  return links.includes(target);
+}
+
+export function summary({ author, source }) {
+  return `<li><a href="${source}">${author}</a></li>`;
+}
+--- src/index.js
+import express from 'express';
+import { verify, summary } from './webmention.js';
+
+const app = express();
+app.use(express.urlencoded({ extended: false }));
+
+app.post('/webmention', async (req, res) => {
+  const { source, target } = req.body;
+  if (!source || !target) {
+    res.status(400).send('source and target are required');
+    return;
+  }
+  const valid = await verify(source, target);
+  if (!valid) {
+    return res.status(422).send('no link found');
+  }
+  res.status(201).send(summary({ author: req.body.author, source })); // HIT xss
+});
+=== webmention_queue safe
+--- src/webmention.js
+import fetch from 'node-fetch';
+import escapeHtml from 'escape-html';
+
+const PARTNERS = { ada: 'https://ada.example.net', bob: 'https://bob.example.net' };
+
+export async function verify(partner, target) {
+  const base = PARTNERS[partner];
+  if (!base) return false;
+  const response = await fetch(`${base}/links?to=${encodeURIComponent(target)}`);
+  const links = await response.json();
+  return links.includes(target);
+}
+
+export function summary({ author, source }) {
+  return `<li><a href="${escapeHtml(source)}">${escapeHtml(author)}</a></li>`;
+}
+--- src/index.js
+import express from 'express';
+import { verify, summary } from './webmention.js';
+
+const app = express();
+app.use(express.urlencoded({ extended: false }));
+
+app.post('/webmention', async (req, res) => {
+  const { source, target } = req.body;
+  const valid = await verify(source, target);
+  if (!valid) {
+    return res.status(422).send('no link found');
+  }
+  res.status(201).send(summary({ author: req.body.author, source }));
+});
+=== survey_logic vuln
+--- survey/logic.js
+function compile(expression) {
+  return new Function('answers', `with (answers) { return (${expression}); }`); // HIT code
+}
+
+class Survey {
+  constructor(definition) {
+    this.questions = definition.questions || [];
+  }
+
+  visible(answers) {
+    return this.questions.filter((question) => {
+      if (!question.showIf) return true;
+      return Boolean(compile(question.showIf)(answers));
+    });
+  }
+}
+
+module.exports = Survey;
+--- survey/routes.js
+const Router = require('koa-router');
+const Survey = require('./logic');
+
+const router = new Router({ prefix: '/surveys' });
+
+router.post('/preview', async (ctx) => {
+  const { definition, answers } = ctx.request.body;
+  const survey = new Survey(definition);
+  ctx.body = { questions: survey.visible(answers) };
+});
+
+module.exports = router;
+=== survey_logic_rules safe
+--- survey/logic.js
+const OPERATORS = {
+  eq: (a, b) => a === b,
+  gt: (a, b) => a > b,
+};
+
+const constant = new Function('answers', 'return answers.total');
+
+class Survey {
+  constructor(definition) {
+    this.questions = definition.questions || [];
+  }
+
+  visible(answers) {
+    return this.questions.filter((question) => {
+      if (!question.showIf) return true;
+      const { field, op, value } = question.showIf;
+      return Boolean(OPERATORS[op] && OPERATORS[op](answers[field], value)) || constant(answers);
+    });
+  }
+}
+
+module.exports = Survey;
+--- survey/routes.js
+const Router = require('koa-router');
+const Survey = require('./logic');
+
+const router = new Router({ prefix: '/surveys' });
+
+router.post('/preview', async (ctx) => {
+  const { definition, answers } = ctx.request.body;
+  const survey = new Survey(definition);
+  ctx.body = { questions: survey.visible(answers) };
+});
+
+module.exports = router;
+=== checkout_return vuln
+--- src/middleware/returnTo.ts
+import type { NextFunction, Request, Response } from 'express';
+
+export function returnTo(param = 'return_to') {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const value = req.query[param];
+    if (typeof value === 'string' && value.length < 500) {
+      res.cookie('return_to', value);
+      return res.redirect(302, value); // HIT redirect
+    }
+    next();
+  };
+}
+--- src/checkout.ts
+import { Router } from 'express';
+import { returnTo } from './middleware/returnTo';
+
+export const checkout = Router();
+
+checkout.get('/cancel', returnTo(), (_req, res) => {
+  res.redirect('/cart');
+});
+=== checkout_return_origin safe
+--- src/middleware/returnTo.ts
+import type { NextFunction, Request, Response } from 'express';
+
+const ORIGINS = ['https://shop.example.net', 'https://m.example.net'];
+
+export function returnTo(param = 'return_to') {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const value = req.query[param];
+    if (typeof value === 'string' && value.length < 500) {
+      const url = new URL(value, ORIGINS[0]);
+      if (ORIGINS.includes(url.origin)) {
+        return res.redirect(302, url.toString());
+      }
+    }
+    next();
+  };
+}
+--- src/checkout.ts
+import { Router } from 'express';
+import { returnTo } from './middleware/returnTo';
+
+export const checkout = Router();
+
+checkout.get('/cancel', returnTo(), (_req, res) => {
+  res.redirect('/cart?reason=' + encodeURIComponent(String(_req.query.reason)));
+});
+=== admin_reports vuln
+--- server/reports/queries.ts
+import { Sequelize, QueryTypes, literal } from 'sequelize';
+import { sequelize, Order } from '../models';
+
+interface Options {
+  columns: string[];
+  since: Date;
+  sort: string;
+}
+
+export async function aggregate({ columns, since }: Options) {
+  const list = columns.map((c) => `"${c}"`).join(', ');
+  return sequelize.query(`SELECT ${list}, count(*) FROM orders WHERE created > :since GROUP BY ${list}`, { // HIT sql
+    replacements: { since },
+    type: QueryTypes.SELECT,
+  });
+}
+
+export function latest({ sort }: Options) {
+  return Order.findAll({ order: [[literal(sort), 'DESC']], limit: 10 }); // HIT sql
+}
+--- server/reports/handlers.ts
+import type { FastifyInstance } from 'fastify';
+import { aggregate, latest } from './queries';
+
+export default async function reports(app: FastifyInstance) {
+  app.get('/reports/aggregate', async (request) => {
+    const { columns, since } = request.query as { columns: string; since: string };
+    return aggregate({ columns: columns.split(','), since: new Date(since), sort: '' });
+  });
+
+  app.get('/reports/latest', async (request) => latest(request.query as any));
+}
+=== admin_reports_known safe
+--- server/reports/queries.ts
+import { Sequelize, QueryTypes, literal } from 'sequelize';
+import { sequelize, Order } from '../models';
+
+interface Options {
+  columns: string[];
+  since: Date;
+  sort: string;
+}
+
+const COLUMNS = ['state', 'country', 'currency'];
+
+export async function aggregate({ columns, since }: Options) {
+  const list = columns.filter((c) => COLUMNS.includes(c)).map((c) => `"${c}"`).join(', ');
+  return sequelize.query(`SELECT ${list}, count(*) FROM orders WHERE created > :since GROUP BY ${list}`, {
+    replacements: { since },
+    type: QueryTypes.SELECT,
+  });
+}
+
+export function latest({ sort }: Options) {
+  const column = COLUMNS.find((c) => c === sort) ?? 'id';
+  return Order.findAll({ order: [[literal(column), 'DESC']], where: { state: sort }, limit: 10 });
+}
+--- server/reports/handlers.ts
+import type { FastifyInstance } from 'fastify';
+import { aggregate, latest } from './queries';
+
+export default async function reports(app: FastifyInstance) {
+  app.get('/reports/aggregate', async (request) => {
+    const { columns, since } = request.query as { columns: string; since: string };
+    return aggregate({ columns: columns.split(','), since: new Date(since), sort: '' });
+  });
+
+  app.get('/reports/latest', async (request) => latest(request.query as any));
+}
+=== theme_preview vuln
+--- lib/renderer.js
+const fs = require('fs');
+const pug = require('pug');
+
+const cache = {};
+
+exports.renderString = (source, locals) => pug.render(source, { ...locals, cache: false }); // HIT template
+
+exports.renderFile = (name, locals) => {
+  if (!cache[name]) {
+    cache[name] = pug.compile(fs.readFileSync(`${__dirname}/views/${name}.pug`, 'utf8'));
+  }
+  return cache[name](locals);
+};
+--- api/theme.js
+const { renderString, renderFile } = require('../lib/renderer');
+
+module.exports = (app) => {
+  app.post('/theme/preview', (req, res) => {
+    const layout = req.body.layout || 'p= message';
+    res.type('html').send(renderString(layout, { message: 'preview' }));
+  });
+
+  app.get('/theme', (req, res) => {
+    res.send(renderFile('theme', { message: req.query.message }));
+  });
+};
+=== theme_preview_file safe
+--- lib/renderer.js
+const fs = require('fs');
+const pug = require('pug');
+
+const cache = {};
+const LAYOUT = 'p= message';
+
+exports.renderString = (locals) => pug.render(LAYOUT, { ...locals, cache: false });
+
+exports.renderFile = (name, locals) => {
+  if (!cache[name]) {
+    cache[name] = pug.compile(fs.readFileSync(`${__dirname}/views/${name}.pug`, 'utf8'));
+  }
+  return cache[name](locals);
+};
+--- api/theme.js
+const { renderString, renderFile } = require('../lib/renderer');
+
+module.exports = (app) => {
+  app.post('/theme/preview', (req, res) => {
+    res.type('html').send(renderString({ message: req.body.message }));
+  });
+
+  app.get('/theme', (req, res) => {
+    const view = req.query.mobile ? 'theme-mobile' : 'theme';
+    res.send(renderFile(view, { message: req.query.message }));
+  });
+};
+=== help_widget vuln
+--- static/help.js
+var Help = (function () {
+  var settings = {};
+
+  function parse(query) {
+    var out = {};
+    query.replace(/^\?/, '').split('&').forEach(function (pair) {
+      var bits = pair.split('=');
+      out[bits[0]] = decodeURIComponent(bits[1] || '');
+    });
+    return out;
+  }
+
+  function open(topic) {
+    var box = document.getElementById('help');
+    box.innerHTML = '<h2>' + topic + '</h2><div class="body"></div>'; // HIT xss
+  }
+
+  return {
+    init: function () {
+      settings = parse(window.location.search);
+      if (settings.topic) {
+        open(settings.topic);
+      }
+      if (settings.goto) {
+        location.replace(settings.goto); // HIT redirect
+      }
+    }
+  };
+})();
+
+Help.init();
+=== help_widget_text safe
+--- static/help.js
+var Help = (function () {
+  var settings = {};
+  var TOPICS = { start: 'Getting started', billing: 'Billing' };
+
+  function parse(query) {
+    var out = {};
+    query.replace(/^\?/, '').split('&').forEach(function (pair) {
+      var bits = pair.split('=');
+      out[bits[0]] = decodeURIComponent(bits[1] || '');
+    });
+    return out;
+  }
+
+  function open(topic) {
+    var box = document.getElementById('help');
+    box.innerHTML = '<h2>' + TOPICS[topic] + '</h2><div class="body"></div>';
+    box.querySelector('.body').textContent = topic;
+  }
+
+  return {
+    init: function () {
+      settings = parse(window.location.search);
+      if (settings.topic in TOPICS) {
+        open(settings.topic);
+      }
+      if (settings.goto) {
+        location.replace('/help/' + encodeURIComponent(settings.goto));
+      }
+    }
+  };
+})();
+
+Help.init();
+=== session_restore vuln
+--- lib/session.js
+const serialize = require('node-serialize');
+const zlib = require('zlib');
+
+const pack = (value) => zlib.deflateSync(Buffer.from(serialize.serialize(value))).toString('base64');
+const unpack = (text) => serialize.unserialize(zlib.inflateSync(Buffer.from(text, 'base64')).toString()); // HIT deser
+
+module.exports = function session() {
+  return function middleware(req, res, next) {
+    const raw = req.cookies && req.cookies.sess;
+    req.session = raw ? unpack(raw) : {};
+    res.on('finish', () => res.cookie('sess', pack(req.session)));
+    next();
+  };
+};
+--- index.js
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const session = require('./lib/session');
+
+const app = express();
+app.use(cookieParser());
+app.use(session());
+app.get('/', (req, res) => res.json({ visits: req.session.visits }));
+=== session_restore_json safe
+--- lib/session.js
+const zlib = require('zlib');
+
+const pack = (value) => zlib.deflateSync(Buffer.from(JSON.stringify(value))).toString('base64');
+const unpack = (text) => JSON.parse(zlib.inflateSync(Buffer.from(text, 'base64')).toString());
+
+module.exports = function session() {
+  return function middleware(req, res, next) {
+    const raw = req.cookies && req.cookies.sess;
+    req.session = raw ? unpack(raw) : {};
+    res.on('finish', () => res.cookie('sess', pack(req.session)));
+    next();
+  };
+};
+--- index.js
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const session = require('./lib/session');
+
+const app = express();
+app.use(cookieParser());
+app.use(session());
+app.get('/', (req, res) => res.json({ visits: req.session.visits }));
+=== media_queue vuln
+--- worker/transcode.mjs
+import { spawnSync } from 'node:child_process';
+import { rename, unlink } from 'node:fs/promises';
+
+const PROFILES = { hd: '-s 1280x720', sd: '-s 640x360' };
+
+export class Transcoder {
+  #folder;
+
+  constructor(folder) {
+    this.#folder = folder;
+  }
+
+  locate(name) {
+    return `${this.#folder}/${name}`;
+  }
+
+  run({ name, profile, filters }) {
+    const args = `-i ${this.locate(name)} ${PROFILES[profile]} ${filters ?? ''} out.mp4`;
+    return spawnSync('/bin/sh', ['-c', `ffmpeg ${args}`]); // HIT cmd
+  }
+
+  async discard(name) {
+    await unlink(this.locate(name)); // HIT path
+  }
+}
+--- worker/server.mjs
+import { createServer } from 'node:http';
+import { Transcoder } from './transcode.mjs';
+
+const transcoder = new Transcoder('/srv/media');
+
+createServer((request, response) => {
+  let body = '';
+  request.on('data', (chunk) => { body += chunk; });
+  request.on('end', async () => {
+    const job = JSON.parse(body);
+    if (job.action === 'discard') {
+      await transcoder.discard(job.name);
+    } else {
+      transcoder.run(job);
+    }
+    response.end('ok');
+  });
+}).listen(9000);
+=== media_queue_ids safe
+--- worker/transcode.mjs
+import { spawnSync } from 'node:child_process';
+import { rename, unlink } from 'node:fs/promises';
+
+const PROFILES = { hd: '-s 1280x720', sd: '-s 640x360' };
+
+export class Transcoder {
+  #folder;
+
+  constructor(folder) {
+    this.#folder = folder;
+  }
+
+  locate(id) {
+    if (!Number.isInteger(id)) {
+      throw new TypeError('id');
+    }
+    return `${this.#folder}/${id}.mov`;
+  }
+
+  run({ id, profile }) {
+    const args = `-i ${this.locate(id)} ${PROFILES[profile]} out.mp4`;
+    return spawnSync('/bin/sh', ['-c', `ffmpeg ${args}`]);
+  }
+
+  async discard(id) {
+    await unlink(this.locate(id));
+  }
+}
+--- worker/server.mjs
+import { createServer } from 'node:http';
+import { Transcoder } from './transcode.mjs';
+
+const transcoder = new Transcoder('/srv/media');
+
+createServer((request, response) => {
+  let body = '';
+  request.on('data', (chunk) => { body += chunk; });
+  request.on('end', async () => {
+    const job = JSON.parse(body);
+    if (job.action === 'discard') {
+      await transcoder.discard(job.id);
+    } else {
+      transcoder.run(job);
+    }
+    response.end('ok');
+  });
+}).listen(9000);
+=== users_mongo vuln
+--- src/users/user.repository.ts
+import { Model, FilterQuery } from 'mongoose';
+import { UserDocument } from './user.schema';
+
+export class UserRepository {
+  constructor(private readonly userModel: Model<UserDocument>) {}
+
+  findByCredentials(filter: FilterQuery<UserDocument>) {
+    return this.userModel.findOne(filter).lean(); // HIT nosql
+  }
+
+  search(where: string) {
+    return this.userModel.find({ $where: `this.name.includes("${where}")` });
+  }
+}
+--- src/users/user.routes.ts
+import { Router } from 'express';
+import { UserRepository } from './user.repository';
+import { UserModel } from './user.schema';
+
+const repository = new UserRepository(UserModel);
+export const users = Router();
+
+users.post('/unlock', async (req, res) => {
+  const user = await repository.findByCredentials({ email: req.body.email, pin: req.body.pin });
+  res.json({ unlocked: Boolean(user) });
+});
+=== users_mongo_scalar safe
+--- src/users/user.repository.ts
+import { Model, FilterQuery } from 'mongoose';
+import { UserDocument } from './user.schema';
+
+export class UserRepository {
+  constructor(private readonly userModel: Model<UserDocument>) {}
+
+  findByCredentials(filter: FilterQuery<UserDocument>) {
+    return this.userModel.findOne(filter).lean();
+  }
+
+  byName(name: string) {
+    return this.userModel.find({ name: { $regex: name.toLowerCase() } });
+  }
+}
+--- src/users/user.routes.ts
+import { Router } from 'express';
+import { UserRepository } from './user.repository';
+import { UserModel } from './user.schema';
+
+const repository = new UserRepository(UserModel);
+export const users = Router();
+
+users.post('/unlock', async (req, res) => {
+  const email = `${req.body.email}`.trim();
+  const user = await repository.findByCredentials({ email, pin: parseInt(req.body.pin, 10) });
+  res.json({ unlocked: Boolean(user) });
+});
+=== feature_flags vuln
+--- src/flags.ts
+import { createClient } from '@vercel/postgres';
+import { headers } from 'next/headers';
+
+type Row = { name: string; enabled: boolean };
+
+async function run<T>(text: string): Promise<T[]> {
+  const client = createClient();
+  await client.connect();
+  try {
+    const { rows } = await client.query<T>(text); // HIT sql
+    return rows;
+  } finally {
+    await client.end();
+  }
+}
+
+export const flags = {
+  list: (env: string) => run<Row>(`select name, enabled from flags where env = '${env}'`),
+  toggle: (name: string) => run<Row>('update flags set enabled = not enabled where name = ' + JSON.stringify(name)),
+};
+--- src/app/api/flags/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { flags } from '../../../flags';
+
+export async function GET(req: NextRequest) {
+  const env = req.nextUrl.searchParams.get('env') ?? 'production';
+  return NextResponse.json(await flags.list(env));
+}
+=== feature_flags_tagged safe
+--- src/flags.ts
+import { createClient, sql } from '@vercel/postgres';
+
+type Row = { name: string; enabled: boolean };
+const ENVIRONMENTS = { production: 1, staging: 2 } as const;
+
+async function run<T>(text: string, values: unknown[] = []): Promise<T[]> {
+  const client = createClient();
+  await client.connect();
+  try {
+    const { rows } = await client.query<T>(text, values);
+    return rows;
+  } finally {
+    await client.end();
+  }
+}
+
+export const flags = {
+  list: (env: keyof typeof ENVIRONMENTS) => run<Row>(`select name, enabled from flags where env = ${ENVIRONMENTS[env] ?? 1}`),
+  toggle: (name: string) => run<Row>('update flags set enabled = not enabled where name = $1', [name]),
+  count: (name: string) => sql`select count(*) from flags where name = ${name}`,
+};
+--- src/app/api/flags/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { flags } from '../../../flags';
+
+export async function GET(req: NextRequest) {
+  const env = req.nextUrl.searchParams.get('env') ?? 'production';
+  await flags.toggle(req.nextUrl.searchParams.get('name') ?? '');
+  return NextResponse.json(await flags.list(env as any));
+}
+=== print_service vuln
+--- print/index.ts
+import puppeteer, { Browser } from 'puppeteer';
+import express from 'express';
+
+let browser: Browser | undefined;
+
+async function getBrowser(): Promise<Browser> {
+  browser ??= await puppeteer.launch({ headless: true });
+  return browser;
+}
+
+async function toPdf(address: string): Promise<Buffer> {
+  const page = await (await getBrowser()).newPage();
+  try {
+    await page.goto(address, { waitUntil: 'networkidle0' }); // HIT ssrf
+    return Buffer.from(await page.pdf({ format: 'A4' }));
+  } finally {
+    await page.close();
+  }
+}
+
+export const app = express();
+app.get('/print', async (req, res, next) => {
+  const { url, filename = 'print.pdf' } = req.query as Record<string, string>;
+  toPdf(url)
+    .then((pdf) => res.attachment(filename).send(pdf))
+    .catch(next);
+});
+=== print_service_paths safe
+--- print/index.ts
+import puppeteer, { Browser } from 'puppeteer';
+import express from 'express';
+
+const ORIGIN = process.env.APP_ORIGIN ?? 'https://app.example.net';
+let browser: Browser | undefined;
+
+async function getBrowser(): Promise<Browser> {
+  browser ??= await puppeteer.launch({ headless: true });
+  return browser;
+}
+
+async function toPdf(document: string): Promise<Buffer> {
+  const page = await (await getBrowser()).newPage();
+  try {
+    await page.goto(`${ORIGIN}/documents/${encodeURIComponent(document)}/print`, { waitUntil: 'networkidle0' });
+    return Buffer.from(await page.pdf({ format: 'A4' }));
+  } finally {
+    await page.close();
+  }
+}
+
+export const app = express();
+app.get('/print', async (req, res, next) => {
+  const { id, filename = 'print.pdf' } = req.query as Record<string, string>;
+  toPdf(id)
+    .then((pdf) => res.attachment(filename).send(pdf))
+    .catch(next);
+});
+=== backup_files vuln
+--- backend/backup.js
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const archiver = require('archiver');
+
+const BACKUPS = '/var/backups';
+
+const list = (dir) => fs.readdirSync(dir).filter((f) => f.endsWith('.zip')); // HIT path
+
+function remove(name) {
+  const file = path.resolve(BACKUPS, name);
+  if (!fs.existsSync(file)) return false;
+  fs.rmSync(file); // HIT path
+  return true;
+}
+
+module.exports = { list: (sub = '') => list(BACKUPS + '/' + sub), remove };
+--- backend/api.js
+'use strict';
+const express = require('express');
+const backup = require('./backup');
+const auth = require('./auth');
+
+const api = express.Router();
+api.use(auth.required);
+
+api.get('/backups', (req, res) => res.json(backup.list(req.query.folder)));
+api.delete('/backups', (req, res) => {
+  const names = [].concat(req.body.names || []);
+  const removed = names.filter((name) => backup.remove(name));
+  res.json({ removed });
+});
+
+module.exports = api;
+=== backup_files_checked safe
+--- backend/backup.js
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+
+const BACKUPS = '/var/backups';
+const inside = (file) => file.startsWith(BACKUPS + path.sep);
+
+const list = (dir) => fs.readdirSync(dir).filter((f) => f.endsWith('.zip'));
+
+function remove(name) {
+  const file = path.resolve(BACKUPS, name);
+  if (!inside(file) || !fs.existsSync(file)) return false;
+  fs.rmSync(file);
+  return true;
+}
+
+module.exports = { list: () => list(BACKUPS), remove };
+--- backend/api.js
+'use strict';
+const express = require('express');
+const backup = require('./backup');
+const auth = require('./auth');
+
+const api = express.Router();
+api.use(auth.required);
+
+api.get('/backups', (req, res) => res.json({ folder: req.query.folder, files: backup.list() }));
+api.delete('/backups', (req, res) => {
+  const names = [].concat(req.body.names || []);
+  const removed = names.filter((name) => backup.remove(name));
+  res.json({ removed });
+});
+
+module.exports = api;

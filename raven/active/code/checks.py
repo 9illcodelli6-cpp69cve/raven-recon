@@ -8,7 +8,7 @@ import re
 from . import ir
 from .calls import spell
 from .clean import PART, by_characters, matching, removing, strip_delimiters
-from .values import ALL, NO, NONE, State, Sym, Val, join
+from .values import ALL, NO, State, Sym, Val, join
 
 _IS_NUMBER = re.compile(r"^(?:is_numeric|is_int|is_integer|is_float|is_bool|ctype_digit|ctype_xdigit|ctype_alnum|ctype_alpha|isdigit|isnumeric|isdecimal|isalnum|isalpha|isidentifier|isInteger|isSafeInteger|isFinite|isInt|isNumeric|"
                         r"isUUID|isMongoId|isAlphanumeric|isAlpha|isHexadecimal|isIn|isValidObjectId|wp_is_uuid|is_uuid|isUuid|isBoolean|isDecimal|term_exists|taxonomy_exists|post_type_exists|isValidCuid)$")
@@ -203,6 +203,7 @@ class Checks:
             return
         if target and target[0] in ("lib", "free"):
             full = target[1]
+            name = method or full.rpartition(".")[2]
         recv = f.obj if method else None
         if name in ("bool", "boolval", "Boolean") and args:
             self.assume(args[0], truth, st, depth + 1)
@@ -269,7 +270,7 @@ class Checks:
             if name == "some" and not self.quiet(x.func.obj, st).taints:
                 self.assume(a.func.body[0].value, True, st, depth + 1)
         elif isinstance(a, ir.Comp) and len(a.rounds) == 1:
-            target, it, _ = a.rounds[0]
+            _, it, _ = a.rounds[0]
             if name == "any" and not self.quiet(it, st).taints:
                 self.assume(a.value, True, st, depth + 1)
             elif name == "all" and isinstance(a.value, ir.Op) and a.value.op == "in":
@@ -297,7 +298,7 @@ class Checks:
         elif any("canon" in t.marks for t in v.taints) or isinstance(node, ir.Call) and spell(node.func) in _RESOLVE:
             self.clean_node(node, frozenset(("path", "include")), st, origin=True)
         elif text is None:
-            self.clean_node(node, frozenset(("ssrf", "redirect")), st)
+            self.clean_node(node, frozenset(("ssrf", "redirect", "@under")), st)
         elif text and len(text) > 1 and text[0] == "/" and text[1] not in "/\\":
             self.clean_node(node, frozenset(("redirect",)), st)
 
@@ -330,6 +331,8 @@ class Checks:
             node = x.args[i] if 0 <= i < len(x.args) else names.get(params[i].name) if 0 <= i < len(params) else None
             if node is not None:
                 self.clean_node(node, kinds, st, path)
+                if "@under" in kinds:                          # it compared the start: enough when the caller resolved the path before
+                    self.clean_node(node, frozenset(("path", "include")), st, path, True, True)
 
     # ── effect ───────────────────────────────────────────────────────────────
 
@@ -423,4 +426,4 @@ def _from(trail, start) -> bool:
     return False
 
 
-__all__ = ["Checks", "NO", "NONE"]
+__all__ = ["Checks"]

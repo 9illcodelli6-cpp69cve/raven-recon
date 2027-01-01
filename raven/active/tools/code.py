@@ -8,7 +8,7 @@ nothing in the folder is imported, built or run, and symbolic links are not foll
 
 Each candidate has its steps as file:line, how certain every step is (exact, by name, assumed), the conditions passed on the way,
 the route it belongs to and what would disprove it. They are ``tentative``: prove one in your own copy first. Not followed: data
-that is stored and read again later, template files, reflection, by-reference parameters. "No path" never means safe.
+that is stored and read again later, template files, reflection. "No path" never means safe.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ PARAMS = (
 MAX_FINDINGS = 300
 MAX_LISTED = 40
 LIMITS = ("data that is stored (database, file, cache, session) and read again later is not followed", "template files are not read: a value passed to a template that prints it unescaped is not seen",
-          "reflection, by-reference parameters, and code generated at run time are not followed")
+          "reflection and code generated at run time are not followed")
 
 
 def _finding(c: dict) -> Finding:

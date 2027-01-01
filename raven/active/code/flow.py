@@ -90,7 +90,7 @@ class Engine(Calls, Checks):
         self.cut: list = []                          # functions that were not read to the end
         self.errors: list = []                       # functions on which the engine itself failed
         self.deep_cut = 0
-        self.by_field: dict = {}                     # class -> {field: [Taint]}
+        self.by_field: dict = {}                     # class -> {field: Val} with the outside data that methods store
         self.fr: Frame = None
         self.lang = ""
         self.steps = 0
@@ -112,7 +112,7 @@ class Engine(Calls, Checks):
         self.seeded = len(names)
         done: set = set()
         try:
-            for turn in range(4):
+            for _ in range(4):
                 for n, name in enumerate(names):
                     done.add(name)
                     unit = self.project.unit(name)
@@ -159,15 +159,17 @@ class Engine(Calls, Checks):
     def fields(self) -> None:
         """Data that one method stores in the object and another one of the same class uses."""
         for c, facts in list(self.by_field.items()):
-            for k in self.project.bases(c):
+            given = {-1: Val((), facts, c)}
+            for k in self.project.bases(c) + self.project.heirs(c):
                 for f in k.funcs.values():
                     s = self.summary(f)
                     for h in s.hits or () if s else ():
                         if h.need or not (isinstance(h.taint.origin, Sym) and h.taint.origin.index == -1 and h.taint.path):
                             continue
-                        rows = facts.get(h.taint.path[0], ())
-                        for t in rows:
-                            if t.origin.func is f or len(h.taint.path) > 1 and t.path[-len(h.taint.path) + 1:] != h.taint.path[1:] and not t.pure:
+                        self.fr = Frame(self.project.unit(f.file), f)
+                        self.lang = self.fr.unit.lang
+                        for t in self.bound(h.taint, given, f.line):
+                            if t.origin.func is f or isinstance(t.origin, Sym):
                                 continue
                             got = self.compose(t, h.taint, f.file, f.line, f"read by {f.qual}")
                             self.hit(h, got.but(cert=max(1, got.cert)), ())
@@ -274,10 +276,10 @@ class Engine(Calls, Checks):
                 fr.fields = own.fields if had is None else {k: merge(had[k], v) if k in had else v for k, v in {**had, **own.fields}.items()}
                 facts = None
                 for name, f in own.fields.items():
-                    real = [t for t in deep(f) if not isinstance(t.origin, Sym)]
-                    if real:
+                    real = _real(f)
+                    if real is not None:
                         facts = self.by_field.setdefault(fr.func.cls, {}) if facts is None else facts
-                        facts[name] = dedupe([*facts.get(name, ()), *real])
+                        facts[name] = merge(facts[name], real) if name in facts else real
 
     def me(self, func) -> str:
         """Name of the object itself inside a method."""
@@ -354,7 +356,8 @@ class Engine(Calls, Checks):
             val = NONE
         elif t and t not in ("self", "cls"):
             c = self.project.klass(self.fr.unit.file, t)
-            val = val.but(typ=c) if c is not None else val.but(typ=t) if val.typ is None and t[:1].isupper() else val
+            full = self.fr.unit.uses.get(t, (t,))[0] if lang == "php" else t
+            val = val.but(typ=c) if c is not None else val.but(typ=full) if val.typ is None and t[:1].isupper() else val
         if p.default is not None and isinstance(p.default, ir.Const) and isinstance(p.default.value, str) and val.text is None and not val.taints:
             val = val.but(text=p.default.value)
         if isinstance(p.name, str):
@@ -374,6 +377,10 @@ class Engine(Calls, Checks):
     # ── statements ───────────────────────────────────────────────────────────
 
     def block(self, rows, st: State) -> State:
+        if self.lang == "js" and self.fr.func is not None:
+            for s in rows:                                     # function declarations hold before their line
+                if type(s) is ir.Def and isinstance(s.what, ir.Func):
+                    self.do_Def(s, st)
         for s in rows:
             if st.dead:
                 break
@@ -547,7 +554,7 @@ class Engine(Calls, Checks):
     def do_Def(self, s, st):
         if isinstance(s.what, ir.Func) and self.fr.func is not None and not any(x is s.what for x in self.fr.unit.top.values()):
             self.closure(s.what, st)
-            st.env[s.what.name] = Val(ref=("closure", s.what, None))
+            st.env[s.what.name] = Val(ref=("closure", s.what, st))
 
     def do_Use(self, s, st):
         if self.lang == "php":
@@ -753,6 +760,8 @@ class Engine(Calls, Checks):
                 if sources.clean_type(type_) and lang != "js":
                     return NONE
                 c = self.project.klass(file, type_)
+                if c is None and lang == "php" and (unit := self.project.unit(file)) is not None:
+                    type_ = unit.uses.get(type_, (type_,))[0]
                 return Val(self.derive(obj, name), None, c if c is not None else type_)
             value, file = self.project.field_value(typ, name)
             if value is not None:
@@ -935,10 +944,12 @@ class Engine(Calls, Checks):
 
     def ev_Fn(self, x, st):
         self.closure(x.func, st)
+        if self.fr.func is None:                               # a value of a module: it runs in its own file
+            return Val(ref=("func", x.func))
         return Val(ref=("closure", x.func, st))
 
     def closure(self, func, st):
-        if not self.fr.quiet and len(self.fr.closures) < 400:
+        if not self.fr.quiet and len(self.fr.closures) < 400 and not any(f is func for f, _ in self.fr.closures[-40:]):
             self.fr.closures.append((func, st))
 
     def ev_Exit(self, x, st):
@@ -1163,7 +1174,8 @@ class Engine(Calls, Checks):
             else:
                 out.append(t)
         if v.fields and depth < 4:
-            fields = {**(fields or {}), **{k: self.filled(f, args, line, note, depth + 1) for k, f in v.fields.items()}}
+            had = fields or {}
+            fields = {**had, **{k: merge(had[k], new) if k == "*" and k in had else new for k, f in v.fields.items() for new in (self.filled(f, args, line, note, depth + 1),)}}
         return Val(dedupe(out), fields, typ, None, v.text, NO)
 
     def call(self, func: ir.Func, args: list, kw: dict, this, line: int, cert: int = 0, nodes=(), st: State = None) -> Val:
@@ -1231,7 +1243,7 @@ class Engine(Calls, Checks):
         else:
             self.put(node, new, st)
 
-    def inline(self, func: ir.Func, st: State, args: list, line: int, rows=None, kw=None) -> Val:
+    def inline(self, func: ir.Func, st: State, args: list, line: int, rows=None, kw=None, home: State = None) -> Val:
         """Read a callback where it stands: it sees and changes the variables around it."""
         fr = self.fr
         if fr.inline >= MAX_INLINE:
@@ -1241,7 +1253,10 @@ class Engine(Calls, Checks):
         exits, breaks, nexts, yields, outer = fr.exits, fr.breaks, fr.nexts, fr.yields, fr.func
         fr.exits, fr.breaks, fr.nexts, fr.yields = [], [], [], []
         one = st.copy()
-        found, html = sources.ENTRY[self.lang](fr.unit, func, self.project)
+        if home is not None and home is not st:                # variables around the place where it was written
+            for k, v in home.env.items():
+                one.env.setdefault(k, v)
+        found, _ = sources.ENTRY[self.lang](fr.unit, func, self.project)
         names = set()
         for p, v in zip(func.params, _bind(func.params, args, kw or {})):
             self.param(p, v, {**found, **(rows or {})}, one, line)
@@ -1260,6 +1275,13 @@ class Engine(Calls, Checks):
                 if k not in own and before.get(k) is not v and k in st.env:
                     st.env[k] = merge(st.env[k], v)
         return ret
+
+
+def _real(v: Val, depth: int = 0):
+    """``v`` with only the data whose origin is known, or None when it has none."""
+    taints = tuple(t for t in v.taints if not isinstance(t.origin, Sym))
+    fields = {k: r for k, f in (v.fields or {}).items() if (f.taints or f.fields) and (r := _real(f, depth + 1)) is not None} if depth < 4 else {}
+    return Val(taints, fields or None, v.typ) if taints or fields else None
 
 
 def _params(func: ir.Func, lang: str) -> list:

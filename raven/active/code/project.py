@@ -10,7 +10,6 @@ from pathlib import Path
 
 from ...analyzers.base import clip
 from . import ir, jsfront, phpfront, pyfront
-from .pyfront import dotted
 
 MAX_FILES = 20_000
 MAX_ENTRIES = 400_000
@@ -296,6 +295,15 @@ class Project:
                 return f
         return None
 
+    def heirs(self, c: ir.Class) -> list:
+        """Classes that extend ``c`` directly."""
+        out = []
+        for heir, file in self._heirs.get((self.lang(c.file), c.name), ())[:40]:
+            k = self.klass(file, heir)
+            if k is not None and k is not c and k not in out:
+                out.append(k)
+        return out
+
     def bodies(self, c: ir.Class, name: str) -> list:
         """Implementations of a method that ``c`` only declares (an interface, an abstract class)."""
         out = []
@@ -419,4 +427,4 @@ def _generated(data: bytes, name: str) -> bool:
     return len(data) / (data.count(b"\n") + 1) > 600
 
 
-__all__ = ["Project", "TreeError", "dotted", "read"]
+__all__ = ["Project", "TreeError", "read"]

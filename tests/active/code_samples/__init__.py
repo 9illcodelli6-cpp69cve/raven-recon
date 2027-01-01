@@ -1,6 +1,6 @@
 """Marked example projects for the ``code`` tool. ``HIT class`` in a line says that a path must end there; a sample marked
-``safe`` is a look-alike in which no path may be found. ``dev_*`` were used while the engine was written, ``held_*`` were
-written afterwards and only measured."""
+``safe`` is a look-alike in which no path may be found. ``dev_*`` were used while the engine was written. ``round2_*``
+and ``round3_*`` were written afterwards, measured once, and only then used for fixes. ``held_*`` was written last and only measured."""
 from __future__ import annotations
 
 import re
