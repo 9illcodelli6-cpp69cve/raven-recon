@@ -939,7 +939,8 @@ def test_agent_loop_runs_toolkit_tools_without_approval():
         assert [a["tool"] for a in actions] == ["toolkit_list", "toolkit_run"] and all(a["auto"] for a in actions)
         results = fake.calls[1]["messages"][-1]["content"]
         assert [r["tool_use_id"] for r in results] == ["t1", "t2"] and not any(r["is_error"] for r in results)
-        assert json.loads(results[1]["content"])["result"]["params"]["text"] == "body"
+        head, text, tail = results[1]["content"].split("\n")          # framed: a target may have had a hand in it
+        assert head.startswith("<<target text ") and tail.startswith("<<end of target text ") and json.loads(text)["result"]["params"]["text"] == "body"
         assert {"toolkit_list", "toolkit_run"} <= {t["name"] for t in fake.calls[0]["tools"]}
     finally:
         run.cancel()

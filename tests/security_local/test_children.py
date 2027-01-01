@@ -7,7 +7,6 @@ import ast
 import asyncio
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -206,4 +205,4 @@ def test_engine_collectors_get_the_environment_of_a_tool(secrets, tmp_path, monk
     run.config = type("C", (), {"rate": 1})()
     with pytest.raises(OSError):
         asyncio.run(run.collect("subfinder", "example.test"))
-    assert not set(SECRETS) & set(seen["env"]) and tempfile
+    assert not set(SECRETS) & set(seen["env"]) and "PATH" in seen["env"]
