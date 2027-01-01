@@ -18,8 +18,12 @@ What it does, in order (requests in brackets):
   request, until the words or the budget run out. The state is in ``data.recovery.state``; give the saved JSON
   back as ``resume`` to go on;
 * authorization sampling (about 50): query fields with sensitive-looking output, asked with the session's
-  identity and then anonymously. Id arguments are filled only with ids the operator's own session received.
-  Values are compared in memory and never put in the result.
+  identity and then anonymously (without a session: anonymously only). Id arguments are filled only with ids
+  the operator's own session received. Values are compared in memory and never put in the result;
+* with a second account (``--identity``) the same for that account (about 60): which ids belong to A is learned
+  from lists that differ between the two, then every query that returns one object by id is replayed with A's id
+  and judged like in the ``authz`` tool (anonymous comparison, random-id control, repeat). Objects that the
+  other account gets only in part are listed field by field.
 
 The whole run stays under ``max_requests`` (default 400) and sends one request at a time. Depth and
 complexity limits are *not* load-tested; that stays a manual note.
@@ -32,6 +36,7 @@ import itertools
 import json
 import re
 import secrets
+from dataclasses import replace
 from urllib.parse import quote, urljoin, urlsplit
 
 from ...analyzers.graphql_intel import (GraphqlError, analyze_schema, extract_operations, parse_introspection,
@@ -42,15 +47,17 @@ from .. import wordlists
 from ..http import CREDENTIAL_HEADERS, Req
 from ..model import Finding
 from ..session import Param, ToolResult
+from . import authz
 
 NAME = "graphql"
-HELP = "GraphQL endpoint review: fingerprint, schema or schema recovery, CSRF, batching, anonymous data"
+HELP = "GraphQL endpoint review: fingerprint, schema or schema recovery, CSRF, batching, anonymous data, two-account comparison"
 PARAMS = (
     Param("url", "GraphQL endpoint, or the site root to look for one", required=True),
     Param("schema_out", "include the schema as SDL and introspection JSON in the result", kind="bool", default=False),
     Param("recover_schema", "rebuild the schema from error messages when introspection is off", kind="bool", default=True),
     Param("queries", "include one example operation per root field (never sent)", kind="bool", default=False),
     Param("max_requests", "most requests this tool may send", kind="int", default=400),
+    Param("ids", "ids of your own objects for the comparison with the second account, as Type=id; repeat for more", kind="list"),
     Param("resume", "JSON result of an earlier run, to continue its schema recovery", kind="text", file=True),
 )
 
@@ -84,6 +91,8 @@ _KINDS = {     # id -> (title, severity, cwe, remediation)
                       "Mask internal errors and turn debug mode off in production."),
     "unauth_data": ("GraphQL returns sensitive-looking data without authentication", "medium", "CWE-862",
                     "Enforce authorization in the resolver or business layer for every field."),
+    "field_read": ("GraphQL gives single fields of another account's object", "medium", "CWE-863",
+                   "Check the owner once, where the object is loaded, instead of in single field resolvers."),
 }
 _NAME = re.compile(r"[_A-Za-z]\w{0,199}", re.A)
 _BUILTIN = ("ID", "String", "Int", "Float", "Boolean")
@@ -141,10 +150,12 @@ class Api:
         self.refused: dict = {}               # status -> first path that answered with it instead of data
         default = {k.lower(): v for k, v in session.client.headers}
         self.extra: tuple = ()
+        self.people = dict(session.identities)          # the other accounts
         if not CREDENTIAL_HEADERS & set(default):
-            for headers in session.identities.values():
+            for label, headers in session.identities.items():
                 if CREDENTIAL_HEADERS & {k.lower() for k in headers}:
                     self.extra = tuple(headers.items())
+                    del self.people[label]
                     break
         creds = CREDENTIAL_HEADERS & (set(default) | {k.lower() for k, _ in self.extra})
         self.has_identity = bool(creds)
@@ -159,15 +170,17 @@ class Api:
         return self.limit - self.used - self.reserve
 
     def send(self, req: Req, who: str = "me"):
-        """``who``: "me" (the session's identity), "anon" (no credentials) or "cross": what a browser would
-        attach to a request forged by another site, so the cookie but no custom header."""
+        """``who``: "me" (the session's identity), "anon" (no credentials), "cross": what a browser would attach to a request
+        forged by another site, so the cookie but no custom header, or ``("as", label)`` for another account."""
         if self.left <= 0:
             raise OutOfBudget
         self.used += 1
         shown = req                          # what a finding shows: no credential, whatever its header is called
-        for k, v in {"me": self.extra, "anon": self.program, "cross": (*self.program, *self.cookies, *FOREIGN)}[who]:
+        other = tuple(self.people[who[1]].items()) if isinstance(who, tuple) else ()
+        for k, v in (*self.program, *other) if other else {
+                "me": self.extra, "anon": self.program, "cross": (*self.program, *self.cookies, *FOREIGN)}[who]:
             req = req.with_header(k, v)
-            shown = shown.with_header(k, f"<your {k.lower()}>" if (k, v) in (*self.extra, *self.cookies) else v)
+            shown = shown.with_header(k, f"<your {k.lower()}>" if (k, v) in (*self.extra, *self.cookies, *other) else v)
         self.last = shown
         return self.session.send(req, identity=who == "me")
 
@@ -958,10 +971,24 @@ def _tier(name: str, value=None, *, by_name: bool = False) -> str:
     return tier if len(text) >= (8 if tier == "secret" else 3) else ""
 
 
-def _call(field) -> str:
-    """Field name with a page size of 1 where it has such an argument."""
+def _call(field, size: int = 1) -> str:
+    """Field name with a small page size where it has such an argument."""
     limit = next((a.name for n in _LIMIT_ARG for a in field.args if a.name == n and a.base_type == "Int"), "")
-    return field.name + (f"({limit}:1)" if limit else "")
+    return field.name + (f"({limit}:{size})" if limit else "")
+
+
+def _id_arg(field, schema):
+    """The argument that names one object of the field's type, when nothing else is required."""
+    need = [a for a in field.args if a.required]
+    if len(need) > 1:
+        return None
+    own = {"id", "uuid", f"{field.base_type}id".lower()}
+    return next((a for a in need or field.args if a.base_type in ("ID", "String", "Int", "UUID", "Uuid") and (
+        re.search(r"id$", a.name, re.I) if need else a.name.lower() in own)), None)
+
+
+def _literal(arg, value) -> str:
+    return str(value) if arg.base_type == "Int" and str(value).isdigit() else json.dumps(str(value))
 
 
 def _select(schema, type_name: str, depth: int = 3, path: tuple = ()) -> tuple:
@@ -1007,84 +1034,318 @@ def _walk(node, path=(), depth=0):
             yield from _walk(v, path, depth + 1)
 
 
+_REFUSED = re.compile(r"unauthenticated|unauthori[sz]ed|forbidden|access.?denied|not (?:authenticated|authori[sz]ed|allowed|logged in|signed in)|"
+                      r"permission|(?:log|sign) ?in|login required|authentication", re.I)
+
+
+def _is_refusal(doc) -> bool:
+    return any(_REFUSED.search(str(e.get("message") or "")[:300] + " " + str(_as_dict(e.get("extensions")).get("code"))) for e in _errors(doc)[:20])
+
+
+def _sensitive(doc) -> dict:
+    """{(path, value): "secret" | "personal"} in one answer."""
+    found = ((p, str(v), _tier(k, v)) for p, k, v, _ in _walk(_data(doc)))
+    return {(p, v): tier for p, v, tier in found if tier and not (tier == "personal" and _BUSINESS.search(p))}
+
+
+def _object_ids(doc) -> dict:
+    """{type name: [ids]} of the objects in one answer, in order."""
+    out: dict = {}
+    for _, _, _, owner in _walk(_data(doc)):
+        kind = owner.get("__typename")
+        for name in ("id", "uuid") if isinstance(kind, str) else ():
+            value = owner.get(name)
+            if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value) not in out.setdefault(kind, {}):
+                out[kind][str(value)] = name
+    return out
+
+
 def sample_authorization(api: Api, schema, *, max_fields: int = 20) -> tuple:
-    """Same read with and without the operator's credentials. Returns (rows, findings); rows hold no values."""
+    """Same read with and without the operator's credentials. Returns (rows, findings); rows hold no values.
+    Without credentials only the anonymous answer is known: then the operator has to know what is private."""
     query = schema.get_type(schema.query_type)
-    if query is None or not api.has_identity:
+    if query is None:
         return [], []
     plain, by_id = [], []
     for f in query.fields:
-        need = [a for a in f.args if a.required]
-        if _ACTION.search(f.name) or len(need) > 1:
+        if _ACTION.search(f.name):
             continue
         text, names, reached = _select(schema, f.base_type)
         leaf = schema.get_type(f.base_type) is None or schema.get_type(f.base_type).kind in ("SCALAR", "ENUM")
         if leaf:
             text, names = "", {f.name} if _tier(f.name, by_name=True) else set()
-        if not need:
+        if not any(a.required for a in f.args):
             plain.append((f, text, names, reached))
-        elif names and re.search(r"id$", need[0].name, re.I) and need[0].base_type in ("ID", "String", "Int", "UUID", "Uuid"):
-            by_id.append((f, need[0], text, names))
+        elif names and _id_arg(f, schema):
+            by_id.append((f, _id_arg(f, schema), text, names))
     wanted = {f.base_type for f, *_ in by_id}
     plain = sorted((p for p in plain if p[2] or p[3] & wanted), key=lambda p: not p[2])[:max_fields]
     ids, rows, hits, enforced = {}, [], [], False
 
-    def sensitive(doc):
-        found = ((p, str(v), _tier(k, v)) for p, k, v, _ in _walk(_data(doc)))
-        return {(p, v): tier for p, v, tier in found if tier and not (tier == "personal" and _BUSINESS.search(p))}
-
-    def compare(name, call, text):
+    def compare(name, call, text, wider="", control=""):
+        """``wider``: the same call for two records, which also shows whether several people are in it;
+        ``control``: the same call for an object that does not exist."""
         nonlocal enforced
-        body = f"query{{{call}{'{' + text + '}' if text else ''}}}"
-        doc = api.ask(body)
-        for _, _, _, owner in _walk(_data(doc)):
-            kind = owner.get("__typename")
-            if isinstance(kind, str) and isinstance(owner.get("id") or owner.get("uuid"), (str, int)):
-                ids.setdefault(kind, owner)
-        mine = sensitive(doc)
-        row = {"field": name, "sensitive_values_as_identity": len(mine)}
+        shape = "{" + text + "}" if text else ""
+        body, row = f"query{{{call}{shape}}}", {"field": name}
         rows.append(row)
-        if not mine:
+        mine = None
+        if api.has_identity:
+            doc = api.ask(body)
+            for kind, found in _object_ids(doc).items():
+                ids.setdefault(kind, list(found.items()))
+            mine = _sensitive(doc)
+            row["sensitive_values_as_identity"] = len(mine)
+            if not mine:
+                return
+        doc = api.ask(body, who="anon")
+        for kind, found in _object_ids(doc).items():
+            ids.setdefault(kind, list(found.items()))
+        anon = _sensitive(doc)
+        row["sensitive_values_anonymous"] = len(anon)
+        enforced = enforced or not anon and bool(mine or _is_refusal(doc))
+        # What the session sees in addition (its own orders, say) does not make the rest less public.
+        shared = anon if mine is None else {k: t for k, t in anon.items() if k in mine}
+        if mine is not None:
+            row["same"] = anon == mine
+        if not shared:
             return
-        anon = sensitive(api.ask(body, who="anon"))
-        row["sensitive_values_anonymous"], row["same"] = len(anon), anon == mine
-        enforced = enforced or not anon
-        if anon == mine:
-            request, resp = api.request(body), api.response
-            if sensitive(api.ask(body, who="anon")) == anon:
-                hits.append((name, anon, request, resp))
+        request, resp = api.request(body), api.response
+        again = _sensitive(api.ask(f"query{{{wider}{shape}}}" if wider else body, who="anon"))
+        if wider and not shared.keys() <= again.keys():
+            again = _sensitive(api.ask(body, who="anon"))
+        shared = {k: t for k, t in shared.items() if k in again}
+        if shared and control:
+            shared = {k: t for k, t in shared.items() if k not in _sensitive(api.ask(f"query{{{control}{shape}}}", who="anon"))}
+        if shared:
+            people: dict = {}
+            for path, value in {*anon, *again}:
+                people.setdefault(path, set()).add(value)
+            hits.append((name, shared, max(len(people[p]) for p, _ in shared), request, resp))
 
     try:
         for f, text, names, _ in plain:
-            compare(f.name, _call(f), text)
+            compare(f.name, _call(f), text, _call(f, 2) if _call(f) != f.name else "")
         for f, arg, text, names in by_id[:max_fields]:
-            owner = ids.get(f.base_type)
-            if owner is None:
-                continue
-            value = owner.get("uuid") if "uuid" in arg.name.lower() and owner.get("uuid") else owner.get("id")
-            if value is None:
-                continue
-            literal = str(value) if arg.base_type == "Int" and str(value).isdigit() else json.dumps(str(value))
-            compare(f.name, f"{f.name}({arg.name}:{literal})", text)
+            known = ids.get(f.base_type) or []
+            value = next((v for v, kind in known if kind == ("uuid" if "uuid" in arg.name.lower() else "id")), known[0][0] if known else None)
+            if value is not None:
+                compare(f.name, f"{f.name}({arg.name}:{_literal(arg, value)})", text,
+                        control=f"{f.name}({arg.name}:{_literal(arg, authz.random_id(value))})")
     except OutOfBudget:
         rows.append({"field": "", "note": "budget used up before every field was sampled"})
     out = []
-    for name, anon, request, resp in hits:
-        paths = sorted({p for p, _ in anon})
+    for name, shared, people, request, resp in hits:
+        paths = sorted({p for p, _ in shared})
+        compared = "identical in the authenticated answer and repeated" if api.has_identity else "repeated"
         out.append(finding(
-            "unauth_data", api.url, f"query field {name} returns {len(anon)} non-empty value(s) at {', '.join(paths[:8])} without credentials, "
-            "identical to the authenticated answer and repeated" + ("; another field is refused anonymously" if enforced else ""),
-            "confirmed" if enforced else "firm", severity="high" if "secret" in anon.values() else "medium", request=request, response=resp,
-            param=name, point="graphql", detail={"field": name, "paths": paths[:50], "authorization_seen_elsewhere": enforced},
+            "unauth_data", api.url, f"query field {name} returns {len(shared)} non-empty value(s) at {', '.join(paths[:8])} without credentials, "
+            f"{compared}" + (f"; the records of at least {people} people or accounts" if people > 1 else "")
+            + ("; another field is refused anonymously" if enforced else "; no field was seen that is refused anonymously"),
+            ("confirmed" if enforced else "firm") if api.has_identity else "firm" if enforced else "tentative",
+            severity="high" if "secret" in shared.values() or people > 1 else "medium", request=request, response=resp,
+            param=name, point="graphql", detail={"field": name, "paths": paths[:50], "authorization_seen_elsewhere": enforced,
+                                                 "different_values_per_field": people,
+                                                 "not_tested": ["how many records the query gives: at most 2 were asked for where the field has a page size"]},
             description="Values are not stored here. Check whether this data is meant to be public (a shop's contact e-mail is; a user's is not)."))
     return rows, out
 
+
+# ── account B against account A ──────────────────────────────────────────────
+
+def _readable(schema, type_name: str, depth: int = 2, path: tuple = ()) -> str:
+    """Selection of ids, plain fields and the objects below: enough to recognise an object and its owner."""
+    t = schema.get_type(type_name)
+    if t is None or t.kind not in ("OBJECT", "INTERFACE"):
+        return "__typename"
+    parts, nested = ["__typename"], []
+    for f in t.fields:
+        target = schema.get_type(f.base_type)
+        if any(a.required for a in f.args) or f.base_type == "Unknown":
+            continue
+        if target is not None and target.kind in ("OBJECT", "INTERFACE", "UNION"):
+            nested.append(f)
+        elif f.name in ("id", "uuid") or _tier(f.name, by_name=True) != "secret":       # a secret is proven by the sample alone
+            parts.append(f.name)
+    parts = [p for p in parts if p in ("__typename", "id", "uuid")] + [p for p in parts if p not in ("__typename", "id", "uuid")][:15]
+    for f in sorted(nested, key=lambda f: f.name not in _WRAPPERS)[:6] if depth > 0 else ():
+        if f.base_type not in (*path, type_name):
+            parts.append(f"{_call(f, 5)}{{{_readable(schema, f.base_type, depth - 1, (*path, type_name))}}}")
+    return " ".join(parts)
+
+
+def _by_path(doc) -> dict:
+    """{path: values} of the plain fields in one answer."""
+    out: dict = {}
+    for path, key, value, _ in _walk(_data(doc)):
+        if key not in ("__typename", "id", "uuid") and value is not None and not isinstance(value, bool) and str(value).strip():
+            out.setdefault(path, set()).add(str(value))
+    return out
+
+
+class Accounts:
+    """The ids A was given, used as A, as every other account and anonymously."""
+
+    def __init__(self, api: Api, schema, ids=(), max_fields: int = 12):
+        self.api, self.schema, self.max = api, schema, max_fields
+        self.ids = [(kind.strip(), value.strip()) for kind, _, value in (i.partition("=") for i in ids)]
+        self.rows, self.findings, self.notes, self.access = [], [], [], []
+        self.seen: dict = {label: set() for label in api.people}        # values in an account's own lists
+
+    def request(self, text: str) -> Req:
+        req = self.api.request(f"query{{{text}}}")
+        return req.with_(headers=(*req.headers, *self.api.extra))       # A's session, when it is not the client's
+
+    def learn(self, fields: list) -> tuple:
+        """(ids A has, those only A has, queries whose answer differs): from the queries that need no argument."""
+        given, owned, telling = {}, {}, []
+        other: dict = {label: [] for label in self.api.people}      # did an answer that is not A's hold objects?
+        for f in fields[:self.max]:
+            text = f"{_call(f, 10)}{{{_readable(self.schema, f.base_type)}}}"
+            first, docs = self.api.ask(f"query{{{text}}}"), {}
+            mine = _object_ids(first)
+            if not mine:
+                continue
+            for label in self.api.people:
+                docs[label] = self.api.ask(f"query{{{text}}}", who=("as", label))
+                self.seen[label] |= {v for values in _by_path(docs[label]).values() for v in values}
+                if _object_ids(docs[label]) != mine:
+                    other[label].append(bool(_object_ids(docs[label])))
+            steady = _object_ids(self.api.ask(f"query{{{text}}}"))       # a list in random order proves nothing
+            theirs = {(kind, v) for doc in docs.values() for kind, found in _object_ids(doc).items() for v in found}
+            for kind, found in mine.items():
+                for value, name in found.items():
+                    given.setdefault(kind, {}).setdefault(value, name)
+                    if value in steady.get(kind, ()) and (kind, value) not in theirs:
+                        owned.setdefault(kind, {}).setdefault(value, name)
+                    elif (kind, value) in theirs:
+                        owned.get(kind, {}).pop(value, None)
+            if any(_by_path(doc) != _by_path(first) for doc in docs.values()):
+                telling.append(text)
+        for label, answers in other.items():
+            if given and not any(answers):
+                self.notes.append(f"{label!r} got no object in any list of its own: its session may be expired or the account is empty, so its "
+                                  "'denied' proves little" if answers else
+                                  f"{label!r} got the same objects as your account everywhere: make sure they are two accounts")
+        return given, owned, telling
+
+    def run(self) -> None:
+        plain, single = [], []
+        for f in self.schema.get_type(self.schema.query_type).fields:
+            target = self.schema.get_type(f.base_type)
+            if _ACTION.search(f.name) or target is None or target.kind != "OBJECT":
+                continue
+            arg = _id_arg(f, self.schema)
+            if arg:
+                single.append((f, arg))
+            if not any(a.required for a in f.args):
+                plain.append(f)
+            elif not arg:
+                self.notes.append(f"{f.name}: needs arguments other than one id")
+        wanted = {f.base_type for f, _ in single}
+        plain.sort(key=lambda f: (not authz._SELF_PATH.search("/" + f.name), not wanted & _select(self.schema, f.base_type)[2], f.name))
+        given, owned, telling = self.learn(plain)
+        for kind, value in self.ids:                # the operator's word: yours
+            owned[kind] = {value: "", **owned.get(kind, {})}
+        asked: dict = {}                            # body -> (field, arg, owned by A?)
+        for f, arg in single:
+            want = "uuid" if "uuid" in arg.name.lower() else "id"
+            pool = [(v, True) for v, n in owned.get(f.base_type, {}).items() if n in ("", want)] + \
+                   [(v, False) for v, n in given.get(f.base_type, {}).items() if n == want]
+            req = self.request(f"{f.name}({arg.name}:{_literal(arg, pool[0][0])}){{{_readable(self.schema, f.base_type)}}}") if pool else None
+            if req is None:
+                self.notes.append(f"{f.name}({arg.name}): your account was given no id of type {f.base_type}; name one with ids={f.base_type}=...")
+            elif len(asked) >= self.max:
+                self.notes.append(f"{f.name}({arg.name}): only {self.max} queries per run")
+            elif not authz.is_read(req):
+                self.notes.append(f"{f.name}({arg.name}): cannot be told from a write")
+            else:
+                asked[req.body] = (f, arg, *pool[0])
+        if asked:
+            self.compare(asked, telling)
+
+    def compare(self, asked: dict, telling: list) -> None:
+        api = self.api
+        requests = [*(self.request(t) for t in telling[:5]), *(Req(api.url, "POST", self.request("x").headers, body) for body in asked)]
+        if api.left < 4:
+            raise OutOfBudget
+        matrix = authz.Matrix(replace(api.session, identities=api.people, partial=None), requests,
+                              owner_ids=[v for _, _, v, mine in asked.values() if mine], max_requests=api.left)
+        try:
+            result = matrix.run()
+        finally:
+            api.used += matrix.used
+        self.notes += [w for w in matrix.warnings if "no second account" not in w]
+        for f in result.findings:
+            field = asked.get(f.request.body)
+            f.point, f.param = "graphql", f"{field[0].name}({field[1].name})" if field else (re.findall(r"query\{(\w+)", f.request.body) or [""])[0]
+            f.detail["field"] = f.param
+            self.findings.append(f)
+        for row in matrix.rows:
+            if row.req.body not in asked:
+                continue
+            f, arg, value, mine = asked[row.req.body]
+            name = f"{f.name}({arg.name})"
+            self.rows.append({"query": name, "type": f.base_type, "id_only_in_your_lists": mine, "finding": row.finding,
+                              "cells": {k: c["verdict"] for k, c in row.cells.items()}})
+            if row.ref:
+                for label in (authz.ANON, *api.people):
+                    self.fields(row, f, arg, value, mine, name, label)
+
+    def fields(self, row, f, arg, value, mine: bool, name: str, label: str) -> None:
+        """Which fields of A's object does this caller get, and which not?"""
+        view = row.views.get(label)
+        if view is None:
+            return
+        truth, got = _by_path(row.ref.doc), _by_path(view.doc)
+        # A short or common value (OPEN, 3) may be equal by chance; one that stands in the caller's own lists is no news.
+        same = sorted(p for p, v in truth.items() if got.get(p, set()) & v and any(
+            not authz._trivial(p.rsplit(".", 1)[-1], x) for x in v & got[p]) and not v <= self.seen.get(label, set()))
+        withheld = sorted(p for p in truth if not got.get(p))
+        if not same or not withheld:
+            return
+        secret = [p for p in same if _tier(p.rsplit(".", 1)[-1], next(iter(truth[p] & got[p])))]
+        self.access.append({"query": name, "as": label, "gets": same, "does_not_get": withheld, "sensitive": secret,
+                            "id_only_in_your_lists": mine})
+        if not secret or not mine or label == authz.ANON or row.finding or set(secret) & _by_path(
+                row.views[authz.ANON].doc if authz.ANON in row.views else None).keys():
+            return                              # the anonymous sample reports what everybody gets
+        who, shape = ("as", label), json.loads(row.req.body)["query"]
+        request, resp = self.api.request(shape), view.resp
+        for k in self.api.people[label]:
+            request = request.with_header(k, f"<{label}: {k}>")
+        control = _by_path(self.api.ask(shape.replace(_literal(arg, value), _literal(arg, authz.random_id(str(value))), 1), who=who))
+        again = _by_path(self.api.ask(shape, who=who))
+        proven = [p for p in secret if again.get(p, set()) & truth[p] and not control.get(p, set()) & truth[p]]
+        if not proven:
+            return
+        profile = bool(authz._words(f.base_type) & authz._OWNER_WORDS)
+        level = "high" if any(_SECRET.search(p.rsplit(".", 1)[-1]) for p in proven) else "medium"
+        self.findings.append(finding(
+            "field_read", self.api.url, f"{label!r} asks {name} with an id that only your lists show and gets {', '.join(proven[:8])} with your "
+            f"values, while {', '.join(withheld[:8])} is withheld. Repeated; a random id gives none of it; anonymous callers do not get it.",
+            "firm" if profile else "confirmed", severity=level, request=request, response=resp, param=name, point="graphql",
+            detail={"field": name, "paths": proven, "withheld": withheld, "attacker": label},
+            description="Values are not stored here. " + ("Check that the site does not show contact data of a profile to every user on purpose."
+                                                          if profile else "The server refuses part of the object, so the rest looks forgotten.")))
+
+    def lines(self) -> list:
+        people = ", ".join(self.api.people)
+        out = [f"account comparison: {len(self.rows)} queries with ids your account was given, asked as {people} and anonymously"]
+        out += [f"  {r['query']}: " + ", ".join(f"{k} {v}" for k, v in r["cells"].items() if k != authz.OWNER)
+                + ("" if r["id_only_in_your_lists"] else " (the id is not only in your lists, so it does not count as yours)") for r in self.rows]
+        for a in self.access:
+            out.append(f"field-level read gap: {a['query']} as {a['as']} gives {', '.join(a['gets'][:8])} but not {', '.join(a['does_not_get'][:8])}"
+                       + (f"; sensitive: {', '.join(a['sensitive'][:8])}" if a["sensitive"] else ""))
+        return out + [f"account comparison, not tested: {n}" for n in dict.fromkeys(self.notes)]
 
 # ── the tool ─────────────────────────────────────────────────────────────────
 
 def run(session, params) -> ToolResult:
     if params["max_requests"] < 1:
         raise ValueError("max_requests must be positive")
+    if any(not re.fullmatch(r"\s*\w+\s*=\s*\S.{0,199}", i) for i in params.get("ids") or ()):
+        raise ValueError("ids must look like Order=1001")
     state = _saved_state(params.get("resume"))
     api = Api(session, params["url"], params["max_requests"])
     res = ToolResult(data={"endpoint": "", "requests": 0})
@@ -1146,7 +1407,7 @@ def run(session, params) -> ToolResult:
     if raw is None and not persisted and (params["recover_schema"] or state):
         rec = Recovery(api, state)
         data["recovery"] = {"complete": False, "note": "stopped; give this result back as 'resume' to go on", "state": rec.state}
-        api.reserve = min(60, api.limit // 5)           # leave something for the authorization sample
+        api.reserve = min(120, api.limit // 3) if api.has_identity and api.people else min(60, api.limit // 5)  # for the authorization part
         complete = False
         try:
             rec.run(root, mutation_root)
@@ -1194,7 +1455,20 @@ def run(session, params) -> ToolResult:
         data["authorization"] = rows
         res.findings += found
         lines.append(f"authorization sample: {len(rows)} fields compared with and without credentials" if api.has_identity else
-                     "authorization sample: skipped, it needs a session (-H) or an --identity")
+                     f"authorization sample: {len(rows)} fields asked anonymously. A session (-H) would show which values belong to somebody")
+        if api.has_identity and api.people:
+            accounts = Accounts(api, schema, params.get("ids") or ())
+            stage("account comparison", accounts.run)
+            data["accounts"], data["field_access"] = accounts.rows, accounts.access
+            res.findings += accounts.findings
+            lines += accounts.lines()
+        else:
+            lines.append("account comparison: skipped, it needs your session (-H) and a second account (--identity)")
+        written = schema.get_type(schema.mutation_type) if schema.mutation_type else None
+        if written and written.fields:
+            lines.append(f"not tested: {len(written.fields)} mutations ({', '.join(f.name for f in written.fields[:8])}"
+                         f"{' ...' if len(written.fields) > 8 else ''}). This tool never sends "
+                         "one. Capture them in the app and use authz with include_writes and the state_changing permission")
     lines += [f"reproduce {f.check_id}: {f.request.to_curl()}" for f in res.findings[:10] if f.request]
     lines.append("not tested: query depth / complexity limits (that would be a load test). Review them by hand with the program's permission")
     if unfinished:
