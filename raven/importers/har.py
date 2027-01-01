@@ -833,6 +833,17 @@ def _header_dict(pairs: list, stats: _Stats) -> dict:
     return out
 
 
+def _repeats(pairs: list, headers: dict) -> tuple:
+    """``headers`` as pairs, with the values of a repeated name kept apart."""
+    values: dict[str, list] = {}
+    for raw_name, raw_value in pairs:
+        value = _header_value(raw_value)
+        if value is not None:
+            values.setdefault(raw_name.strip().lower(), []).append(value)
+    return tuple((name, v) for name, merged in headers.items()
+                 for v in ([x for x in values.get(name.lower(), ()) if x] if len(values.get(name.lower(), ())) > 1 else ()) or [merged])
+
+
 def _cookie_header(cookies: Any) -> str:
     """A ``Cookie`` header rebuilt from a HAR cookie array (name=value pairs only)."""
     parts = []
@@ -1159,6 +1170,7 @@ def _import_entry(index: int, entry: Any, scope: Any, limit: int, skip_static: b
         name = clip(_scrub_tokens(f"{method} {split.path or '/'}"), 120)
     return {
         "index": index, "entry": entry, "method": method, "url": url, "headers": headers,
+        "header_pairs": _repeats(pairs, headers),
         "body": body, "key": (method, url, body_key), "body_tags": body_tags,
         "name": name, "websocket": websocket, "resource_type": resource_type,
         "response": response, "content": content, "response_pairs": response_pairs,
@@ -1202,7 +1214,8 @@ def _build_request(parsed: dict, include_responses: bool, limit: int,
         method=parsed["method"], url=parsed["url"], headers=parsed["headers"],
         body=parsed["body"], name=parsed["name"], source=SOURCE,
         response_status=status, response_headers=response_headers,
-        response_body=response_body,
+        response_body=response_body, header_pairs=parsed["header_pairs"],
+        response_header_pairs=_repeats(parsed["response_pairs"], response_headers),
     )
     return request, info, tags
 

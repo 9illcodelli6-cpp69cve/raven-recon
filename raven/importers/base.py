@@ -36,6 +36,8 @@ class ImportedRequest:
     response_headers: dict = field(default_factory=dict)
     response_body: Optional[str] = None
     tags: tuple = ()
+    header_pairs: tuple = ()             # as recorded, repeated names kept (where the format has them)
+    response_header_pairs: tuple = ()
 
     def redacted_headers(self) -> dict:
         """Headers with credential-bearing values masked, for display and export."""

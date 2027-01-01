@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Optional
 
-from .http import Req
+from .http import Req, Resp
 
 FORMATS = ("auto", "urls", "har", "openapi", "postman", "burp", "curl")
 _HOP = {"host", "content-length", "connection", "transfer-encoding", "accept-encoding"}
@@ -13,9 +13,22 @@ _HOP = {"host", "content-length", "connection", "transfer-encoding", "accept-enc
 def _from_imported(result: Any) -> list:
     out = []
     for r in result.requests:
-        headers = [(k, v) for k, v in (r.headers or {}).items() if k.lower() not in _HOP and not k.startswith(":")]
-        out.append(Req(r.url, r.method, tuple(headers), r.body or ""))
+        pairs = [(k, v) for k, v in r.header_pairs or (r.headers or {}).items()
+                 if k.lower() not in _HOP and not k.startswith(":")]
+        cookies = [v for k, v in pairs if k.lower() == "cookie"]
+        if len(cookies) > 1:             # HTTP/2 splits it; everybody reads it as one
+            pairs = [p for p in pairs if p[0].lower() != "cookie"] + [("Cookie", "; ".join(cookies))]
+        out.append((Req(r.url, r.method, tuple(pairs), r.body or ""), _recorded(r)))
     return out
+
+
+def _recorded(r: Any) -> Optional[Resp]:
+    """The answer in the file, when it has one."""
+    if not r.response_status:
+        return None
+    pairs = tuple(r.response_header_pairs or (r.response_headers or {}).items())
+    return Resp(True, r.response_status, {k.lower(): v for k, v in (r.response_headers or {}).items()},
+                r.response_body or "", header_pairs=pairs)
 
 
 def detect(text: str) -> str:
@@ -43,6 +56,12 @@ def detect(text: str) -> str:
 
 def parse(text: str, fmt: str = "auto", base_url: str = "") -> list:
     """Requests found in ``text``. Raises ``ValueError`` on an unreadable file."""
+    return [req for req, _ in exchanges(text, fmt, base_url)]
+
+
+def exchanges(text: str, fmt: str = "auto", base_url: str = "") -> list:
+    """Like ``parse``, as ``(Req, Resp or None)``: a HAR or Burp file also holds what the server answered.
+    The importers describe a compressed or binary body instead of keeping it."""
     try:
         return _parse(text, fmt, base_url)
     except ValueError:
@@ -64,12 +83,14 @@ def _parse(text: str, fmt: str, base_url: str) -> list:
         return _from_imported(import_postman(text))
     if fmt == "burp":
         from ..importers.burp_xml import import_burp_items
-        return _from_imported(import_burp_items(text))
+        # Burp starts its file with a DTD that only declares elements. The importer cuts that one shape out and
+        # refuses every other DOCTYPE or ENTITY, so the XML parser never sees a DTD.
+        return _from_imported(import_burp_items(text, allow_burp_dtd=True))
     if fmt == "curl":
         from ..reqlab.curl import parse_curl
         r = parse_curl(text)
         headers = r.headers.items() if hasattr(r.headers, "items") else r.headers
-        return [Req(r.url, r.method, tuple((k, v) for k, v in headers if k.lower() not in _HOP), r.body or "")]
+        return [(Req(r.url, r.method, tuple((k, v) for k, v in headers if k.lower() not in _HOP), r.body or ""), None)]
     if fmt == "urls":
-        return [Req(ln.strip()) for ln in text.splitlines() if ln.strip().startswith(("http://", "https://"))]
+        return [(Req(ln.strip()), None) for ln in text.splitlines() if ln.strip().startswith(("http://", "https://"))]
     raise ValueError(f"unknown format: {fmt}")

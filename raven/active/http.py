@@ -297,11 +297,16 @@ class Client:
         bound = bool(own) and not self.sends_credentials(req.url)
         merged = {k.lower(): (k, v) for k, v in (*self.always, *(self.headers if identity else ())) if not (bound and is_credential(k))}
         dropped = bound and identity and any(is_credential(k) for k, _ in self.headers)
+        repeated: set = set()
         for k, v in req.headers:
             if bound and any(v == secret or len(secret) >= 8 and secret in v for secret in own):
                 dropped = True
                 continue
-            merged[k.lower()] = (k, v)
+            low = k.lower()
+            if low in repeated:              # the senders take one value per name: a list means the same (RFC 9110, 5.3)
+                v = merged[low][1] + ("; " if low == "cookie" else ", ") + v
+            repeated.add(low)
+            merged[low] = (k, v)
         if dropped:
             self.withheld.add((urlsplit(req.url).hostname or "").lower())
         return req.with_(headers=tuple(merged.values()))
