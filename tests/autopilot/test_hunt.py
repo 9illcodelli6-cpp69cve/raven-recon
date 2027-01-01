@@ -704,3 +704,36 @@ def test_the_long_list_of_names_comes_after_the_strong_checks(only):
     short = [s for s in out["steps"] if s["title"].startswith("Look for hidden")]
     assert at["Look for hidden"] < at["Sweep"] < at["Look for less"] and len(short) == 1 and short[0]["sent"] <= 12         # one path, one look
     assert any(rare in r.url for r in run.surface.requests.values())
+
+
+def test_no_to_the_short_look_is_no_to_the_long_one(only):
+    only(skill("x", "has:params", tools="params"))
+    lab, seen = Lab({"/": lambda r: page('<a href="/a?q=1">a</a><a href="/b?q=1">b</a>'), "/a": lambda r: page("list"), "/b": lambda r: page("other")}), []
+    hunt(lab, rules(lab), lambda s: seen.append(s) or ("no" if s.title.startswith("Look for hidden") and "/a" in s.title else "yes"), options=SMALL)
+    assert [[u.rpartition("/")[2] for u in s.urls] for s in seen if s.title.startswith("Look for less")] == [["b?q=1"]]
+
+
+def test_the_second_proof_of_a_write_says_what_it_sends():
+    """Method, size and body stand in the question, without the session, and it counts as a write."""
+    body = "name=ann&access_token=hunter22222hunter&note=" + "x" * 300
+    lab = Lab({"/": lambda r: page("home"), "/greet": lambda r: page("hello " + (r.form or {}).get("name", ""))})
+    seeds, seen = [Req(lab.url("/greet"), "POST", {"Content-Type": "application/x-www-form-urlencoded", "Cookie": "sid=s3cret-value-9876"}, body)], []
+
+    def run(ask, **kw):
+        out, _, _ = hunt(lab, rules(lab, allow=("safe", "state_changing")), ask, seeds=seeds, options={"max_rounds": 0, "oob_wait": 0.0}, **kw)
+        return out
+    out = run(lambda s: seen.append(s) or "yes")
+    step = next(s for s in seen if s.title.startswith("Prove again") and "xss.reflected" in s.checks)
+    assert step.risk == "state_changing" and step.why.startswith("THIS MAY WRITE. xss.reflected from a fresh start") and step.urls == (lab.url("/greet"),)
+    assert re.search(r"POST 127\.0\.0\.1:\d+/greet, \d+ bytes of application/x-www-form-urlencoded: name=", step.why) and "(cut)" in step.why
+    assert "hunter22222" not in step.why and "s3cret" not in step.why and found(out).get("xss.reflected") == "/greet"
+    reads = [s for s in seen if s.title.startswith("Prove again") and s not in (step,) and "GET" in s.why]
+    assert all(s.risk != "state_changing" and "WRITE" not in s.why for s in reads)
+
+
+def test_the_second_proof_of_a_read_is_named_too(monkeypatch):
+    seen = []
+    lab = site()
+    hunt(lab, rules(lab), lambda s: seen.append(s) or "yes", options=SMALL)
+    proofs = [s for s in seen if s.title.startswith("Prove again")]
+    assert proofs and all(" from a fresh start, with variants of GET " in s.why and s.risk == "safe" and "WRITE" not in s.why for s in proofs)

@@ -41,7 +41,8 @@ its impact, before you write a report.
 | How it ends | the hunt is done, or you stop it | also when the time is over, the rules or the scope change, or you switch back |
 
 A *step* is a group of requests with one purpose, for example "Crawl 1 host(s)". In Manual you see its
-purpose, addresses, risk class and highest number of requests before anything is sent.
+purpose, addresses, risk class and highest number of requests before anything is sent. The question for a second proof also names
+the method, size and beginning of the body it starts from, and says when that may write.
 
 ## Quick start in the app
 

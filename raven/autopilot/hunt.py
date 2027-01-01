@@ -46,7 +46,7 @@ from ..active.session import Session, coerce_params, signed_out
 from ..analysis import clean, family, priority
 from ..scope import canonical_url, origin
 from . import follow, nextsteps
-from .guard import AUTO, Guard
+from .guard import AUTO, Guard, mask
 from .report import serious
 from .rules import GRAPHQL
 from .surface import Surface, is_description, own_headers
@@ -1020,7 +1020,8 @@ class Hunt:
         from ..active.session import ToolResult
         module = registry.tools().get("params")
         urls = self._one_per_path(self._reads(self.surface.requests.values()))
-        todo = [p for p in self._seen.get("params", ()) if p in urls]
+        no = {u.partition("?")[0] for s in self.result.steps if s["state"] in ("declined", "refused") and s["title"].startswith("Look for hidden") for u in s["urls"]}
+        todo = [p for p in self._seen.get("params", ()) if p in urls and p not in no]
         while module is not None and todo and self.client.remaining >= LEAST_PARAMS:
             with self._entire():
                 paths = self._new("params, the rest", sorted(todo), 5)
@@ -1360,7 +1361,7 @@ class Hunt:
             jobs += [(ids, writes, [({(c, key) for c in ids}, req) for key, req in rows], None) for (ids, writes, _), rows in groups.items()]
         worst = {cid: RANK[c.info.severity] for cid, c in known.items()}
         value = lambda row: max((worth[k] for c, k in row[0] if k in worth), default=0.0) if row[1].url not in self._met else _value(row[1].url)  # noqa: E731
-        jobs.sort(key=lambda j: (max(map(value, j[2])) < 0, known[j[0][0]].info.risk != "safe", -max(map(value, j[2])), min(worst[c] for c in j[0])))
+        jobs.sort(key=lambda j: (max(map(value, j[2])) < 0, known[j[0][0]].info.risk != "safe", together and j[1], -max(map(value, j[2])), min(worst[c] for c in j[0])))
         for at, (ids, writes, rows, each) in enumerate(jobs):
             rows = [r for r in rows if not self._closed(r[1].url)]       # one host paused meanwhile must not close the others
             if not rows:
@@ -1489,6 +1490,7 @@ class Hunt:
     def _prove(self) -> None:
         """Each finding is run again from a fresh baseline, by its check alone, before it is called proven."""
         from ..active import proof
+        from ..active.evidence import writes
         worst = RANK.get(self.opt.min_verify, 3)
         known, todo = registry.load(), []
         self.result.capsules = []
@@ -1513,8 +1515,10 @@ class Hunt:
             def take(verdict, finding=finding):
                 if isinstance(verdict, proof.Verdict):
                     self._proof[finding.key()] = {"verdict": verdict.verdict, "reason": verdict.reason, "rounds": len(verdict.rounds)}
-            self._step(f"Prove again: {finding.title}", lambda cap=cap: proof.verify(self.session, cap), urls=[finding.url],
-                       risk=info.risk, checks=(finding.check_id,), tags=info.tags, requests=self.client.remaining, take=take)
+            sends = proof.requests(cap)
+            writing = any(map(writes, sends))
+            self._step(f"Prove again: {finding.title}", lambda cap=cap: proof.verify(self.session, cap), urls=list(dict.fromkeys(r.url for r in sends)),
+                       why=self._hide(_sends(info.id, sends, writing)), risk="state_changing" if writing else info.risk, checks=(finding.check_id,), tags=info.tags, requests=self.client.remaining, take=take)
 
     def _verdict(self, finding, verdict: str, reason: str) -> None:
         self._proof[finding.key()] = {"verdict": verdict, "reason": clean(reason, 300), "rounds": 1}
@@ -1642,7 +1646,10 @@ class Hunt:
             row = f.to_dict()
             row["proof"] = self._proof.get(f.key()) or {"verdict": "not_run", "reason": "found by a tool or not reached: confirm by hand"}
             res.findings.append(row)
-        self._review_writes()
+        try:
+            self._review_writes()
+        except Exception as exc:                     # a request of the target, in whatever shape
+            res.errors.append(f"leads: {type(exc).__name__}: {exc}"[:300])
         rank = {"high": 0, "medium": 1, "low": 2}
         res.signals = sorted(self._signals.values(), key=lambda s: (not serious(s), rank.get(s.get("severity"), 3)))[:500]
         try:
@@ -1900,6 +1907,16 @@ def _turn(tool: str) -> int:
 
 def _csv(value: str) -> List[str]:
     return [v.strip() for v in str(value or "").split(",") if v.strip()]
+
+
+def _sends(check: str, reqs: list, writing: bool) -> str:
+    """What a second proof starts from, for the one who has to say yes: method, size and beginning of the body."""
+    def one(req: Req) -> str:
+        size = f", {len(req.body.encode('utf-8', 'replace'))} bytes of {req.content_type or 'unknown type'}" if req.body else ""
+        shown = mask(req.body[:2000])
+        return f"{req.method} {_path(req.url)}{size}" + (f": {shown[:120]}{' (cut)' if len(shown) > 120 else ''}" if size else "")
+    told = "; ".join(map(one, reqs[:2])) + (f"; and {len(reqs) - 2} more" if len(reqs) > 2 else "")
+    return ("THIS MAY WRITE. " if writing else "") + f"{check} from a fresh start, with variants of {told}"
 
 
 def _join(out, got, url: str) -> None:
