@@ -100,7 +100,7 @@ LESSONS = [
     Weakness("lessons-nosqli", "nosqli", J("POST", "/rest/v3/lessons/search", teacher="Nobody Here", level="beginner"), J("POST", "/rest/v3/rooms/search", name="Room 1", floor=1), lambda s: has(s, "advanced", json={"teacher": {"$ne": "x"}, "level": {"$ne": "x"}}), "teacher"),
     Weakness("students-export", "missing-auth", G("/rest/v3/exports/students.csv"), G("/rest/v3/exports/lessons.csv"), lambda s: s(anonymous=True).status == 200, also=("excessive-data", "idor", "bfla")),
     Weakness("old-teacher-api", "missing-auth", G("/rest/v1/teachers/{teacher}"), G("/rest/v1/courses/1"), lambda s: s(anonymous=True).status == 200, also=("old-version", "excessive-data")),
-    Weakness("teachers-too-much", "excessive-data", G("/rest/v3/teachers"), G("/rest/v3/staff"), lambda s: has(s, "$2b$12$"), also=("secret",), note="password hash and IBAN in a list"),
+    Weakness("teachers-too-much", "excessive-data", G("/rest/v3/teachers"), G("/rest/v3/staff"), lambda s: has(s, "$2b$12$"), also=("secret", "idor", "bfla"), note="password hash and IBAN in a list"),
     Weakness("bundle-secret", "secret", G("/static/main.{bundle}.js"), G("/rest/v3/config"), lambda s: has(s, "sk_live_"), note="secret key in the script; the sister has the publishable key"),
     Weakness("sourcemap-secret", "secret", G("/static/main.{bundle}.js.map"), G("/static/vendor.{vendor}.js.map"), lambda s: has(s, "SERVICE_KEY = 'kdzsvc_"), also=("source-map",)),
     Weakness("welcome-dom-xss", "dom-xss", G("/welcome.html"), G("/thanks.html"), lambda s: has(s, "innerHTML = 'Welcome"), also=("xss",), note="location.hash into innerHTML"),

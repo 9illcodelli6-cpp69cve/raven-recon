@@ -16,7 +16,9 @@ ABOUT = {"default": "start address with --crawl, default flags (budget 2000), on
 RULES = "Rules\nAutomated testing is allowed on the in-scope host. Please keep below 40 requests per second.\nUse your own test accounts and do not access data of other users.\n"
 ALL = ["--allow", "intrusive", "--allow", "state-changing"]
 # Found by raven on places that the key calls sound, looked at by hand and true after all. (check, place, why)
-SETTLED: dict[str, list[tuple[str, str, str]]] = {}
+SETTLED: dict[str, list[tuple[str, str, str]]] = {
+    "parcels": [("xxe.internal_entity", "/import/addresses", "the parser does expand entities of a DOCTYPE, it only refuses external ones"),
+                ("authz.", r"/(labels|invoices)/download", "any signed-in user gets the file of a foreign parcel; an oversight of the key's author")]}
 
 
 def headers(side: dict, flag="-H", label="") -> list[str]: return [x for k, v in {**side["headers"], **side.get("write", {})}.items() for x in (flag, f"{label}{k}: {v}")]

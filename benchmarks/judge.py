@@ -13,6 +13,8 @@ KINDS = [("xss.dom", "dom-xss"), ("browser.dom", "dom-xss"), ("xss.", "xss"), ("
          ("graphql.batching", "alias-batching"), ("graphql.alias", "alias-batching"), ("graphql.", ""), ("race.", "race"), ("massassign.", "mass-assignment"), ("params.identity_override", "idor"), ("params.", "hidden-param"), ("access.", "access-bypass"), ("apiver.", "old-version"),
          ("exposure.secret", "secret"), ("js.secret", "secret"), ("exposure.", "exposed-file"), ("upload.", "upload"), ("api.", ""), ("jsrecon.sourcemap", "source-map")]
 TEXT_PLACE = {"stored-xss", "secret", "source-map", "access-bypass", "upload", "race"}          # these tools name the place in their evidence
+# A passive signal counts as a hint only when it speaks of the weakness, not when it merely sits on the same page.
+HINTS = {"secrets.": ("secret", "token-leak", "missing-auth", "exposed-file"), "error_leak.": ("sqli", "info-leak"), "api_schema.sensitive": ("excessive-data", "token-leak", "missing-auth"), "html_forms.csrf": ("csrf",), "cors.": ("cors",), "pii": ("excessive-data", "missing-auth", "bfla")}
 LEVELS = ("info", "low", "medium", "high", "critical")
 
 
@@ -44,13 +46,14 @@ def at(finding: dict, spot, text: str) -> bool:
 
 
 def judge(findings: list[dict], signals: list[dict], key, safe, settled=()) -> dict:
-    """found / wrong class / signal only / missed per weakness, and everything that was reported on a sound page."""
+    """found / wrong class / signal only / missed per weakness, and everything that was reported on a sound page.
+    `settled`: (check, place, why) of reports that were looked at by hand and are true although the key calls the page sound."""
     texts = [json.dumps(f) for f in findings]; kinds = [kind_of(f["check_id"]) for f in findings]
     hits = {w.id: [n for n, f in enumerate(findings) if names(w, kinds[n]) and at(f, w.bad, texts[n])] for w in key}
     used = {n for h in hits.values() for n in h}; out = {}
     for w in key:
         other = [n for n, f in enumerate(findings) if n not in used and kinds[n] and same_spot(f, w.bad, texts[n])]
-        quiet = [s["kind"] for s in signals if LEVELS.index(s.get("severity") or "info") >= 2 and same_place(w.bad.path, urlsplit(str(s.get("url") or s.get("location") or "")).path)]
+        quiet = [s["kind"] for s in signals if any(s["kind"].startswith(k) and w.kind in v for k, v in HINTS.items()) and LEVELS.index(s.get("severity") or "info") >= 2 and same_place(w.bad.path, urlsplit(str(s.get("url") or s.get("location") or "")).path)]
         out[w.id] = {"verdict": "found" if hits[w.id] else "wrong class" if other else "signal" if quiet else "missed", "by": sorted({findings[n]["check_id"] for n in hits[w.id]}), "other": sorted({findings[n]["check_id"] for n in other}), "signals": sorted(set(quiet))}
     used |= {n for n, f in enumerate(findings) if any(same_spot(f, w.bad, texts[n]) for w in key)}
     false, extra = [], []
