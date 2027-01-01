@@ -49,7 +49,7 @@ HTML link when any other answer named the object to B.
 Public answers, empty lists, reduced profiles and objects that merely mention A are not findings.
 
 An address that carries its own secret (a long random value, or a parameter such as `pin`, `sig` or `booking_code`) may be open without a session on purpose: cell `capability-url`, a note and no
-finding. For a PIN or a signature RAVEN sends one wrong value of the same shape first. When that is served as well, nobody checks the secret, and it is a finding.
+finding. For a PIN or a signature RAVEN first sends one wrong value of the same shape and one request without it. When either is served, nobody checks the secret, and it is a finding.
 
 ## CSRF tokens
 

@@ -315,21 +315,21 @@ def test_unauthenticated_object():
 
 
 @pytest.mark.parametrize("name", ["pin", "accessCode", "booking-code"])
-@pytest.mark.parametrize("checked", [True, False])
+@pytest.mark.parametrize("checked", [True, False, "unless missing"])
 def test_a_secret_in_the_address_is_a_sign_in(name, checked):
     """A booking shown to whoever knows its PIN is no hole; one that is shown with any PIN is."""
     wrong = []
 
     def ticket(r):
-        if checked and r.query.get(name) != "4821":
+        if checked and r.query.get(name, "" if checked is True else "4821") != "4821":
             wrong.append(r.query.get(name))
             return js({"error": "no such ticket"}, 404)
         return vulnerable_order(r, None, r.query.get("order_id", ""))
     res, _ = go({"/api/ticket": ticket}, ["/api/me", f"/api/ticket?order_id=1001&{name}=4821"])
     found = [f for f in res.findings if f.check_id == "authz.unauthenticated"]
-    assert bool(found) != checked
-    if checked:
-        assert verdicts(res, "/ticket")["anonymous"] == "capability-url" and len(wrong) == 1 and re.fullmatch(r"[0-9]{4}", wrong[0])
+    assert bool(found) == (checked is not True)
+    if checked is True:
+        assert verdicts(res, "/ticket")["anonymous"] == "capability-url" and len(wrong) == 2 and wrong[1] is None and re.fullmatch(r"[0-9]{4}", wrong[0])
 
 
 def test_ordinary_codes_are_no_secret():

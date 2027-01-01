@@ -42,7 +42,7 @@ class Client:
         """``answer(params) -> elicitation result`` makes this a client that can ask its user."""
         self.p = subprocess.Popen([sys.executable, "-c", launch, "serve-mcp", *map(str, args)], cwd=cwd,
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  env={**os.environ, "PYTHONPATH": str(ROOT), **(env or {})})
+                                  env={**os.environ, "PYTHONPATH": str(ROOT), "PYTHONUNBUFFERED": "", **(env or {})})
         self.answer, self.asked, self.notes, self.errors, self.lines = answer, [], [], [], []
         self._answers, self._number, self._lock, self.stderr = {}, 0, threading.Lock(), []
         self._out = threading.Thread(target=self._read, daemon=True)
