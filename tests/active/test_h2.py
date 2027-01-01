@@ -472,3 +472,24 @@ def test_partial_result_after_a_stop(pem):
             h2race.run(s, coerce_params(h2race, {"request": shop_requests(lab, ("AAAA-1", "BBBB-2")), "count": 6}))
         result = s.stopped_result(stopped.value)
         assert result.data["control"]["allowed"] == 1 and "partial results kept" in result.lines[-1]
+
+
+def test_stopped_requests_are_told_to_the_journal(pem):
+    told, started = [], threading.Event()
+
+    def slow(r):
+        started.set()
+        time.sleep(1.5)
+        return 200, {}, "late"
+    with H2Lab({"/slow": slow, "/": echo}, pem=pem) as lab:
+        s = lab.session()
+        s.client.journal = lambda req, why: told.append((req.method, req.url.rpartition("/")[2]))
+        threading.Thread(target=lambda: (started.wait(5), s.client.stop.set()), daemon=True).start()
+        with pytest.raises(StopScan):
+            H2Sender(s.raw_send).request(Req(lab.base + "/slow"))
+        assert told == [("GET", "slow")]
+        told.clear(), started.clear(), s.client.stop.clear()
+        threading.Thread(target=lambda: (started.wait(5), s.client.stop.set()), daemon=True).start()
+        with pytest.raises(StopScan):
+            H2Sender(s.raw_send).race_window([Req(lab.base + "/slow", "POST", (), "a=1")] * 3, warmup=False)
+        assert told == [("POST", "slow")] * 3
