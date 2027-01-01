@@ -1,0 +1,840 @@
+=== express_users vuln
+--- src/app.js
+const express = require('express');
+const users = require('./routes/users');
+
+const app = express();
+app.use(express.json());
+app.use('/users', users);
+app.listen(3000);
+--- src/routes/users.js
+const router = require('express').Router();
+const repo = require('../repo/userRepo');
+
+router.get('/', async (req, res, next) => {
+  try {
+    const { q = '', sort = 'id' } = req.query;
+    const rows = await repo.search(q, sort);
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;
+--- src/repo/userRepo.js
+const pool = require('../db');
+
+async function search(q, sort) {
+  const sql = `SELECT id, email FROM users WHERE email LIKE $1 ORDER BY ${sort}`;
+  const { rows } = await pool.query(sql, [`%${q}%`]); // HIT sql
+  return rows;
+}
+
+module.exports = { search };
+=== express_users_allowlist safe
+--- src/routes/users.js
+const router = require('express').Router();
+const repo = require('../repo/userRepo');
+
+const SORTABLE = ['id', 'email', 'created_at'];
+
+router.get('/', async (req, res, next) => {
+  try {
+    const { q = '', sort = 'id' } = req.query;
+    if (!SORTABLE.includes(sort)) {
+      return res.status(400).json({ error: 'sort' });
+    }
+    const limit = Math.min(parseInt(req.query.limit, 10) || 20, 100);
+    const rows = await repo.search(q, sort, limit);
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+module.exports = router;
+--- src/repo/userRepo.js
+const pool = require('../db');
+
+async function search(q, sort, limit) {
+  const sql = `SELECT id, email FROM users WHERE email LIKE $1 ORDER BY ${sort} LIMIT ${limit}`;
+  const { rows } = await pool.query(sql, [`%${q}%`]);
+  return rows;
+}
+
+module.exports = { search };
+=== nest_reports vuln
+--- src/reports/reports.controller.ts
+import { Controller, Get, Param, Query, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { ReportsService } from './reports.service';
+
+@Controller('reports')
+export class ReportsController {
+  constructor(private readonly reports: ReportsService) {}
+
+  @Get(':owner')
+  async list(@Param('owner') owner: string, @Query('from') from?: string) {
+    return this.reports.byOwner(owner, from ?? '2020-01-01');
+  }
+
+  @Get('file/:name')
+  async file(@Param('name') name: string, @Res() res: Response) {
+    const stream = this.reports.open(name);
+    stream.pipe(res);
+  }
+}
+--- src/reports/reports.service.ts
+import { Injectable } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { createReadStream, ReadStream } from 'fs';
+import { join } from 'path';
+import { Repository } from 'typeorm';
+import { Report } from './report.entity';
+
+@Injectable()
+export class ReportsService {
+  constructor(
+    @InjectRepository(Report) private readonly repo: Repository<Report>,
+  ) {}
+
+  async byOwner(owner: string, from: string): Promise<Report[]> {
+    return this.repo
+      .createQueryBuilder('r')
+      .where(`r.owner = '${owner}'`) // HIT sql
+      .andWhere('r.created > :from', { from })
+      .getMany();
+  }
+
+  open(name: string): ReadStream {
+    return createReadStream(join('/srv/reports', name)); // HIT path
+  }
+}
+=== nest_reports_bound safe
+--- src/reports/reports.controller.ts
+import { Controller, Get, Param, ParseIntPipe, Query } from '@nestjs/common';
+import { ReportsService } from './reports.service';
+
+@Controller('reports')
+export class ReportsController {
+  constructor(private readonly reports: ReportsService) {}
+
+  @Get(':id')
+  async one(@Param('id', ParseIntPipe) id: number, @Query('owner') owner: string) {
+    return this.reports.find(id, owner);
+  }
+
+  @Get('file/:name')
+  file(@Param('name') name: string) {
+    return this.reports.open(name);
+  }
+}
+--- src/reports/reports.service.ts
+import { Injectable } from '@nestjs/common';
+import { createReadStream, ReadStream } from 'fs';
+import * as path from 'path';
+import { DataSource } from 'typeorm';
+
+const ROOT = '/srv/reports';
+
+@Injectable()
+export class ReportsService {
+  constructor(private readonly db: DataSource) {}
+
+  async find(id: number, owner: string) {
+    const rows = await this.db.query(`SELECT * FROM report WHERE id = ${id} AND owner = $1`, [owner]);
+    return this.db.createQueryBuilder().where('owner = :owner', { owner }).getMany();
+  }
+
+  open(name: string): ReadStream {
+    const full = path.resolve(ROOT, name);
+    if (!full.startsWith(ROOT + path.sep)) {
+      throw new Error('path');
+    }
+    return createReadStream(full);
+  }
+}
+=== next_proxy vuln
+--- app/api/image/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const src = searchParams.get('src');
+  if (!src) return NextResponse.json({ error: 'src' }, { status: 400 });
+  const upstream = await fetch(src, { cache: 'no-store' }); // HIT ssrf
+  return new NextResponse(upstream.body, { headers: { 'content-type': 'image/png' } });
+}
+
+export async function POST(request: NextRequest) {
+  const form = await request.formData();
+  const back = form.get('back') as string;
+  return NextResponse.redirect(new URL(back, request.url)); // HIT redirect
+}
+=== next_proxy_hosts safe
+--- app/api/image/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
+
+const HOSTS = new Set(['images.example.net', 'cdn.example.net']);
+const Body = z.object({ id: z.number().int(), kind: z.enum(['a', 'b']) });
+
+export async function GET(request: NextRequest) {
+  const { searchParams } = new URL(request.url);
+  const src = searchParams.get('src');
+  if (!src) return NextResponse.json({ error: 'src' }, { status: 400 });
+  const target = new URL(src);
+  if (target.protocol !== 'https:' || !HOSTS.has(target.hostname)) {
+    return NextResponse.json({ error: 'host' }, { status: 400 });
+  }
+  const upstream = await fetch(target, { cache: 'no-store' });
+  return new NextResponse(upstream.body, { headers: { 'content-type': 'image/png' } });
+}
+
+export async function POST(request: NextRequest) {
+  const { id, kind } = Body.parse(await request.json());
+  const r = await fetch(`https://api.example.net/${kind}/${id}?q=${request.nextUrl.searchParams.get('q')}`);
+  return NextResponse.redirect(new URL('/done?id=' + id, request.url));
+}
+=== git_tool vuln
+--- server/git.js
+import { exec, execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const run = promisify(exec);
+
+export async function clone(url, dir) {
+  const { stdout } = await run(`git clone --depth 1 ${url} ${dir}`); // HIT cmd
+  return stdout;
+}
+
+export function log(branch) {
+  return spawn('sh', ['-c', 'git log ' + branch]); // HIT cmd
+}
+--- server/index.js
+import Fastify from 'fastify';
+import { clone, log } from './git.js';
+
+const app = Fastify();
+
+app.post('/clone', async (request, reply) => {
+  const { url } = request.body;
+  await clone(url, '/tmp/work');
+  reply.send({ ok: true });
+});
+
+app.get('/log/:branch', (request, reply) => {
+  const child = log(request.params.branch);
+  reply.send(child.stdout);
+});
+=== git_tool_args safe
+--- server/git.js
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+
+export async function clone(url, dir) {
+  const { stdout } = await run('git', ['clone', '--depth', '1', '--', url, dir]);
+  return stdout;
+}
+
+export function log(branch) {
+  return spawn('git', ['log', '--end-of-options', branch], { shell: false });
+}
+--- server/index.js
+import Fastify from 'fastify';
+import { clone, log } from './git.js';
+
+const app = Fastify();
+
+app.post('/clone', async (request, reply) => {
+  const { url } = request.body;
+  await clone(url, '/tmp/work');
+  reply.send({ ok: true, url });
+});
+
+app.get('/log/:branch', (request, reply) => {
+  const child = log(request.params.branch);
+  reply.send(child.stdout);
+});
+=== koa_pages vuln
+--- src/server.ts
+import Koa from 'koa';
+import Router from '@koa/router';
+import fs from 'fs/promises';
+import ejs from 'ejs';
+
+const app = new Koa();
+const router = new Router();
+
+router.get('/page', async (ctx) => {
+  const name = ctx.query.name as string;
+  const body = await fs.readFile('./pages/' + name, 'utf8'); // HIT path
+  ctx.body = `<html><h1>${ctx.query.title}</h1>${body}</html>`; // HIT xss
+});
+
+router.post('/render', async (ctx) => {
+  const { template, data } = ctx.request.body as any;
+  ctx.type = 'html';
+  ctx.body = ejs.render(template, data); // HIT template
+});
+
+app.use(router.routes());
+=== koa_pages_safe safe
+--- src/server.ts
+import Koa from 'koa';
+import Router from '@koa/router';
+import fs from 'fs/promises';
+import path from 'path';
+import ejs from 'ejs';
+import escapeHtml from 'escape-html';
+
+const app = new Koa();
+const router = new Router();
+const TEMPLATE = '<p><%= name %></p>';
+
+router.get('/page', async (ctx) => {
+  const name = path.basename(ctx.query.name as string);
+  const body = await fs.readFile('./pages/' + name, 'utf8');
+  ctx.body = `<html><h1>${escapeHtml(ctx.query.title as string)}</h1>${body}</html>`;
+});
+
+router.get('/doc/:id', async (ctx) => {
+  const id = ctx.params.id;
+  if (!/^[a-z0-9-]+$/.test(id)) ctx.throw(400);
+  if (!/^[a-z0-9-]+$/.test(id)) {
+    ctx.status = 400;
+    return;
+  }
+  ctx.body = await fs.readFile(`./docs/${id}.json`, 'utf8');
+});
+
+router.post('/render', async (ctx) => {
+  const { name } = ctx.request.body as any;
+  ctx.type = 'html';
+  ctx.body = ejs.render(TEMPLATE, { name });
+});
+
+app.use(router.routes());
+=== login_redirect vuln
+--- auth/login.js
+const express = require('express');
+const passport = require('passport');
+const router = express.Router();
+
+router.post('/login', passport.authenticate('local'), function (req, res) {
+  const next = req.body.next || req.query.next || '/';
+  if (next.startsWith('/')) {
+    return res.redirect(next); // HIT redirect
+  }
+  res.redirect('/');
+});
+
+router.get('/hello', (req, res) => {
+  res.send('<p>Hello ' + req.query.name + '</p>'); // HIT xss
+});
+
+module.exports = router;
+=== login_redirect_checked safe
+--- auth/login.js
+const express = require('express');
+const passport = require('passport');
+const { encode } = require('html-entities');
+const router = express.Router();
+
+function isLocal(target) {
+  return typeof target === 'string' && target.startsWith('/') && !target.startsWith('//') && !target.startsWith('/\\');
+}
+
+router.post('/login', passport.authenticate('local'), function (req, res) {
+  const next = req.body.next || req.query.next || '/';
+  if (isLocal(next)) {
+    return res.redirect(next);
+  }
+  res.redirect('/home?from=' + encodeURIComponent(next));
+});
+
+router.get('/hello', (req, res) => {
+  res.send('<p>Hello ' + encode(req.query.name) + '</p>');
+});
+
+router.get('/echo', (req, res) => {
+  res.json({ name: req.query.name });
+  res.type('text').send('name ' + req.query.name);
+});
+
+module.exports = router;
+=== formula_eval vuln
+--- lib/formula.js
+const vm = require('vm');
+
+class Formula {
+  constructor(source) {
+    this.source = source;
+  }
+
+  evaluate(scope) {
+    return vm.runInNewContext(this.source, scope); // HIT code
+  }
+}
+
+module.exports = Formula;
+--- routes/calc.js
+const express = require('express');
+const Formula = require('../lib/formula');
+const serialize = require('node-serialize');
+
+const app = express();
+
+app.post('/calc', (req, res) => {
+  const f = new Formula(req.body.formula);
+  res.json({ value: f.evaluate({ x: 1 }) });
+});
+
+app.get('/state', (req, res) => {
+  const raw = Buffer.from(req.cookies.state, 'base64').toString();
+  const state = serialize.unserialize(raw); // HIT deser
+  res.json({ n: state.n });
+});
+=== formula_table safe
+--- lib/formula.js
+const vm = require('vm');
+const FORMULAS = { double: 'x * 2', half: 'x / 2' };
+
+class Formula {
+  constructor(name) {
+    this.source = FORMULAS[name];
+  }
+
+  evaluate(scope) {
+    return vm.runInNewContext(this.source, scope);
+  }
+}
+
+module.exports = Formula;
+--- routes/calc.js
+const express = require('express');
+const Formula = require('../lib/formula');
+
+const app = express();
+
+app.post('/calc', (req, res) => {
+  const f = new Formula(req.body.formula);
+  res.json({ value: f.evaluate({ x: Number(req.body.x) }) });
+});
+
+app.get('/state', (req, res) => {
+  const raw = Buffer.from(req.cookies.state, 'base64').toString();
+  const state = JSON.parse(raw);
+  setTimeout(() => console.log(state), 10);
+  res.json({ n: state.n });
+});
+=== react_dom vuln
+--- src/pages/Search.tsx
+import { useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
+
+export function Search() {
+  const [params] = useSearchParams();
+  const ref = useRef<HTMLDivElement>(null);
+  const q = params.get('q') ?? '';
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.innerHTML = 'Results for ' + q; // HIT xss
+    }
+  }, [q]);
+  const note = decodeURIComponent(window.location.hash.slice(1));
+  return (
+    <section>
+      <div ref={ref} />
+      <p dangerouslySetInnerHTML={{ __html: note }} /> {/* HIT xss */}
+      <b>{q}</b>
+    </section>
+  );
+}
+--- src/boot.js
+const to = new URLSearchParams(location.search).get('return');
+if (to) {
+  window.location.href = to; // HIT redirect
+}
+=== react_dom_safe safe
+--- src/pages/Search.tsx
+import { useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import DOMPurify from 'dompurify';
+
+export function Search() {
+  const [params] = useSearchParams();
+  const ref = useRef<HTMLDivElement>(null);
+  const q = params.get('q') ?? '';
+  useEffect(() => {
+    if (ref.current) {
+      ref.current.textContent = 'Results for ' + q;
+    }
+  }, [q]);
+  const note = decodeURIComponent(window.location.hash.slice(1));
+  return (
+    <section title={q}>
+      <div ref={ref} />
+      <p dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(note) }} />
+      <b>{q}</b>
+    </section>
+  );
+}
+--- src/boot.js
+const params = new URLSearchParams(location.search);
+window.location.href = '/search?q=' + encodeURIComponent(params.get('q'));
+location.href = location.href;
+fetch('/api/items?' + params.toString()).then((r) => r.json());
+=== mongo_login vuln
+--- models/user.js
+const mongoose = require('mongoose');
+const schema = new mongoose.Schema({ email: String, token: String });
+module.exports = mongoose.model('User', schema);
+--- controllers/auth.js
+const User = require('../models/user');
+
+exports.reset = async function (req, res) {
+  const user = await User.findOne({ email: req.body.email, token: req.body.token }); // HIT nosql
+  if (!user) return res.status(404).json({ error: 'not found' });
+  res.json({ id: user.id });
+};
+--- routes/index.js
+const auth = require('../controllers/auth');
+module.exports = (app) => {
+  app.post('/reset', auth.reset);
+};
+=== mongo_login_strings safe
+--- models/user.js
+const mongoose = require('mongoose');
+const schema = new mongoose.Schema({ email: String, token: String });
+module.exports = mongoose.model('User', schema);
+--- controllers/auth.js
+const User = require('../models/user');
+
+exports.reset = async function (req, res) {
+  const { token } = req.body;
+  if (typeof token !== 'string') return res.status(400).end();
+  const user = await User.findOne({ email: String(req.body.email), token, active: true });
+  const same = await User.findById(req.params.id);
+  if (!user) return res.status(404).json({ error: 'not found' });
+  res.json({ id: user.id, same: same.id });
+};
+--- routes/index.js
+const auth = require('../controllers/auth');
+module.exports = (app) => {
+  app.post('/reset', auth.reset);
+};
+=== uploads_express vuln
+--- server/files.ts
+import express, { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+
+const ROOT = path.join(__dirname, 'files');
+export const files = express.Router();
+
+function locate(name: string): string {
+  return path.join(ROOT, name);
+}
+
+files.get('/raw', (req: Request, res: Response) => {
+  const target = locate(String(req.query.name));
+  fs.stat(target, (err, st) => {
+    if (err) return res.sendStatus(404);
+    res.sendFile(target); // HIT path
+  });
+});
+
+files.delete('/raw/:name', async (req: Request, res: Response) => {
+  await fs.promises.unlink(locate(req.params.name)); // HIT path
+  res.sendStatus(204);
+});
+=== uploads_express_root safe
+--- server/files.ts
+import express, { Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+
+const ROOT = path.join(__dirname, 'files');
+export const files = express.Router();
+
+function locate(name: string): string {
+  const full = path.normalize(path.join(ROOT, name));
+  if (path.relative(ROOT, full).startsWith('..')) {
+    throw new Error('outside');
+  }
+  return full;
+}
+
+files.get('/raw', (req: Request, res: Response) => {
+  res.sendFile(String(req.query.name), { root: ROOT });
+});
+
+files.delete('/raw/:name', async (req: Request, res: Response) => {
+  const name = req.params.name;
+  if (name.includes('..') || name.includes('/')) return res.sendStatus(400);
+  await fs.promises.unlink(path.join(ROOT, name));
+  await fs.promises.unlink(locate(req.params.other));
+  res.sendStatus(204);
+});
+=== socket_cmd vuln
+--- rt/socket.js
+const { WebSocketServer } = require('ws');
+const { execSync } = require('child_process');
+const db = require('./db');
+
+const wss = new WebSocketServer({ port: 8080 });
+
+wss.on('connection', (ws) => {
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(raw);
+    if (msg.type === 'ping') {
+      const out = execSync('ping -c 1 ' + msg.host); // HIT cmd
+      ws.send(out.toString());
+    } else if (msg.type === 'find') {
+      db.all(`SELECT * FROM rooms WHERE name = '${msg.name}'`, (err, rows) => ws.send(JSON.stringify(rows))); // HIT sql
+    }
+  });
+});
+=== socket_cmd_safe safe
+--- rt/socket.js
+const { WebSocketServer } = require('ws');
+const { execFileSync } = require('child_process');
+const db = require('./db');
+
+const wss = new WebSocketServer({ port: 8080 });
+const HOST = /^[a-zA-Z0-9.-]{1,80}$/;
+
+wss.on('connection', (ws) => {
+  ws.on('message', (raw) => {
+    const msg = JSON.parse(raw);
+    if (msg.type === 'ping') {
+      const host = String(msg.host);
+      if (!HOST.test(host)) return;
+      const out = execFileSync('ping', ['-c', '1', host]);
+      require('child_process').execSync(`ping -c 1 ${host}`);
+      ws.send(out.toString());
+    } else if (msg.type === 'find') {
+      db.all('SELECT * FROM rooms WHERE name = ?', [msg.name], (err, rows) => ws.send(JSON.stringify(rows)));
+    }
+  });
+});
+=== graphql_resolvers vuln
+--- graphql/resolvers.ts
+import { prisma } from '../db';
+import axios from 'axios';
+
+export const resolvers = {
+  Query: {
+    posts: async (_: unknown, args: { order: string }, ctx: Ctx) => {
+      return prisma.$queryRawUnsafe(`SELECT * FROM "Post" ORDER BY ${args.order}`); // HIT sql
+    },
+    avatar: async (_: unknown, { url }: { url: string }) => {
+      const { data } = await axios.get(url, { responseType: 'arraybuffer' }); // HIT ssrf
+      return Buffer.from(data).toString('base64');
+    },
+  },
+};
+=== graphql_resolvers_safe safe
+--- graphql/resolvers.ts
+import { prisma } from '../db';
+import { Prisma } from '@prisma/client';
+import axios from 'axios';
+
+const ORDER = { new: 'created_at', top: 'votes' } as const;
+
+export const resolvers = {
+  Query: {
+    posts: async (_: unknown, args: { order: keyof typeof ORDER; author: string }, ctx: Ctx) => {
+      const column = ORDER[args.order] ?? 'created_at';
+      await prisma.$queryRaw`SELECT * FROM "Post" WHERE author = ${args.author}`;
+      await prisma.post.findMany({ where: { author: args.author } });
+      return prisma.$queryRawUnsafe(`SELECT * FROM "Post" ORDER BY ${column}`);
+    },
+    avatar: async (_: unknown, { user }: { user: string }) => {
+      const { data } = await axios.get(`https://avatars.example.net/u/${user}.png`);
+      return Buffer.from(data).toString('base64');
+    },
+  },
+};
+=== server_action vuln
+--- app/search/page.tsx
+import { sql } from '@/lib/db';
+
+export default async function Page({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
+  const { q } = await searchParams;
+  const rows = await sql.unsafe(`select id, title from notes where title ilike '%${q}%'`); // HIT sql
+  return (
+    <ul>
+      {rows.map((r) => (
+        <li key={r.id}>{r.title}</li>
+      ))}
+    </ul>
+  );
+}
+--- app/search/actions.ts
+'use server';
+import { redirect } from 'next/navigation';
+import { writeFile } from 'fs/promises';
+
+export async function save(formData: FormData) {
+  const file = formData.get('name') as string;
+  await writeFile(`/srv/notes/${file}`, formData.get('text') as string); // HIT path
+  redirect(formData.get('back') as string); // HIT redirect
+}
+=== server_action_safe safe
+--- app/search/page.tsx
+import { sql } from '@/lib/db';
+
+export default async function Page({ searchParams }: { searchParams: Promise<{ q?: string }> }) {
+  const { q } = await searchParams;
+  const rows = await sql`select id, title from notes where title ilike ${'%' + q + '%'}`;
+  return (
+    <ul>
+      <li>{q}</li>
+      {rows.map((r) => (
+        <li key={r.id}>{r.title}</li>
+      ))}
+    </ul>
+  );
+}
+--- app/search/actions.ts
+'use server';
+import { redirect } from 'next/navigation';
+import { writeFile } from 'fs/promises';
+import { randomUUID } from 'crypto';
+
+export async function save(formData: FormData) {
+  const text = formData.get('text') as string;
+  const id = randomUUID();
+  await writeFile(`/srv/notes/${id}`, text);
+  redirect(`/notes/${id}?from=${formData.get('from')}`);
+}
+=== knex_builder vuln
+--- db/items.js
+const knex = require('./knex');
+
+module.exports.list = function list(opts) {
+  let q = knex('items').select('*');
+  if (opts.tag) {
+    q = q.whereRaw("tags @> '{" + opts.tag + "}'"); // HIT sql
+  }
+  return q.orderBy(opts.sort || 'id');
+};
+--- api/items.js
+const items = require('../db/items');
+
+module.exports = async function handler(req, res) {
+  const rows = await items.list({ tag: req.query.tag, sort: req.query.sort });
+  res.status(200).json(rows);
+};
+=== knex_builder_bound safe
+--- db/items.js
+const knex = require('./knex');
+
+module.exports.list = function list(opts) {
+  let q = knex('items').select('*').where('owner', opts.owner);
+  if (opts.tag) {
+    q = q.whereRaw('tags @> ?', ['{' + opts.tag + '}']);
+  }
+  return q.orderBy(opts.sort || 'id');
+};
+--- api/items.js
+const items = require('../db/items');
+
+module.exports = async function handler(req, res) {
+  const rows = await items.list({ tag: req.query.tag, sort: req.query.sort, owner: req.user.id });
+  res.status(200).json(rows);
+};
+=== lambda_chain vuln
+--- functions/list.js
+const mysql = require('mysql2/promise');
+const pool = mysql.createPool(process.env.DB);
+
+const where = (filters) =>
+  Object.entries(filters)
+    .map(([key, value]) => `${key} = '${value}'`)
+    .join(' AND ');
+
+exports.handler = async (event) => {
+  const filters = event.queryStringParameters || {};
+  const [rows] = await pool.query('SELECT * FROM orders WHERE ' + where(filters)); // HIT sql
+  return { statusCode: 200, body: JSON.stringify(rows) };
+};
+=== lambda_chain_safe safe
+--- functions/list.js
+const mysql = require('mysql2/promise');
+const pool = mysql.createPool(process.env.DB);
+const FIELDS = ['state', 'city'];
+
+const where = (filters) =>
+  Object.keys(filters)
+    .filter((key) => FIELDS.includes(key))
+    .map((key) => `${key} = ${mysql.escape(filters[key])}`)
+    .join(' AND ');
+
+exports.handler = async (event) => {
+  const filters = event.queryStringParameters || {};
+  const [rows] = await pool.query('SELECT * FROM orders WHERE ' + where(filters));
+  const [more] = await pool.query('SELECT * FROM orders WHERE ?', [filters]);
+  return { statusCode: 200, body: JSON.stringify(rows.concat(more)) };
+};
+=== webhook_client vuln
+--- src/webhooks.ts
+import { Router } from 'express';
+import axios, { AxiosInstance } from 'axios';
+
+interface Hook { target: string; secret?: string }
+
+export class WebhookClient {
+  private http: AxiosInstance = axios.create({ timeout: 3000 });
+
+  async deliver({ target, secret }: Hook, payload: unknown): Promise<number> {
+    const res = await this.http.post(target, payload, { headers: { 'x-sig': secret ?? '' } }); // HIT ssrf
+    return res.status;
+  }
+}
+
+const client = new WebhookClient();
+export const router = Router();
+
+router.post('/hooks/test', async (req, res) => {
+  const status = await client.deliver(req.body, { ping: true });
+  res.json({ status });
+});
+=== webhook_client_checked safe
+--- src/webhooks.ts
+import { Router } from 'express';
+import axios, { AxiosInstance } from 'axios';
+
+interface Hook { target: string; secret?: string }
+
+const ALLOWED = ['.hooks.example.net', '.partner.example.net'];
+
+function assertTarget(raw: string): void {
+  const url = new URL(raw);
+  if (!ALLOWED.some((suffix) => url.hostname.endsWith(suffix))) {
+    throw new Error('target');
+  }
+}
+
+export class WebhookClient {
+  private http: AxiosInstance = axios.create({ timeout: 3000 });
+
+  async deliver({ target, secret }: Hook, payload: unknown): Promise<number> {
+    assertTarget(target);
+    const res = await this.http.post(target, payload, { headers: { 'x-sig': secret ?? '' } });
+    return res.status;
+  }
+}
+
+const client = new WebhookClient();
+export const router = Router();
+
+router.post('/hooks/test', async (req, res) => {
+  const status = await client.deliver(req.body, { ping: true });
+  res.json({ status });
+});
