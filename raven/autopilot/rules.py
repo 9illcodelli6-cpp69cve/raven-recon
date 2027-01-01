@@ -332,8 +332,8 @@ _FORBIDS = re.compile(r"n't\b|\b(?:not|never|no|dont|cannot|prohibit\w*|forbid\w
 _ROBOT = re.compile(r"\b(?:scan(?:s|ning)?|bots?|automated (?:means|prob\w+|script\w*|assess\w*|exploit\w*|enumerat\w*|software|programs?|solutions?|"
                     r"analysis|methods?|techniques?|process\w*))\b", re.I)
 _ABOUT_REPORTS = re.compile(r"\b(?:report\w*|submi\w+|finding\w*|results?|outputs?|accept\w*|eligible|reward\w*|bount\w+|valid\w*|proof|poc|issues?)\b", re.I)
-_BY_HAND = re.compile(r"\bmanual(?:ly)?(?: \w+){0,2} only\b|\bonly (?:\w+ ){0,2}manual(?:ly)?\b|\bmust be (?:\w+ )?manual(?:ly)?\b", re.I)
-_ASKS_HEADER = re.compile(r"\b(?:add|include|append|set|send|attach|use|provide)\b[^.]{0,80}\b(?:headers?|user[- ]?agent)\b"
+_BY_HAND = re.compile(r"\bmanual (?:security )?(?:testing|research|pentest\w*) (?:program\w*|only)\b|\bmanual(?:ly)?(?: \w+){0,2} only\b|\bonly (?:\w+ ){0,2}manual(?:ly)?\b|\bmust be (?:\w+ )?manual(?:ly)?\b", re.I)
+_ASKS_HEADER = re.compile(r"\b(?:add|include|append|set|send|attach|use|provide|put|pass|insert|carry)\b[^.]{0,80}\b(?:headers?|user[- ]?agent)\b"
                           r"|\b(?:request|http|custom|identification) headers?\s{0,3}[:=]|\buser[- ]?agent\s{0,3}[:=]", re.I)
 _NOT_ASKED = re.compile(r"\b(?:missing|lack\w*|absen\w*|spoof\w*|inject\w*|attack\w*|vulnerab\w*|report\w*|finding\w*|submission\w*|hsts|csp)\b", re.I)
 # "Only api.example.com is in scope", "nothing but ...": the named host is the scope, not an exclusion.
@@ -351,6 +351,36 @@ _FOREIGN = re.compile(r"\b(?:verboten\w*|untersagt\w*|nicht|keine[nrms]?|anfrage
                       r"vietat\w*|consentit\w*|richieste|non \u00e8|niet|geen|verzoeken|toegestaan|verboden|"
                       r"zabronion\w*|zakaz\w*|nie wolno|dozwolon\w*|zak\u00e1z\w*|yasak\w*|izin verilm\w*|f\u00f6rbjud\w*|inte till\u00e5t\w*|"
                       r"forbudt|ikke|kielletty\w*|interzis\w*|dilarang|tidak)\b", re.I)
+# The line names something that is not theirs, or asks to keep away from it, in words that do not forbid by themselves.
+_LEAVE = re.compile(r"\b(?:hands off|skip|steer clear|stay off|keep off|on-?call|real (?:money|people|customers?|users?))\b|\bleav(?:e|ing)\b[^.]{0,60}\b(?:out|alone|untouched)\b|\b(?:run|hosted|operated|managed|owned|provided) by\b|"
+                    r"\b(?:third[- ]part(?:y|ies)|vendor|partner|supplier|belongs? to|(?:its|their) own (?:program\w*|policy)|internal|"
+                    r"(?:are|is) out\b|unauthori[sz]ed|no testing|not (?:ours|owned|authori[sz]ed))\b", re.I)
+_HEADING = re.compile(r"[\W_]{0,10}(?:out[ -]of[ -]scope|not[ -]in[ -]scope|exclu(?:sions?|ded)(?: (?:assets|targets|domains|hosts|from scope))?|"
+                      r"off[ -]limits|do not test|prohibited(?: (?:assets|targets))?)[\W_]{0,10}", re.I)
+_TOOLING = re.compile(r"\b(?:scan(?:s|ners?|ning)?|bots?|scripts?|scripted|tools?|tooling|automat\w+|fuzz\w*|burp|nessus|nuclei|sqlmap|ffuf|"
+                      r"acunetix|nikto|dirbuster|gobuster|zap)\b", re.I)
+_UNWELCOME = re.compile(r"\b(?:hands off|ban(?:s|ned)?|blocked|disqualif\w+|tolerat\w+|frowned|unwelcome|suspen\w+|revok\w+|refus\w+|by hand)\b", re.I)
+# Permission that somebody still has to give.
+_CONDITION = re.compile(r"\b(?:approv\w+|consent|permission|authori[sz]ation|prior|beforehand|in advance|ahead of time|before (?:you|any|start\w*|running|using)|"
+                        r"ask (?:us|first)|contact (?:us|the)|white-?list\w*|allow-?list\w*|notify|inform us|let us know|coordinate\w*|register your)\b", re.I)
+_NOT_NOW = re.compile(r"\b(?:program(?:me)?|testing|bounty|engagement|we)\b[^.]{0,80}\b(?:paused|suspended|on hold|closed|frozen|ended|discontinued|retired|"
+                      r"not (?:currently |yet )?(?:active|accepting|open|running|live))\b|\buntil further notice\b|\b(?:change|code|release|holiday) freeze\b", re.I)
+_LISTED_ONLY = re.compile(r"\bnothing else\b|\bonly (?:these|those|the (?:following|above|listed))\b|\b(?:everything|anything|all) (?:else|other)\b[^.]{0,80}\b(?:out|not)\b|"
+                          r"\bnot (?:explicitly )?listed\b", re.I)
+_HOURS = re.compile(r"\b\d{1,2}(?:[:.]\d\d)?\s?(?:am|pm|h|hrs|o'clock)?\s?(?:-|\u2013|\u2014|to|and|until|till|through)\s?\d{1,2}(?:[:.]\d\d\s?(?:am|pm|h)?|\s?(?:am|pm|h|hrs|o'clock))(?![\w.])|"
+                    r"\b(?:office|business|working|night|peak|off-peak) hours\b|\bat night\b|\bovernight\b", re.I)
+_NUMBER = r"(\d{1,5}(?:\.\d{1,3})?|one|two|three|four|five|six|ten|fifteen|twenty|thirty|sixty|a|an)"
+_WORTH = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "sixty": 60}
+_GAP = re.compile(rf"\b{_NUMBER}[ -](?:full )?(ms|milliseconds?|s|secs?|seconds?|minutes?|mins?)\b[^.]{{0,40}}\b(?:between|after|delay|pause|wait|apart|gap)\b|"
+                  rf"\b(?:delay|pause|wait|sleep|gap)\b[^.]{{0,40}}?\b{_NUMBER}[ -](?:full )?(ms|milliseconds?|s|secs?|seconds?|minutes?|mins?)\b", re.I)
+_PARALLEL = re.compile(rf"\b{_NUMBER} (?:\w+ )?(?:concurrent|parallel|simultaneous|open)\b|\b(?:concurren\w+|parallel\w*|simultaneous\w*|threads?)\b[^.]{{0,30}}?\b{_NUMBER}\b"
+                       rf"|\b{_NUMBER} (?:threads?|workers?)\b|\bsingle[- ]thread\w*|\b(?:no|not|avoid|without)\b[^.]{{0,30}}\b(?:concurrent|parallel|simultaneous|multi-?thread\w*)", re.I)
+# "Subdomains starting with dev-", "dev-*.example.com": hosts that no wildcard rule can say.
+_NAME_PATTERN = re.compile(r"\b(?:sub-?domains?|hosts?|domains?|anything|everything|names?)\b[^.]{0,40}\b(?:start\w*|begin\w*|end\w*|contain\w*|prefix\w*|suffix\w*|includ\w* the word)\b|"
+                           r"(?<![\w.*-])(?:[a-z0-9]+-\*|\*[a-z0-9-]+|[a-z0-9-]+\*)(?:\.[a-z0-9-]+)+", re.I)
+_BELOW = re.compile(r"(?<![\w*.])\.((?:[a-z0-9-]{1,63}\.){1,8}[a-z][a-z0-9-]{1,62})(?![\w-])", re.I)        # "ending in .corp.example.com"
+_TIMED = re.compile(r"\b(?:dos|ddos|denial of service|load[- ]?test\w*|stress[- ]?test\w*|time[- ]based|sleep\w*|slow queries|heavy load)\b", re.I)
+AT_ONCE = 4                                       # requests that a hunt has in flight at most (``hunt.Options.workers``)
 _ENGLISH = frozenset("the a an to of is are be not no and or in on at you we our your must may can do for with this that if any all by from as it".split())
 
 
@@ -375,9 +405,12 @@ def _paths(lines: list, sections: list) -> tuple:
         if not line.strip():
             before = ""
             continue
+        if _HEADING.fullmatch(line):                            # pasted without the blank line or the colon that shows a heading
+            section, listed, before = True, True, ""
+            continue
         item = bool(_ITEM.match(line))
         whole = line if item else f"{before} {line}"            # a wrapped sentence
-        forbids = bool(_FORBIDS.search(whole))
+        forbids = bool(_FORBIDS.search(whole) or _LEAVE.search(whole))
         if section or forbids or listed and item:
             for host, path in _TARGET.findall(line):
                 try:
@@ -394,6 +427,7 @@ def with_policy(rules: Rules, text: str) -> Rules:
     """``rules`` tightened by the program's policy text. Never wider than ``rules``. What the text may say but
     this cannot read (another language, lines too long, days of the week) is a blocker, not a guess."""
     from ..reportkit.program_policy import _prepare, parse_policy
+    text = re.sub(r"\bhxxp", "http", re.sub(r"\[(\.|:|dot)\]|\((?:\.|dot)\)", lambda m: ":" if m[1] == ":" else ".", text), flags=re.I)    # mail[.]example[.]com
     policy = parse_policy(text)
     lines = _prepare(text, [])[0]                     # the same line numbers as policy.sections
     blockers, notes = list(rules.blockers), list(rules.notes)
@@ -413,11 +447,23 @@ def with_policy(rules: Rules, text: str) -> Rules:
     sentences = [s for line in lines for s in re.split(r"(?<=[.!?;])\s+", line) if s]
     automation = rules.automation
     robots = [s for s in sentences if len(s) <= MAX_SENTENCE and not _ABOUT_REPORTS.search(s)
-              and (_ROBOT.search(s) and _FORBIDS.search(s) or _BY_HAND.search(s))]
+              and _ROBOT.search(s) and _FORBIDS.search(s)
+              or len(s) <= MAX_SENTENCE and _BY_HAND.search(s) and not re.search(r"\b(?:report|submi|finding)", s, re.I)]
     if policy.automation_allowed == "no" or any(r.stance == "forbidden" for r in policy.automation) or robots:
         automation = "forbidden"
     elif policy.automation_allowed == "yes" and automation == "unknown":
         automation = "allowed"
+    for rule_ in policy.automation:
+        where = [h.lower() for h in _HOST.findall(rule_.sentence)]
+        if rule_.stance == "allowed" and where and not all(any(covers(w, r) for w in where) for r in rules.include):
+            blockers.append(f"the text allows tools on {', '.join(where[:5])}: name only that in the scope")
+    if any(r.startswith("*.") for r in rules.include) and any(_LISTED_ONLY.search(s) for s in sentences):
+        blockers.append(f"the program limits testing to the hosts it lists, your scope has a wildcard: name only those hosts, {take_out}")
+    questions, pause = _open_questions(sentences, policy, automation)
+    blockers += [f"{q}, {take_out}" for q in questions]
+    if pause and rate > 1 / pause:
+        rate = max(0.01, 1 / pause)
+        notes.append(f"the program asks for {pause:g} seconds between requests")
     notes += [f"about automation: {s}" for s in (*(r.sentence for r in policy.automation[:5]), *robots[:3])]
 
     for sentence in sentences:
@@ -428,6 +474,13 @@ def with_policy(rules: Rules, text: str) -> Rules:
                         if not any(r.startswith("*.") and (r == h.lower() or matches(r[2:], h.lower())) for r in rules.include)]
         if only and not all(any(r == n or matches(r.removeprefix("*."), n) for n in named) for r in rules.include):
             blockers.append("the program limits testing to " + ", ".join(named[:5]) + ": name only that in the scope")
+        if _LEAVE.search(sentence) or _FORBIDS.search(sentence):
+            exclude += ["*." + b.lower() for b in _BELOW.findall(sentence)]
+            if named and not only and _LEAVE.search(sentence):   # "us.example.com has its own program"
+                blockers += [f"the text says that {h} is not theirs or is to be left alone, and it is in your scope: exclude it, or settle it, {take_out}"
+                             for h in named if h in rules.include and f"{h}/" not in sentence.lower()]
+                exclude += [h for h in named if h not in rules.include and f"{h}/" not in sentence.lower()
+                            and not any(r.startswith("*.") and matches(r[2:], h) for r in rules.include)]
     for asset in policy.out_of_scope_assets:
         name = asset.identifier.lower()
         if _NOTHING_BUT.search(asset.sentence):
@@ -460,6 +513,13 @@ def with_policy(rules: Rules, text: str) -> Rules:
                 notes.append(f"{name} is left out, the text is unclear about it: {asset.sentence}")
             elif name in rules.include and not name.startswith("*.") and name not in exclude and _FORBIDS.search(asset.sentence):
                 blockers.append(f"the text restricts {name}, which is in your scope: exclude it, or settle it, {take_out}")
+    whole = []
+    for name in exclude:                               # a word that only looked like a host must not lose the others
+        try:
+            whole.append(rule(name))
+        except ValueError:
+            blockers.append(f"{name[:100]!r} could not be read: exclude the hosts it covers, {take_out}")
+    exclude = whole
     found, unread = _paths(lines, policy.sections)
     deny += found
     blockers += [f"excluded path {p[:100]!r} could not be read: add it to deny_paths, {take_out}" for p in unread[:10]]
@@ -469,6 +529,8 @@ def with_policy(rules: Rules, text: str) -> Rules:
         item = policy.technique(technique)
         if item is not None and item.status == "prohibited":
             checks += closed
+    if any(_TIMED.search(s) and (_FORBIDS.search(s) or _LEAVE.search(s)) for s in sentences if len(s) <= MAX_SENTENCE):
+        checks += _TECHNIQUE_CHECKS["denial_of_service"]
     given = {k.lower() for k, _ in rules.headers}
     wanted = []
     for ident in policy.required_identifiers:
@@ -484,7 +546,7 @@ def with_policy(rules: Rules, text: str) -> Rules:
         if name.lower() not in given if name else not given:
             blockers.append(f"the program asks for the header {name}: give it with your own value" if name
                             else "the program seems to ask for a header: give it with your own value")
-    if policy.testing_windows and rules.window is None:
+    if (policy.testing_windows or any(_HOURS.search(s) and _SAYS_TESTING.search(s) for s in sentences if len(s) <= MAX_SENTENCE)) and rules.window is None:
         blockers.append("the program names a testing window: set window (UTC) in the profile")
     if any(_DAYS.search(w.sentence) for w in policy.testing_windows):
         blockers.append(f"the program names days for testing: make sure that today is one, {take_out}")
@@ -501,6 +563,42 @@ def with_policy(rules: Rules, text: str) -> Rules:
     return replace(rules, rate=rate, automation=automation, exclude=tuple(dict.fromkeys(exclude)),
                    deny_paths=tuple(dict.fromkeys(deny)), deny_checks=tuple(dict.fromkeys(checks)),
                    blockers=tuple(dict.fromkeys(blockers)), notes=tuple(dict.fromkeys(n[:400] for n in notes))[:60])
+
+
+_SAYS_TESTING = re.compile(r"\b(?:test\w*|scan\w*|automat\w+|tools?|traffic|requests?)\b", re.I)
+
+
+def _open_questions(sentences: list, policy, automation: str) -> tuple:
+    """``(what the operator has to settle, seconds the text wants between two requests)``. Words that RAVEN cannot turn into a
+    limit close Auto until somebody who read them says so."""
+    out, pause = [], 0.0
+    rated = {r.sentence for r in policy.rate_limits}            # "limit scanning to 3 requests per second" was understood
+    unsure = {r.sentence for r in policy.automation if r.stance == "unclear" and r.sentence not in rated and not any(q.startswith("about reports") for q in r.qualifiers)}
+    for s in sentences:
+        if len(s) > MAX_SENTENCE:
+            continue
+        said = repr(s[:160])
+        tools = bool(_TOOLING.search(s)) and not _ABOUT_REPORTS.search(s)
+        if automation != "forbidden" and (tools and (_UNWELCOME.search(s) or _FORBIDS.search(s)) or any(s in u or u in s for u in unsure)):
+            out.append(f"the text about tools does not clearly allow them: {said}: ask the program, or settle it")
+        elif (tools or _SAYS_TESTING.search(s)) and not _ABOUT_REPORTS.search(s) and _CONDITION.search(s):
+            out.append(f"the program wants to be asked or told before you test: {said}: when that is done")
+        if _NOT_NOW.search(s):
+            out.append(f"the program may be closed at the moment: {said}: make sure that it is open")
+        if _NAME_PATTERN.search(s) and (_FORBIDS.search(s) or _LEAVE.search(s)):
+            out.append(f"the text leaves out hosts by a part of their name: {said}: exclude those hosts")
+        if m := _PARALLEL.search(s):
+            most = next((float(_WORTH.get(g.lower(), 0) or g) for g in m.groups() if g), 0.0)
+            if most < AT_ONCE:
+                out.append(f"the program limits how many requests may run at once: {said}: a hunt has up to {AT_ONCE} under way, so lower --rate")
+        if re.search(r"\b(?:handful|few|couple|minimum|sparing\w*|slowly)\b[^.]{0,40}\b(?:requests?|calls?|per|a|each|every) ?(?:second|minute|hour)?\b", s, re.I) \
+                and re.search(r"requests?|calls?|traffic|per (?:second|minute|hour)", s, re.I) and s not in rated:
+            out.append(f"the program asks for little traffic without a number: {said}: set --rate")
+        for m in _GAP.finditer(s) if re.search(r"request|call|hit|test|scan", s, re.I) else ():
+            number, unit = (m[1], m[2]) if m[1] else (m[3], m[4])
+            value = float(_WORTH.get(number.lower(), 0) or number)
+            pause = max(pause, value / 1000 if unit.lower().startswith(("ms", "milli")) else value * 60 if unit.lower().startswith("m") else value)
+    return out, pause
 
 
 def _in_network(name: str, include: tuple) -> tuple:

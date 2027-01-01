@@ -609,9 +609,14 @@ class H2Sender:
                 started = time.monotonic()
                 conn.reader.deadline = started + (timeout or self.raw.timeout)
                 stream = conn.open(headers, end=not data, limit=max_body)
-                if data:
-                    conn.send_body(stream, data, end=True)
-                conn.run(lambda: stream.done)
+                try:
+                    if data:
+                        conn.send_body(stream, data, end=True)
+                    conn.run(lambda: stream.done)
+                except StopScan:
+                    asked = _plain_req(t, headers, data)
+                    self.raw.client.journal(Req(asked.url, asked.method), "sent, stopped before the answer")
+                    raise
         except _ERRORS as exc:
             stream = stream or Stream(0, 0)
             stream.finish(_text(exc))
@@ -675,6 +680,10 @@ class H2Sender:
                 conn.reader.deadline = started + self.raw.timeout
                 conn._send(last)
                 conn.run(lambda: all(s.done for s in streams))
+        except StopScan:
+            for r in reqs[:len(streams)]:
+                client.journal(Req(r.url, r.method), "part of a group, stopped before its answer")
+            raise
         except _ERRORS as exc:
             streams += [Stream(0, 0) for _ in reqs[len(streams):]]
             for s in streams:

@@ -95,7 +95,8 @@ class Notifier:
         return self.desktop or bool(self.webhook)
 
     def not_into(self, allows_host: Callable[[str], bool]) -> "Notifier":
-        """A webhook on the target would be traffic to it outside the budget and the rules."""
+        """A webhook on the target would be traffic to it outside the budget and the rules. ``allows_host`` goes by the included hosts
+        alone: one that is excluded belongs to the target as well, and is to be left alone even more."""
         if self.webhook and allows_host(urlsplit(self.webhook).hostname or ""):
             raise ValueError("the webhook is on a host of the scope: messages must not go to the target")
         return self

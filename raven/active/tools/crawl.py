@@ -89,16 +89,29 @@ _BAD_PARTS = ("logout", "logoff", "signout", "signoff", "unsubscribe", "delete",
 _BAD_WORDS = frozenset((
     "del", "remove", "erase", "purge", "wipe", "drop", "truncate", "disable", "cancel", "revoke", "revocation",
     "terminate", "uninstall", "reset", "unlink", "disconnect", "unregister", "deregister", "ban", "kill", "shutdown",
-    "restart", "reboot", "flush", "rollback", "clear", "optout", "loeschen", "löschen", "salir", "sair", "esci", "cikis",
+    "restart", "reboot", "flush", "rollback", "clear", "optout", "unsub", "cron", "loeschen", "löschen", "salir", "sair", "esci", "cikis",
     "خروج", "الخروج", "حذف", "התנתק", "התנתקות", "יציאה", "מחק", "מחיקה", "выход", "выйти"))
 # Actions that some applications accept as a plain GET. Words in a value count only behind a parameter that names an action.
 _ACTS = frozenset(("pay", "transfer", "withdraw", "buy", "purchase", "refund", "redeem", "approve", "reject", "decline", "accept",
                    "confirm", "close", "block", "unblock", "suspend", "activate", "enable", "publish", "unpublish", "subscribe",
                    "follow", "unfollow", "vote", "send", "resend", "submit", "rotate", "regenerate", "impersonate", "promote", "grant",
-                   "add", "end", "stop", "save"))
+                   "add", "end", "stop", "save", "like", "unlike", "dislike", "upvote", "downvote", "favorite", "favourite", "unfavorite",
+                   "unfavourite", "toggle", "retry", "rerun", "trigger", "generate", "deploy", "redeliver", "unarchive", "unpin", "unlock", "mute",
+                   "unmute", "unpair", "unwatch", "reserve", "rebuild", "resync", "provision"))
+# Words that also name a thing: they act only behind an object, /jobs/5/run, /groups/5/join.
+_ACTS_ON = frozenset(("run", "start", "done", "finish", "complete", "test", "ping", "copy", "clone", "duplicate", "move", "merge", "flag", "join",
+                      "leave", "build", "sync", "lock", "pin", "archive", "restore", "refresh", "apply", "helpful", "launch", "renew", "assign"))
+_MARKS = re.compile(r"(?:re)?send-|mark-(?:as|all)-|(?:read|seen|accept|approve|clear)-all$|add-to-(?:cart|basket|bag|wish-?list|list|favou?rites)|request-(?:otp|code|sms|reset)")      # longer names, no titles
+_TITLE = re.compile(r"send-(?:an?|your|the|us|me|free|money|flowers|gifts?)-")
+_MAILS = frozenset("newsletter mailing forgot forgotten recover recovery reset subscribe subscription waitlist invite invitation otp sms notify".split())
+_WRITES_TO = frozenset("contact feedback support comment comments ticket tickets enquiry inquiry".split())
+_TEXT_ARG = re.compile(r"(?:\w*[_.-])?(?:message|msg|comment|subject|body|text|feedback|question)", re.I)
+_ADDRESS_ARG = re.compile(r"(?:\w*[_.-])?(?:e-?mail(?:_?address)?|mail|phone(?:_?number)?|mobile|msisdn|recipient|to)", re.I)
+_ACT_NAMES = frozenset("add addtocart buy vote toggle subscribe approve confirm send unpublish publish".split())
+_OBJECT = re.compile(r"\d+|[0-9a-f-]{12,}|.{32,}|.{11,}(?<=\d).*|\{[^{}]*\}", re.I)
 _ABOUT = frozenset("policy policies info information terms faq help guide guides options methods history status page pages list news rates".split())
 _TOKEN_ARG = re.compile(r"(?:token|code|key|hash|sig|signature|otp|ticket)", re.I)
-_ACTION_ARG = frozenset(("action", "act", "do", "cmd", "command", "op", "operation", "task", "event", "func", "function"))
+_ACTION_ARG = frozenset(("action", "act", "do", "cmd", "command", "op", "operation", "task", "event", "func", "function", "fn", "route"))
 _METHOD_ARG = re.compile(r"_?(?:http_?)?method(?:_?override)?|x-http-method(?:-override)?", re.I)
 _BAD_PAIRS = frozenset((("log", "out"), ("log", "off"), ("sign", "out"), ("sign", "off"), ("opt", "out"),
                         ("end", "session"), ("cerrar", "sesion"), ("cerrar", "sesión"), ("cerrar", "sessao"), ("logga", "ut"),
@@ -152,14 +165,28 @@ def acts(url: str) -> bool:
     pairs = [(n.strip(), v.strip()) for n, _, v in (p.partition("=") for p in re.split(r"[&;?]", query))]
     for name, value in pairs:
         if _METHOD_ARG.fullmatch(name) and value.upper() not in ("", "GET", "HEAD") or \
-                set(_words(name)) & _ACTION_ARG and set(_words(value)) & (_ACTS | {"update", "create", "set", "edit", "verify"}):
+                set(_words(name)) & _ACTION_ARG and set(_words(value)) & (_ACTS | _ACTS_ON | {"watch", "update", "create", "set", "edit", "verify"}):
             return True
+        if value and ("".join(_words(name)) in _ACT_NAMES):      # /cart?add=5, /?add-to-cart=5
+            return True
+    everywhere = set(_words(path))
+    if everywhere & _MAILS and any(_ADDRESS_ARG.fullmatch(n) for n, _ in pairs) or \
+            everywhere & _WRITES_TO and any(_TEXT_ARG.fullmatch(n) for n, _ in pairs) or "token" in everywhere and "refresh" in everywhere:
+        return True                              # the server writes to that address, or replaces the session
     # The last part of the path that is no id names the action: /users/5/block, /approve/17, but not /buy/phones.
     parts = [p for p in re.split(r"[/;]", path) if p and not (
         re.fullmatch(r"[\W\d_]+|[0-9a-f-]{12,}|.{32,}", p, re.I) or len(p) > 11 and re.search(r"\d", p))]
     if not parts or _STATIC.search(parts[-1]) or parts[-1].lower().endswith(_SCRIPT_EXT):
         return False
-    last = _words(parts[-1])
+    last, whole = _words(parts[-1]), [p for p in re.split(r"[/;]", path) if p]
+    at = len(whole) - 1 - whole[::-1].index(parts[-1])
+    if last and last[0] in _ACTS_ON and last[-1] not in _ABOUT and len(last) <= 2 and at == len(whole) - 1 and at and _OBJECT.fullmatch(whole[at - 1]):
+        return True
+    name = "-".join(last)
+    if _MARKS.match(name) and not _TITLE.match(name):
+        return True
+    if "verify" in last and at < len(whole) - 1 and len(whole[-1]) >= 12:
+        return True                              # /email/verify/<token> uses the token up
     if last and len(last) <= 2 and last[0] in _ACTS and last[-1] not in _ABOUT:
         return True
     return "verify" in last and any(_TOKEN_ARG.fullmatch(name) for name, _ in pairs)

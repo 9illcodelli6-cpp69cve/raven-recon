@@ -20,6 +20,7 @@ from ..active.cli import build_session
 from ..active.engine import request_key
 from ..active.http import Req, StopScan
 from ..analysis import clean
+from ..autopilot.alone import take
 from ..autopilot.guard import AUTO, Audit, Guard, mask
 from ..autopilot.hunt import Step
 from ..autopilot.rules import Rules
@@ -109,6 +110,10 @@ class Host:
         scopes.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._locks.append(Lock(folder / "server.lock", "this workspace"))
         self._locks.append(Lock(scopes / f"{scope_id(rules)}.lock", "this scope"))
+        sites, crowded = take(rules, scopes)        # a hunt in the app or in a terminal counts as well
+        self._locks += sites
+        if crowded:
+            raise ValueError(crowded)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         self.guard = Guard(rules, audit=Audit(folder / f"audit-{stamp}-{time.time_ns() % 10**6:06d}.jsonl"))
         if self.setup.mode == AUTO and rules.auto_blockers():
@@ -124,6 +129,8 @@ class Host:
             identity=[(label, h) for label, hs in access.identities for h in hs], allow=[], resolver=None,
             oob_server=self.setup.oob_server, oob_token=None), self._log, scope=self.guard.scope, allow=rules.allow)
         client = self.session.client
+        client.journal = self.guard.journal
+        client.keep_home(rules.headers)
         client.always, client.total_rate = rules.headers, True
         from ..active.login import load_recipe
         self._recipe = load_recipe(access.login) if access.login else None

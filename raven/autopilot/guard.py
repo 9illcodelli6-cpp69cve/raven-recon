@@ -23,14 +23,15 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from collections import deque
 from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
-from ..active.gqlread import OVERRIDES, asked_for, not_a_read, writes_by_get
+from ..active.gqlread import asked_for, not_a_read, overrides, writes_by_get
 from ..active.http import READ_METHODS, StopScan, is_credential
 from ..active.pace import RESET, block_page, retry_after
 from ..scope import canonical_url, hostname, matches
@@ -50,9 +51,12 @@ MAX_DELAY = 60.0
 MAX_DECODES = 5                 # a path that is still encoded after this is refused
 REFUSED = frozenset({429, 503})
 ALONE = frozenset({"GET", "HEAD", "OPTIONS"})    # all that Auto sends by itself
+REROUTES = frozenset({"x-original-url", "x-rewrite-url", "x-original-uri", "x-forwarded-uri", "x-forwarded-path"})
 POSTING = frozenset({"smuggling.timing"})       # checks that send a POST although their risk class is not state_changing
 AGENTS = frozenset({"raven", "raven-recon", "ravenrecon", "raven-sec", "raven-sec-cli"})      # names in our User-Agent
 
+_SHOWS = re.compile(r"(?<=[?&])[\w-]{0,20}deleted=", re.I)        # ?include_deleted=1 shows more and deletes nothing
+_PROBE = re.compile(r"=(?=[a-z]{0,9}\d)[a-z0-9]{10}(?=&|$)")           # random values of the parameter search: "x4ban7q2k9" bans nobody
 _PAIR = re.compile(r"([?&;#])([^=&;#\s\"'<>]{1,100})=([^&;#\s\"'<>]+)")
 _SECRET_PARAM = re.compile(r"token|key|secret|sess|sid$|auth|pass|pwd|code|sig|jwt|otp|csrf|xsrf|credential|ticket|nonce|assertion|saml", re.I)
 _USERINFO = re.compile(r"(//)[^/@\s?#]{1,500}@")
@@ -157,11 +161,21 @@ def verify_audit(text: str, head: str = "") -> str:
     return "lines are missing at the end" if head and head != last else ""
 
 
+_PERCENT_U = re.compile(r"%u([0-9a-f]{4})", re.I)             # as IIS reads it
+_DROPPED = re.compile("[\x00-\x20\x7f-\xa0\xad\u200b-\u200f\u2060-\u2064\ufe00-\ufe0f\ufeff]")
+
 # ── paths ────────────────────────────────────────────────────────────────────
 
 def _forms(path: str) -> set:
     """How a server may read ``path``: as sent, decoded, cut at an encoded ``?``, ``#`` or NUL, and with ``;x`` and
-    dot segments removed (before and after double slashes are merged). Empty when it stays encoded: nobody can tell."""
+    dot segments removed (before and after double slashes are merged), and with characters that some servers drop or read as another
+    one (control and zero-width characters, full-width letters). Empty when it stays encoded: nobody can tell."""
+    first = _spellings(path)
+    plain = _DROPPED.sub("", unicodedata.normalize("NFKC", unquote(unquote(_PERCENT_U.sub(lambda m: chr(int(m[1], 16)), path or "/")))))
+    return first if not first or plain in first else first | _spellings(plain)
+
+
+def _spellings(path: str) -> set:
     out, text = set(), path or "/"
     for _ in range(MAX_DECODES):
         out.add(text)
@@ -219,7 +233,7 @@ def _denied(pattern: str, host: str, paths: set) -> bool:
             if "*" in path:
                 if _glob(path, p) or _glob(path, p + "/"):
                     return True
-            elif p == base or p.startswith((base + "/", base + ".")):
+            elif p == base or p.startswith((base + "/", base + ".", base + ":")):
                 return True
     return False
 
@@ -240,7 +254,7 @@ class Robots:
         lines = text[:MAX_ROBOTS].removeprefix("\ufeff").removeprefix("\u00ef\u00bb\u00bf").splitlines()
         for line in lines[:MAX_ROBOTS_LINES]:
             key, sep, value = line.partition("#")[0].partition(":")
-            key, value = re.sub(r"[\s_-]", "", key[:100]).lower(), value.strip()
+            key, value = re.sub(r"[\s_-]", "", key[:100]).lower(), value.strip().strip("\"'")
             if not sep:
                 continue
             if key == "useragent":
@@ -256,6 +270,7 @@ class Robots:
                         groups[a].append((True, value))
             elif re.fullmatch(r"dis+al+ow", key):
                 fresh = False
+                value = re.sub(r"^https?://[^/]*", "", value, flags=re.I) or value and "/"       # written as a whole address
                 if value:
                     for a in agents:
                         groups[a].append((False, (value if value[0] in "/*" else "/" + value)[:2000]))
@@ -273,13 +288,20 @@ class Robots:
         self.rules = [] if self.closed else rules
         self._match = [(allow, len(value), "*".join(map(_robots_form, value.removesuffix("$").split("*"))), value.endswith("$"))
                        for allow, value in self.rules]
+        # Case counts in RFC 9309, but not on every server: /PRIVATE is /private there.
+        self._folded = [(allow, size, value.lower(), whole) for allow, size, value, whole in self._match]
         self.delay = max(delays.get(g, 0.0) for g in own)
 
     def allows(self, path: str) -> bool:
         if self.closed:
             return False
-        path, best, verdict = _robots_form(path), -1, True
-        for allow, size, value, whole in self._match:
+        path = _robots_form(path)
+        return self._verdict(path, self._match) and self._verdict(path.lower(), self._folded)
+
+    @staticmethod
+    def _verdict(path: str, rules: list) -> bool:
+        best, verdict = -1, True
+        for allow, size, value, whole in rules:
             if (size > best or size == best and allow) and _glob(value, path, whole=whole):
                 best, verdict = size, allow
         return verdict
@@ -330,6 +352,7 @@ class Guard:
         self.changed: Callable[[Rules], None] = lambda rules: None      # told of tighter rules
         self.told: Callable[[str], None] = lambda kind: None            # "auto off", "host paused"
         self.valid: Callable[[], str] = lambda: ""      # why the permission no longer holds (workspace, scope, stop)
+        self.crowded = ""                       # another process works on the same site (``alone.take``)
         self._alone = False                     # the running step was started by Auto, not by a yes
         self._robots: Dict[str, Robots] = {}
         self._answers: Dict[str, deque] = {}
@@ -346,6 +369,8 @@ class Guard:
         """Switch Auto on. Raises ``ValueError`` with everything that stands in the way."""
         blockers = self.rules.auto_blockers()
         left = self.rules.max_minutes * 60 - self.auto_seconds
+        if self.crowded:
+            blockers.append(self.crowded)
         if left <= 0:
             blockers.append(f"its time is used up ({self.rules.max_minutes} minutes)")
         if blockers:
@@ -527,17 +552,37 @@ class Guard:
         if not self._alone:
             return ""
         for req in reqs:
-            turned = next((v for k, v in req.headers if k.lower() in OVERRIDES and v.strip().upper() not in ALONE), "")
-            if req.method in ALONE and not turned and not writes_by_get(req):
-                continue
-            why = "a header or the address turns it into a write" if req.method in ALONE else not_a_read(req) if GRAPHQL in self.rules.allow \
-                else "Auto sends GET, HEAD and OPTIONS only"
+            if req.method in ALONE:
+                why = self._still_acts(req)
+                if not why:
+                    continue
+            else:
+                why = not_a_read(req) if GRAPHQL in self.rules.allow else "Auto sends GET, HEAD and OPTIONS only"
             u = urlsplit(req.url)
             if why:
                 self.hold(f"{req.method} {u.netloc}{u.path}", f"not sent: {why}", urls=[req.url], risk="state_changing")
                 return f"held by Auto: {why}"
             self.queries += 1
             self.audit.write("graphql query", url=req.url, fields=asked_for(req))
+        return ""
+
+    def _still_acts(self, req) -> str:
+        """Why a GET, HEAD or OPTIONS is no plain read after all. Steps and tools choose their addresses with the same words; this looks
+        at what really leaves, so that none of them can forget one."""
+        from ..active.tools.crawl import dangerous
+        if any(overrides(k) and v.strip().upper() not in ALONE for k, v in req.headers) or writes_by_get(req):
+            return "a header or the address turns it into a write"
+        if dangerous(_PROBE.sub("=x", _SHOWS.sub("=", req.url))):
+            return "the address looks like a log-out, a deletion or another action"
+        for name, value in req.headers:              # some proxies go by these instead of the address
+            if name.lower().replace("_", "-") in REROUTES:
+                try:
+                    other = canonical_url(urljoin(req.url, value.strip()))
+                except (ValueError, UnicodeError):
+                    return f"{name} leads to an address that cannot be read"
+                why = self.refuses(other) or dangerous(other) and "it looks like a log-out, a deletion or another action"
+                if why:
+                    return f"{name} leads to an address that Auto leaves alone: {why}"
         return ""
 
     def ended(self) -> str:
@@ -582,6 +627,10 @@ class Guard:
             self._paused[host] = f"{host} {why}: paused, not pushed"
         self.audit.write("host paused", host=host, status=resp.status, error=resp.error[:200], reason=why)
         self.told("host paused")
+
+    def journal(self, req, why: str) -> None:
+        """A request that left without an answer that anybody saw (``Client.journal``): it has its line in the log all the same."""
+        self.audit.write("request", method=req.method, url=req.url, status=0, ms=0, note=why)
 
     # ── decisions ────────────────────────────────────────────────────────────
     def judge(self, *, risk: str = "safe", urls=(), method: str = "GET", checks=(), tags=()) -> tuple:
