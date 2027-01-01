@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..security.redaction import redact
-from . import skills
+from . import claims, notebook as nb, skills
 from . import toolkit_tools
+from .observations import Observation, ObservationLog
 
 APPROVAL_TOOLS = frozenset({"http_request", "start_collection", "active_scan", "start_hunt", "run_command"})
 MAX_RESULT_CHARS = 24_000
@@ -60,7 +61,7 @@ TOOL_DEFS: List[Dict[str, Any]] = [
                           ["passive", "probe", "discover", "purpose"])},
     {"name": "collection_status", "description": "State and progress of a collection job started with start_collection.",
      "input_schema": _obj({"job_id": _S}, ["job_id"])},
-    {"name": "http_request", "description": "NEEDS OPERATOR APPROVAL. Send exactly ONE HTTP request to an in-scope URL through RAVEN's scoped sender (out-of-scope URLs are blocked; redirects are not followed; rate/budget limits and Emergency Stop apply). Returns status, headers and up to ~20 KB of body.",
+    {"name": "http_request", "description": "NEEDS OPERATOR APPROVAL. Send exactly ONE HTTP request to an in-scope URL through RAVEN's scoped sender (out-of-scope URLs are blocked; redirects are not followed; rate/budget limits and Emergency Stop apply). Returns status, observation id (obs-…, to cite in record_finding), headers and up to ~20 KB of body.",
      "input_schema": _obj({"method": {"type": "string", "enum": list(HTTP_METHODS)}, "url": _S,
                            "headers": {"type": "object", "additionalProperties": {"type": "string"}},
                            "body": _S, "purpose": _PURPOSE}, ["method", "url", "purpose"])},
@@ -81,9 +82,7 @@ TOOL_DEFS: List[Dict[str, Any]] = [
      "input_schema": _obj({"command": _S, "purpose": _PURPOSE}, ["command", "purpose"])},
     {"name": "write_file", "description": "Save a text file in this run's workspace folder (visible to run_command as /work/<name>).",
      "input_schema": _obj({"name": _S, "content": _S}, ["name", "content"])},
-    {"name": "record_finding", "description": "Save a CANDIDATE finding in the workspace (stays unverified until the operator confirms it). Only with reproducible evidence from this run.",
-     "input_schema": _obj({"title": _S, "url": _S, "severity": {"type": "string", "enum": list(SEVERITIES)},
-                           "description": _S, "evidence": _S}, ["title", "url", "severity", "description", "evidence"])},
+    claims.FINDING_TOOL, nb.NOTE_TOOL, nb.READ_TOOL,
     *toolkit_tools.TOOLKIT_TOOL_DEFS,   # offline and read-only: deliberately not in APPROVAL_TOOLS
 ]
 
@@ -129,10 +128,17 @@ def describe(name: str, inp: Dict[str, Any]) -> str:
 
 
 class ToolBox:
-    """Executes tools against the live RAVEN runtime (callables injected by the server)."""
+    """Executes tools against the live RAVEN runtime (callables injected by the server). ``log`` and ``notebook``
+    belong to the run: a caller that makes a box per call hands in the same ones each time, or nothing can be cited."""
 
-    def __init__(self, ctx: Dict[str, Callable], workdir: Path, halt: Callable[[], Optional[str]]):
+    def __init__(self, ctx: Dict[str, Callable], workdir: Path, halt: Callable[[], Optional[str]],
+                 log: Optional[ObservationLog] = None, notebook: Optional[nb.Notebook] = None):
         self.ctx, self.workdir, self.halt = ctx, Path(workdir), halt
+        self.log, self.notebook = log or ObservationLog(), notebook or nb.Notebook()
+        self.seen: Optional[Observation] = None                 # of the last call
+        self._exchange: Any = None                              # (id, request, response) of the running call
+        self.recorded: List[str] = []
+        self.unproven: List[Dict[str, Any]] = []                # claims that did not pass ``claims.judge``
         self._auto: Any = None               # (tool, input, guard, plan) of the one call Auto let through
 
     # ── checks that run BEFORE the operator is asked ───────────────────────────
@@ -216,6 +222,14 @@ class ToolBox:
     # ── execution ──────────────────────────────────────────────────────────────
     def run(self, name: str, inp: Dict[str, Any]) -> Tuple[str, bool]:
         """(result text, is_error). Approval has already happened for gated tools."""
+        self.seen = self._exchange = None
+        text, err = self._run(name, inp)
+        if name not in ("note", "read_observation", "record_finding"):
+            oid, req, resp = self._exchange or (self.log.new_id(), None, None)
+            self.seen = self.log.add(Observation(oid, name, describe(name, inp), text, err, req, resp))
+        return text, err
+
+    def _run(self, name: str, inp: Dict[str, Any]) -> Tuple[str, bool]:
         if self._auto and (self._auto[0] != name or self._auto[1] is not inp):
             self._auto = None                # Auto's yes is for one call, with exactly this input
             return "not run: Auto let another call through", True
@@ -349,8 +363,10 @@ class ToolBox:
             return f"BLOCKED/FAILED: {r.get('error') or 'blocked by RAVEN'}", True
         hdrs = "\n".join(f"{k}: {v}" for k, v in list((r.get("headers") or {}).items())[:40])
         body = str(r.get("body", ""))
+        oid = self.log.new_id()
+        self._exchange = (oid, req, {"status": r.get("status"), "headers": {str(k): str(v) for k, v in (r.get("headers") or {}).items()}, "body": body})
         return _clip(f"HTTP {r.get('status')} {r.get('reason', '')} · {r.get('bytes', len(body))} bytes · "
-                     f"{r.get('elapsed_ms', '?')} ms\n{hdrs}\n\n{body[:20000]}"), False
+                     f"{r.get('elapsed_ms', '?')} ms · {oid}\n{hdrs}\n\n{body[:20000]}"), False
 
     def _auto_send(self, req):
         from ..autopilot.app import guarded_sender, halting
@@ -380,17 +396,33 @@ class ToolBox:
         return f"saved {name} ({len(data)} chars) — /work/{name} in the sandbox", False
 
     def _t_record_finding(self, inp):
-        url = str(inp.get("url", ""))
+        url, title = str(inp.get("url", "")), str(inp.get("title", ""))[:280]
         if not self.ctx["scope_url"](url):
             return f"refused: {url} is outside the scope", True
         sev = str(inp.get("severity", "info")).lower()
         if sev not in SEVERITIES:
             return f"severity must be one of {SEVERITIES}", True
-        fid = self.ctx["record_finding"](str(inp.get("title", ""))[:300], url, sev,
-                                         str(inp.get("description", ""))[:8000], str(inp.get("evidence", ""))[:20000])
+        about = str(inp.get("description", ""))[:8000]
+        verdict = claims.judge(inp, self.log)
+        if not verdict.ok:
+            note = {"title": title, "url": url, "severity": sev, "description": about[:2000], "missing": verdict.missing}
+            self.unproven = [n for n in self.unproven if (n["title"], n["url"]) != (title, url)][-49:] + [note]
+            return ("not recorded as a finding, kept as an unproven note. Missing:\n- " + "\n- ".join(verdict.missing)), False
+        for row in self.ctx["findings"](500) if "findings" in self.ctx else []:
+            if row.get("title") == f"[Claude agent] {title}" and row.get("url") == url and row.get("review_status") != "dismissed":
+                return f"already recorded as {row.get('id')}", False
+        fid = self.ctx["record_finding"](title, url, sev, about, verdict.evidence[:20000])
         if not fid:
             return "could not record the finding (no workspace open?)", True
+        self.unproven = [n for n in self.unproven if (n["title"], n["url"]) != (title, url)]
+        self.recorded.append(f"{fid}: {title} ({url}), from {', '.join(dict.fromkeys(verdict.cited))}")
         return f"candidate finding {fid} recorded (unverified — needs the operator's review)", False
+
+    def _t_note(self, inp):
+        return self.notebook.add(str(inp.get("kind", "")), inp.get("text"), self.log, inp.get("observation_id"), inp.get("close"))
+
+    def _t_read_observation(self, inp):
+        return nb.read_observation(self.log, inp.get("id"), inp.get("offset"))
 
     def _t_toolkit_list(self, inp):
         text = toolkit_tools.toolkit_list(inp, limit=MAX_RESULT_CHARS)

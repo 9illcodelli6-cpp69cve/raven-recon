@@ -706,7 +706,7 @@ def test_tool_names_are_unique_and_toolkit_tools_are_registered_once():
     assert len(names) == len(set(names))
     assert names.count("toolkit_list") == 1 and names.count("toolkit_run") == 1
     assert {"get_scope", "http_request", "run_command", "start_collection", "record_finding", "write_file"} <= set(names)
-    assert len(names) == 22
+    assert len(names) == 24
 
 
 def test_every_defined_tool_has_a_toolbox_method():

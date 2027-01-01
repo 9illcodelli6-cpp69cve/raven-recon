@@ -341,7 +341,7 @@ def run_agent(objective: str, scope, allow_private: bool = False, inp=input, eng
                 ok = ans.lower() in ("y", "yes", "نعم", "اه", "اي")
                 run.decide(ok, "" if ok else ans, action_id=p["id"])
                 continue
-            if snap["state"] in ("DONE", "FAILED", "CANCELLED", "REFUSED", "BUDGET"):
+            if snap["state"] in ("DONE", "FAILED", "CANCELLED", "REFUSED", "BUDGET", "INTERRUPTED"):
                 for st in run.snapshot()["steps"][shown:]:
                     _print_step(st)
                 if snap["state"] != "DONE":
