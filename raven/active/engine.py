@@ -506,7 +506,7 @@ class Scanner:
         report.errors += [text + (f" ({n} times)" if n > 1 else "") for text, n in self._errors.items()]
         again = f"{self._coverage.reused} tests not repeated: clean in an earlier run" if self._coverage.reused else ""
         told, ses.notes = ses.notes, []
-        report.skipped = [*filter(None, [ses.client.withheld_note()]), *self._coverage.gaps(told), *filter(None, [again]),
+        report.skipped = [*ses.client.notes(), *self._coverage.gaps(told), *filter(None, [again]),
                           *told, *report.skipped, *self._silent]
         report.requests_sent, report.stopped = ses.client.sent, self._stopped
         report.elapsed_s = time.monotonic() - started

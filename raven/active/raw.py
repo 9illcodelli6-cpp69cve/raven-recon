@@ -11,6 +11,8 @@ that connects to a target itself (the two tools use its connections), so it repe
 * TLS with certificate and host name validation, SNI, ALPN ``http/1.1``,
 * every request is admitted by the client first (budget, per-host rate, stop event), and
   429/503 answers make the client back off,
+* login attempts are claimed from the client's login guard, a parallel group as a whole,
+* https is never used for a port that turns out to speak plain HTTP, nor the other way round: the error says so,
 * wall-clock deadlines (a dripping server cannot extend them), capped response size,
 * redirects are never followed and every connection is closed after use.
 
@@ -24,6 +26,7 @@ exists nowhere after an ``@``. Servers choose the site by the name before the co
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import ipaddress
 import os
@@ -38,7 +41,8 @@ from urllib.parse import urlsplit
 
 from ..scope import canonical_url
 from ..sec_ai.cli import _public, connect_pinned, pinned
-from .http import Client, Req, Resp, StopScan
+from .http import Client, Req, Resp, StopScan, wrong_scheme
+from .loginguard import LoginHeld
 
 MAX_RACE = 30
 MAX_REQUEST = 64 * 1024
@@ -92,6 +96,14 @@ class _Refused(Exception):
     def __init__(self, text: str, blocked: bool = True):
         super().__init__(text)
         self.blocked = blocked
+
+
+class WrongScheme(OSError):
+    """The port does not speak what the URL says; the text names the URL to use."""
+
+
+def _failure(exc: BaseException) -> str:
+    return str(exc) if isinstance(exc, WrongScheme) else f"{type(exc).__name__}: {exc}"[:200]
 
 
 @dataclass(frozen=True)
@@ -223,6 +235,8 @@ class RawSender:
             raise _Refused(f"invalid URL: {exc}") from None
         if not self._scope.allows_url(url) or not self.client.allows(url):
             raise _Refused("outside the engagement scope")
+        if why := self.client.pace.closed(url):
+            raise _Refused(why)
         u = urlsplit(url)
         port = u.port or (443 if u.scheme == "https" else 80)
         try:
@@ -246,8 +260,10 @@ class RawSender:
             sock.settimeout(timeout)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             return self._tls.wrap_socket(sock, server_hostname=t.host) if t.scheme == "https" else sock
-        except BaseException:
+        except BaseException as exc:
             sock.close()
+            if wrong := wrong_scheme(t.url, f"{type(exc).__name__}: {exc}"):
+                raise WrongScheme(wrong) from None
             raise
 
     # ── building requests ────────────────────────────────────────────────────
@@ -279,7 +295,8 @@ class RawSender:
 
     # ── sending ──────────────────────────────────────────────────────────────
 
-    def _read(self, sock, method: str, started: float, timeout: float) -> RawResult:
+    def _read(self, sock, method: str, started: float, timeout: float,
+              target: Optional[_Target] = None) -> RawResult:
         reader, out = _Reader(sock, started + timeout, self.client.stop), RawResult()
         try:
             reader.read(method)
@@ -295,13 +312,30 @@ class RawSender:
         out.status, out.headers, out.raw_head = reader.status, reader.headers, reader.raw_head
         out.body, out.truncated = bytes(reader.out).decode("utf-8", "replace"), reader.truncated
         out.leftover = bytes(reader.buf[:MAX_HEAD])
+        if target and (wrong := wrong_scheme(target.url, head=out.raw_head or out.leftover, body=out.body if out.status == 400 else "")):
+            out.error = wrong
         return out
 
-    def _account(self, host: str, resp: Resp, req: Optional[Req] = None, raw: Optional[Req] = None) -> None:
+    @contextlib.contextmanager
+    def logins(self, reqs: list):
+        """Claim the login attempts in ``reqs`` from the client's guard for the time of one send. The caller puts the answers
+        into the list this yields, in order; what has none was not sent. Raises ``LoginHeld``."""
+        answers: list = []
+        ticket = self.client.logins.claim(reqs, self.client.stop)
+        try:
+            yield answers
+        finally:
+            if ticket is not None:
+                answers += [Resp(blocked=True)] * (len(reqs) - len(answers))
+                self.client.logins.settle(ticket, reqs, answers)
+
+    def _account(self, host: str, resp: Resp, req: Optional[Req] = None, raw: Optional[Req] = None,
+                 sent: Optional[float] = None) -> None:
         """What ``Client.send`` does after an answer: error count, back-off, observers."""
         if not resp.ok:
             self.client.errors += 1
-        self.client.back_off(host, resp)
+        about = req or raw
+        self.client.back_off(host, resp, about.url if about else "", sent)
         if raw is not None and self.client.record is not None:
             self.client.record(raw, resp)
         for observe in list(self.client.observers) if req is not None else ():
@@ -311,20 +345,23 @@ class RawSender:
                 pass
 
     def _one(self, target: _Target, data: bytes, method: str, timeout: float) -> RawResult:
-        self.client.admit(target.host)
-        try:
-            sock = self._connect(target, self.timeout)
-        except OSError as exc:
-            result = RawResult(error=f"{type(exc).__name__}: {exc}"[:200])
-        else:
-            with sock:
-                started = time.monotonic()
-                try:
-                    sock.sendall(data)
-                except OSError:
-                    pass                    # refused early: the answer may still be readable
-                result = self._read(sock, method, started, timeout)
-        self._account(target.host, result.to_resp(), raw=Req(target.url, method or "GET"))
+        with self.logins([_as_req(target.url, data)]) as answers:
+            self.client.admit(target.host)
+            sent = self.client._clock()
+            try:
+                sock = self._connect(target, self.timeout)
+            except OSError as exc:
+                result = RawResult(error=_failure(exc))
+            else:
+                with sock:
+                    started = time.monotonic()
+                    try:
+                        sock.sendall(data)
+                    except OSError:
+                        pass                    # refused early: the answer may still be readable
+                    result = self._read(sock, method, started, timeout, target)
+            answers.append(result.to_resp())
+        self._account(target.host, answers[0], raw=Req(target.url, method or "GET"), sent=sent)
         return result
 
     def exchange(self, url: str, data: bytes, read_timeout: Optional[float] = None) -> RawResult:
@@ -334,7 +371,10 @@ class RawSender:
             method = _check_head(data, target.authority)
         except _Refused as exc:
             return RawResult(blocked=exc.blocked, error=str(exc))
-        return self._one(target, bytes(data), method, read_timeout or self.timeout)
+        try:
+            return self._one(target, bytes(data), method, read_timeout or self.timeout)
+        except LoginHeld as exc:
+            return RawResult(blocked=True, error=str(exc))
 
     def send_host(self, req: Req, suffix: str) -> Resp:
         """``req`` with ``suffix`` after the target's own name in ``Host`` (see the module docstring)."""
@@ -363,7 +403,10 @@ class RawSender:
         skip = (b"upgrade:", b"sec-websocket-key:", b"sec-websocket-version:", b"sec-websocket-extensions:")
         lines = [ln for ln in lines if not ln.lower().startswith(skip)]
         lines += [b"Connection: Upgrade", b"Upgrade: websocket", b"Sec-WebSocket-Version: 13", b"Sec-WebSocket-Key: " + key]
-        result = self._one(target, b"\r\n".join(lines) + b"\r\n\r\n", "GET", self.timeout)
+        try:
+            result = self._one(target, b"\r\n".join(lines) + b"\r\n\r\n", "GET", self.timeout)
+        except LoginHeld as exc:
+            return RawResult(blocked=True, error=str(exc))
         expected = base64.b64encode(hashlib.sha1(key + _WS_GUID).digest()).decode()
         result.upgraded = result.status == 101 and result.headers.get("sec-websocket-accept") == expected
         return result
@@ -389,6 +432,14 @@ class RawSender:
             return [Resp(blocked=getattr(exc, "blocked", True), error=str(exc)) for _ in reqs]
         if self.client.remaining < len(reqs) + bool(warmup):
             raise StopScan(f"request budget too small for a group of {len(reqs)}")
+        try:
+            with self.logins([_as_req(r.url, data) for r, data in zip(reqs, wire)]) as answers:
+                answers += self._volley(reqs, wire, targets, warmup)
+        except LoginHeld as exc:
+            return [Resp(blocked=True, error=str(exc)) for _ in reqs]
+        return answers
+
+    def _volley(self, reqs: list, wire: list, targets: dict, warmup: bool) -> list:
         if warmup:
             first = targets[reqs[0].url]
             self.client.get(f"{first.scheme}://{first.authority}/")
@@ -405,15 +456,15 @@ class RawSender:
             except OSError as exc:
                 if sock is not None:
                     sock.close()
-                return f"{type(exc).__name__}: {exc}"[:200]
+                return _failure(exc)
 
         def collect(item):
             r, sock, started = item
             if isinstance(sock, str):
                 return Resp(error=sock)
-            return self._read(sock, r.method, started, self.timeout).to_resp()
+            return self._read(sock, r.method, started, self.timeout, targets[r.url]).to_resp()
 
-        socks: list = []
+        socks, sent = [], self.client._clock()
         with ThreadPoolExecutor(max_workers=len(reqs), thread_name_prefix="raven-race") as pool:
             try:
                 socks = list(pool.map(prepare, zip(reqs, wire)))
@@ -432,8 +483,18 @@ class RawSender:
                     if not isinstance(sock, str):
                         sock.close()
         for r, resp in zip(reqs, out):
-            self._account(targets[r.url].host, resp, r)
+            self._account(targets[r.url].host, resp, r, sent=sent)
         return out
+
+
+def _as_req(url: str, data: bytes) -> Req:
+    """Hand-built bytes as the login guard reads them."""
+    head, _, body = bytes(data).partition(b"\r\n\r\n")
+    lines = [line.partition(":") for line in head.decode("latin-1").splitlines()[1:]]
+    target = (head.split(b"\r\n", 1)[0].split(b" ") + [b""])[1].decode("latin-1")
+    u = urlsplit(url)
+    return Req(f"{u.scheme}://{u.netloc}{target}" if target.startswith("/") else url, head.split(b" ", 1)[0].decode("latin-1"),
+               tuple((k.strip(), v.strip()) for k, _, v in lines), body.decode("utf-8", "replace"))
 
 
 def _check_head(data: bytes, authority: str) -> str:

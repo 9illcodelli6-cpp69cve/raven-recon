@@ -472,3 +472,67 @@ def test_auto_and_audit_modes_are_recorded():
 
 def test_robots_alone():
     assert Robots().allows("/x") and not Robots(closed=True).allows("/x")
+
+
+# ── signs of a ban ───────────────────────────────────────────────────────────
+
+WALL = {"server": "cloudflare", "cf-ray": "1"}
+WALL_TEXT = "<title>Attention Required! | Cloudflare</title><p>Sorry, you have been blocked</p>"
+
+
+def feed(g, *answers):
+    """Each answer: ``(path, Resp)``. Returns how many were given before the host was paused."""
+    for n, (path, r) in enumerate(answers):
+        if g.paused("a.example.com"):
+            return n
+        g.after(Req(A + path), r)
+    return len(answers) if g.paused("a.example.com") else 0
+
+
+def wall():
+    return Resp(True, 403, dict(WALL), WALL_TEXT)
+
+
+def test_pages_that_had_answered_and_now_show_a_block_page_pause_at_once():
+    g = guard()
+    feed(g, *((f"/{i}", resp()) for i in range(12)))
+    assert feed(g, *((f"/{i}", wall()) for i in range(12))) == 3
+    assert "had answered before" in g.paused("a.example.com") and not g.paused("b.example.com")
+
+
+def test_a_block_page_on_one_path_or_to_payloads_is_no_ban_yet():
+    g = guard()
+    mixed = [x for i in range(20) for x in (("/one", wall()), (f"/ok{i}", resp()), (f"/p?q={i}", wall()), (f"/ok{i}b", resp()))]
+    assert feed(g, ("/one", resp()), *mixed) == 0
+    assert feed(g, *((f"/p?q=x{i}", wall()) for i in range(12))) == 6                      # the old rule, as before: 9 of the last 12
+    assert "9 x a block page" in g.paused("a.example.com") and "filter" not in g.paused("a.example.com")
+    g = guard()
+    feed(g, ("/", resp()), *((f"/p?q=x{i}", wall()) for i in range(12)))
+    assert "filter that stops the tests" in g.paused("a.example.com")
+
+
+def test_an_ordinary_refusal_is_no_sign():
+    g = guard()
+    feed(g, *((f"/{i}", resp()) for i in range(10)))
+    assert feed(g, *((f"/{i}", resp(403, "<h1>Forbidden</h1>")) for i in range(40))) == 0
+
+
+def test_cut_connections_in_a_row():
+    cut = lambda: resp(0, ok=False)  # noqa: E731
+    g, bad = guard(), Resp(error="ConnectionResetError: x")
+    assert feed(g, *((f"/{i}", r) for i in range(20) for r in (bad, bad, bad, bad, resp()))) == 0 or "keeps refusing" in g.paused("a.example.com")
+    g = guard()
+    assert feed(g, *(("/crash", bad) for _ in range(8))) == 0                               # one address that crashes
+    g = guard()
+    assert feed(g, *((f"/{i}", bad) for i in range(8))) == 5 and "cut 5 connections" in g.paused("a.example.com")
+    g = guard()
+    assert feed(g, *((f"/{i}", cut()) for i in range(8))) == 0                              # no answer: the slower rule
+
+
+def test_a_long_retry_after_on_two_paths():
+    g = guard()
+    wait = lambda s: Resp(True, 429, {"retry-after": s}, "")  # noqa: E731
+    assert feed(g, *(("/a", wait("900")) for _ in range(4)), ("/b", wait("3")), ("/b", wait("60"))) == 0
+    assert feed(g, ("/c", wait("600"))) == 1 and "wait 900 s" in g.paused("a.example.com")
+    g.resume_host("a.example.com")
+    assert feed(g, ("/c", wait("600"))) == 0                                                # a resumed host starts afresh

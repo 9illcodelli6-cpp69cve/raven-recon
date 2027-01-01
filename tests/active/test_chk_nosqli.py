@@ -8,6 +8,7 @@ import pytest
 
 from raven.active.checks import nosqli
 from raven.active.http import Req
+from raven.active.loginguard import LoginGuard
 from raven.active.model import insertion_points
 
 from .lab import Lab, run_check
@@ -86,9 +87,11 @@ def listing(query, loud=False, extra=""):
     return 200, H, f"<h1>Users</h1>\n{extra}\n<p>{len(found)} found</p>\n" + "\n".join(f"<li>{n}</li>" for n in found)
 
 
-def scan(check, route, path, *, method="GET", headers=(), body="", kind=None, name=None):
+def scan(check, route, path, *, method="GET", headers=(), body="", kind=None, name=None, guess=0):
     lab = Lab({"/p*": route, "/login": route, "/search": route, "/password/reset": route, "/users/delete": route})
     with lab.session(allow=("safe", "state_changing")) as s:
+        if guess:                       # the operator's --fuzz-login --login-attempts N
+            s.client.logins = LoginGuard(guess, fuzz=True)
         found = run_check(s, check(), Req(lab.url(path), method, headers, body), kind=kind, name=name)
     return found, lab.hits
 
@@ -127,9 +130,11 @@ def login(r):
     ("application/json", '{"name": "alice", "pw": "wrong"}'),
     ("application/x-www-form-urlencoded", "name=alice&pw=wrong")])
 def test_operator_on_a_failed_login_uses_ne(ctype, body):
-    found, hits = scan(nosqli.NoSqlOperator, login, "/login", method="POST", headers={"Content-Type": ctype}, body=body)
+    found, hits = scan(nosqli.NoSqlOperator, login, "/login", method="POST", headers={"Content-Type": ctype}, body=body, guess=20)
     assert [(f.param, f.detail["operator"]) for f in found] == [("pw", "$ne")]
     assert len(hits) <= 2 + 2 + 13
+    found, hits = scan(nosqli.NoSqlOperator, login, "/login", method="POST", headers={"Content-Type": ctype}, body=body)
+    assert found == [] and len(hits) == 2               # without that word: the recorded login, and no guess
 
 
 def test_operator_keeps_json_types():

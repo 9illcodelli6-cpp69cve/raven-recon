@@ -79,8 +79,8 @@ class _PinnedHTTP(http.client.HTTPConnection):
 class _PinnedHTTPS(http.client.HTTPSConnection):
     response_class = TimedResponse
 
-    def __init__(self, host, ips, port, timeout):
-        super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
+    def __init__(self, host, ips, port, timeout, context=None):
+        super().__init__(host, port, timeout=timeout, context=context or ssl.create_default_context())
         self._ips = ips
 
     def connect(self):
@@ -101,11 +101,19 @@ def _public(ip) -> bool:
 _DROP_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "proxy-authorization"}
 
 
-def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_body: int = 1_000_000):
+def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_body: int = 1_000_000,
+                reuse: bool = False):
     """One request, only to an in-scope URL, to a resolved address that is public (unless
     --allow-private for a local lab), with the connection pinned to that address (no
-    DNS-rebinding), redirects NOT followed."""
+    DNS-rebinding), redirects NOT followed. ``reuse``: keep connections open between requests where
+    ``raven.active.keepalive`` allows it. ``stale`` in an answer says that the server had closed such a connection: the
+    caller, who counts requests, may send once more with ``"fresh": True``. ``elapsed_ms`` counts from the request,
+    not from the connection."""
+    from ..active.http import is_credential
+    from ..active.keepalive import RESENDABLE, Idle, reusable
     from ..scope import canonical_url
+    idle = Idle() if reuse else None
+    tls: list = []                      # one context for all requests: loading the CA store costs more than a handshake
 
     def send(req: dict) -> dict:
         try:
@@ -137,24 +145,42 @@ def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_b
                 continue
             headers[k] = v
         headers.setdefault("User-Agent", "RAVEN-Sec-cli/1.0 (authorized testing)")
-        headers["Connection"] = "close"          # one connection per request, so the server need not wait for more
+        if idle is None:
+            headers["Connection"] = "close"      # one connection per request, so the server need not wait for more
         body = req.get("body") or None
-        conn_cls = _PinnedHTTPS if u.scheme == "https" else _PinnedHTTP
-        conn = conn_cls(u.hostname, pinned(ips), port, timeout)
-        t = time.time()
+        path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+        ways = pinned(ips)
+        key = (u.scheme, u.hostname, port, tuple(sorted((k.lower(), v) for k, v in headers.items() if is_credential(k))))
+        conn = idle.take(key, ways) if idle and method in RESENDABLE and not req.get("fresh") else None
+        used, clean, r, t = conn is not None, False, None, time.time()
         try:
-            path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+            if used:
+                conn.sock.settimeout(timeout)        # the last answer's deadline is not this one's
+            else:
+                if u.scheme == "https":
+                    if not tls:
+                        tls.append(ssl.create_default_context())
+                    conn = _PinnedHTTPS(u.hostname, ways, port, timeout, tls[0])
+                else:
+                    conn = _PinnedHTTP(u.hostname, ways, port, timeout)
+                conn.connect()
+                t = time.time()
             conn.request(method, path, body=body.encode() if isinstance(body, str) else body, headers=headers)
             r = conn.getresponse()
             data = r.read(max_body)
+            clean = idle is not None and reusable(method, r)
             return {"ok": True, "status": r.status, "reason": r.reason, "headers": dict(r.getheaders()),
                     "header_pairs": r.getheaders(), "raw": data,
                     "body": data.decode("utf-8", "replace"), "bytes": len(data),
                     "elapsed_ms": int((time.time() - t) * 1000)}
         except (OSError, http.client.HTTPException, ValueError) as exc:   # ValueError: a header that cannot be sent
-            return {"error": f"{type(exc).__name__}: {exc}"[:500]}
+            stale = used and r is None and isinstance(exc, (ConnectionError, ssl.SSLEOFError))
+            return {"error": f"{type(exc).__name__}: {exc}"[:500], "stale": stale}
         finally:
-            conn.close()
+            if clean:
+                idle.give(key, conn)
+            elif conn is not None:
+                conn.close()
 
     return send
 

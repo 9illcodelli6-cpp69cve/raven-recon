@@ -28,6 +28,7 @@ from typing import Callable, Dict, List, Optional
 from urllib.parse import unquote, urlsplit
 
 from ..active.http import READ_METHODS, StopScan, is_credential
+from ..active.pace import RESET, block_page, retry_after
 from ..scope import canonical_url, hostname, matches
 from ..security.redaction import redact
 from .rules import Rules
@@ -36,6 +37,9 @@ MANUAL, AUTO = "manual", "auto"
 MODES = (MANUAL, AUTO)
 WINDOW = 12                     # answers looked at per host
 REFUSALS = 9                    # so many refusals among them pause the host
+TURNED = 3                      # pages that had answered and now show a block page: paused at once
+RESETS = 5                      # connections cut in a row, on at least TURNED paths
+LONG_WAIT = 120.0               # a Retry-After from here on, seen on two paths, is a request to go away
 MAX_ROBOTS = 500_000
 MAX_ROBOTS_LINES, MAX_ROBOTS_RULES = 20_000, 5000
 MAX_DELAY = 60.0
@@ -297,6 +301,7 @@ class Guard:
         self._alone = False                     # the running step was started by Auto, not by a yes
         self._robots: Dict[str, Robots] = {}
         self._answers: Dict[str, deque] = {}
+        self._signs: Dict[str, _Signs] = {}
         self._paused: Dict[str, str] = {}
         self._next: Dict[str, float] = {}
         self.requests = 0
@@ -358,6 +363,7 @@ class Guard:
         with self._lock:
             self._paused.pop(host, None)
             self._answers.pop(host, None)
+            self._signs.pop(host, None)
         self.audit.write("host resumed", host=host)
 
     def refuses(self, url: str) -> str:
@@ -459,16 +465,24 @@ class Guard:
 
     def after(self, req, resp) -> None:
         """Observer of every answer: records it, and pauses a host that keeps refusing."""
-        host = _host(urlsplit(req.url).hostname or "")
-        bad = not resp.ok or resp.status in REFUSED or resp.status == 403 and _blocked(resp)
+        u = urlsplit(req.url)
+        host, blocked = _host(u.hostname or ""), block_page(resp)
+        bad = not resp.ok or resp.status in REFUSED or blocked
         self.audit.write("request", method=req.method, url=req.url, status=resp.status, ms=resp.elapsed_ms)
         with self._lock:
             seen = self._answers.setdefault(host, deque(maxlen=WINDOW))
-            seen.append(bad)
-            if sum(seen) < REFUSALS or host in self._paused:
+            seen.append("" if not bad else "a block page" if blocked else f"status {resp.status}" if resp.ok else
+                        "a cut connection" if RESET.search(resp.error) else "no answer")
+            why = self._signs.setdefault(host, _Signs()).add(req, resp, u.path or "/", blocked, bad)
+            if not why and sum(map(bool, seen)) >= REFUSALS:
+                counted = {kind: list(seen).count(kind) for kind in seen if kind}
+                why = "keeps refusing or not answering (" + ", ".join(f"{n} x {kind}" for kind, n in counted.items()) + ")"
+                if self._signs[host].only_new():
+                    why += "; only requests that had never worked before were refused, which looks like a filter that stops the tests"
+            if not why or host in self._paused:
                 return
-            self._paused[host] = f"{host} keeps refusing or not answering: paused, not pushed"
-        self.audit.write("host paused", host=host, status=resp.status, error=resp.error[:200])
+            self._paused[host] = f"{host} {why}: paused, not pushed"
+        self.audit.write("host paused", host=host, status=resp.status, error=resp.error[:200], reason=why)
 
     # ── decisions ────────────────────────────────────────────────────────────
     def judge(self, *, risk: str = "safe", urls=(), method: str = "GET", checks=(), tags=()) -> tuple:
@@ -512,10 +526,42 @@ class Guard:
                 "audit_error": self.audit.failed, "audit": {"lines": self.audit.count, "head": self.audit.head}}
 
 
-def _blocked(resp) -> bool:
-    """A 403 that is a block page or challenge, not the application's own "forbidden"."""
-    from ..analyzers.waf_detect import classify_block
-    try:
-        return bool(classify_block(resp.status, resp.headers, resp.body[:100_000]).is_blocking)
-    except Exception:
-        return False
+class _Signs:
+    """What one host's answers say about a ban, apart from how many refusals there were: pages that had worked are the
+    control for it, because a filter that stops a payload leaves them alone. Every sign can only pause earlier."""
+
+    def __init__(self):
+        self.good: set = set()                  # reads that were answered
+        self.turned: set = set()                # of those, the ones that now show a block page
+        self.cut: list = []                     # paths of connections cut in a row
+        self.waits: dict = {}                   # path -> seconds of a long Retry-After
+        self.fresh = self.old = 0               # refused requests: never worked before, worked before
+
+    def add(self, req, resp, path: str, blocked: bool, bad: bool) -> str:
+        key = (req.method, req.url, req.headers)        # headers: another identity may well be refused there
+        known = key in self.good
+        if bad:
+            self.old, self.fresh = self.old + known, self.fresh + (not known)
+        elif req.method in READ_METHODS and resp.status < 400:
+            self.turned.discard(key)
+            if len(self.good) < 2000:
+                self.good.add(key)
+        if blocked and known:
+            self.turned.add(key)
+        if resp.ok:
+            self.cut.clear()
+        elif RESET.search(resp.error):
+            self.cut.append(path)
+        wait = retry_after(resp) if resp.status in REFUSED else 0.0
+        if wait >= LONG_WAIT:
+            self.waits[path] = wait
+        if len(self.turned) >= TURNED:
+            return f"now shows a block page on {len(self.turned)} pages that had answered before"
+        if len(self.cut) >= RESETS and len(set(self.cut)) >= TURNED:
+            return f"cut {len(self.cut)} connections in a row, on {len(set(self.cut))} different paths"
+        if len(self.waits) >= 2:
+            return f"asks on {len(self.waits)} paths to wait {int(max(self.waits.values()))} s (Retry-After)"
+        return ""
+
+    def only_new(self) -> bool:
+        return self.fresh > 0 and not self.old and bool(self.good)
