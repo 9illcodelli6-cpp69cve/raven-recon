@@ -10,9 +10,11 @@ values). A redirect is followed once, because "saved" and "token expired" often 
 its message. Needed for a finding:
 
 * the request depends on the session: without credentials the answer is different (that control is also a write attempt, which
-  the server should refuse),
+  the server should refuse). When only lines of the page differ, they are compared with what differs on the home page
+  with and without the session: a menu that says "Log out" or "Sign in" says nothing about this request,
 * the forged request is accepted twice,
-* a token exists and is not needed or not compared; or there is no token at all and the session cookie was *seen* to be
+* a token exists in the request itself (one that only the operator's default headers add is not the form's) and is not
+  needed or not compared; or there is no token at all and the session cookie was *seen* to be
   sent cross-site (``SameSite=None`` or no ``SameSite``).
 
 ``confirmed`` also needs the answer to tell success from the same page opened without a write; otherwise an application
@@ -24,11 +26,11 @@ Firefox and Safari send it by default. A sibling subdomain counts as same-site, 
 attribute is read from ``Set-Cookie`` in the answers and in one request to the home page; if it is not seen there
 the finding says so.
 
-Requests beyond the two baselines: at most 13 (5 of them writes: 1 untouched, 1 without session, 3 forged), 1 when
+Requests beyond the two baselines: at most 15 (5 of them writes: 1 untouched, 1 without session, 3 forged), 1 when
 there is neither a token nor a cookie that is sent cross-site. Not replayed: DELETE, and paths that read like a payment, a
-deletion, a message to somebody, a password change or a login. Only URL-encoded forms; JSON and multipart are left out. A token
-that works once makes the two baselines differ: nothing is concluded then. Parallel checks on the same account
-can change the message shown after a redirect, which causes a miss.
+deletion, a message to somebody, a password change, a login or a form that sends a mail (forgotten password, newsletter).
+Only URL-encoded forms; JSON and multipart are left out. A token that works once makes the two baselines differ: nothing
+is concluded then. Parallel checks on the same account can change the message shown after a redirect, which causes a miss.
 """
 from __future__ import annotations
 
@@ -46,7 +48,8 @@ from ..registry import register
 FOREIGN = "https://raven-cross-site.invalid"
 _NEVER = re.compile(
     r"delet|remov|destroy|purge|erase|\bclose|deactivat|cancel|pay(?!load)|purchas|checkout|\border|charg|refund|transfer|withdraw"
-    r"|invit|send|message|(?<!e)mail|share|publish|log-?in|log-?out|sign-?(?:in|out|up)|regist|password|passwd|reset|2fa|otp", re.I)
+    r"|invit|send|message|(?<!e)mail|share|publish|log-?in|log-?out|sign-?(?:in|out|up)|regist|password|passwd|reset"
+    r"|forgot|recover|newsletter|subscri|2fa|otp", re.I)
 # A long value with a digit: tokens, nonces and ids that are new in every page.
 # "/" only counts inside quotes and not at the start, so that two different paths never look alike.
 _TOKEN = re.compile(r"""(?<=["'])(?=[\w+/=-]{0,200}\d)[\w+=-][\w+/=-]{31,}(?=["'])|(?<![\w+=-])(?=[\w+=-]{0,200}\d)[\w+=-]{16,}""")
@@ -100,7 +103,7 @@ class Form(NamedTuple):
             return None
         plain = tuple((k, v) for k, v in full.headers if not is_credential(k) and not _is_csrf_name(k)
                       and not k.lower().startswith("sec-") and k.lower() not in ("origin", "referer", "x-requested-with"))
-        tokens = tuple(dict.fromkeys(k for k, v in [*fields, *query, *full.headers] if v and _is_csrf_name(k)))
+        tokens = tuple(dict.fromkeys(k for k, v in [*fields, *query, *req.headers] if v and _is_csrf_name(k)))
         return cls(req, cookie, fields, query, plain, tokens)
 
     def with_tokens(self, change) -> Req:
@@ -181,6 +184,10 @@ class CsrfToken(Check):
         refused, *without = outcome(anonymous, False, identity=False)
         if not refused.ok or refused.status == 429 or refused.status >= 500 or without == wanted:
             return                                             # the same for everybody: no session to ride on
+        # Status and target alike: the session may only change the page around the answer.
+        changed = frozenset().union(*(a[2] ^ b[2] for a, b in zip(without, wanted) if a and b))
+        if [s[:2] for s in without] == [s[:2] for s in wanted] and changed <= self._frame(req, look):
+            return
 
         plans = (("is not needed", lambda v: None), ("is not compared", other_token)) if form.tokens else (
             ("does not exist", lambda v: v),)
@@ -193,6 +200,13 @@ class CsrfToken(Check):
                 return
             yield self._report(req, form, forged, resp, what, samesite, cookie, tells, refused.status)
             return
+
+    @staticmethod
+    def _frame(req, look) -> frozenset:
+        """Lines of the home page that differ with and without the session."""
+        u = urlsplit(req.url)
+        mine, public = (look(f"{u.scheme}://{u.netloc}/", credentials) for credentials in (True, False))
+        return signature(mine)[2] ^ signature(public)[2] if mine.status == public.status == 200 else frozenset()
 
     @staticmethod
     def _samesite(ctx, form: Form, samples) -> tuple:
