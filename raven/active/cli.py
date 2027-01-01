@@ -93,6 +93,10 @@ def add_commands(sub) -> None:
     scan.add_argument("--headers-too", action="store_true", help="also test common request headers as input")
     scan.add_argument("--no-passive", action="store_true", help="do not run the passive analyzers")
     scan.add_argument("--workers", type=int, default=4)
+    scan.add_argument("--coverage", type=Path, metavar="FILE",
+                      help="keep what was tested in this file: tests that were clean are not sent again, so the next scan goes on "
+                           "where this one ended. One file per account")
+    scan.add_argument("--retest", action="store_true", help="with --coverage: send everything again, still write the file")
     scan.add_argument("--oob-wait", type=float, default=10.0, metavar="SECONDS",
                       help="how long to wait for out-of-band callbacks at the end (default 10)")
     _common(scan)
@@ -291,8 +295,13 @@ def run_parsed(args) -> int:
                 _print_findings(report.findings)
                 print(f"{len(report.findings)} findings, {len(report.signals)} passive signals, {report.requests_sent} requests"
                       + (f" (stopped: {clean(report.stopped, 200)})" if report.stopped else ""))
-                for note in (report.skipped + report.errors)[:10]:
+                if report.coverage:
+                    print("coverage: " + clean(report.coverage.line(), 400))
+                notes = report.skipped + report.errors
+                for note in notes[:10]:
                     print("not tested: " + clean(note, 400))
+                if len(notes) > 10:
+                    print(f"not tested: {len(notes) - 10} more lines in the --md and --json output")
             found = report.findings
         else:
             from .http import StopScan
@@ -324,7 +333,11 @@ def run_parsed(args) -> int:
 
 
 def _scan(args, session, log) -> ScanReport:
+    from . import coverage
     from .seeds import parse
+    if args.retest and not args.coverage:
+        raise ValueError("--retest needs --coverage FILE")
+    earlier = coverage.load(args.coverage.expanduser()) if args.coverage else None     # a broken file ends it before any request
     seeds, sources = list(args.targets), SourceMap()
     for path in args.imports:
         text = path.expanduser().read_text(encoding="utf-8", errors="replace")
@@ -341,8 +354,14 @@ def _scan(args, session, log) -> ScanReport:
     log(f"{len(seeds)} seed requests")
     report = Scanner(session, ScanOptions(
         checks=tuple(args.check), tags=tuple(args.tag), exclude=tuple(args.skip), header_points=args.headers_too,
-        passive=not args.no_passive, workers=args.workers, oob_wait=max(0.0, args.oob_wait))).run(seeds)
+        passive=not args.no_passive, workers=args.workers, oob_wait=max(0.0, args.oob_wait),
+        known=None if args.retest else earlier)).run(seeds)
     sources.mark(report.findings)
+    if earlier:
+        try:
+            coverage.save(args.coverage.expanduser(), earlier.merge(report.coverage))
+        except OSError as exc:                   # the findings of a long scan must survive
+            print(f"ERROR: {args.coverage} was not written: {exc.strerror}", file=sys.stderr)
     return report
 
 
