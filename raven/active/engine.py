@@ -244,7 +244,8 @@ class Scanner:
         report.findings = merge_findings(self._findings)
         report.signals = observer.signals() if observer else []
         report.errors += self._errors
-        report.skipped = [n for n in [ses.client.withheld_note()] if n] + report.skipped
+        report.skipped = [n for n in [ses.client.withheld_note()] if n] + report.skipped + ses.notes
+        ses.notes = []
         report.requests_sent, report.stopped = ses.client.sent, self._stopped
         report.elapsed_s = time.monotonic() - started
         return report

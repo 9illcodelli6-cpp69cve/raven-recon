@@ -137,6 +137,7 @@ class Session:
     login: Any = None                            # raven.active.login.LoginSession, if the operator gave a recipe
     log: Callable[[str], None] = lambda text: None
     partial: Optional[Callable[[], "ToolResult"]] = None   # what a tool has so far, read after StopScan
+    notes: list = field(default_factory=list)    # tests that could not be done, for ``ScanReport.skipped``
     _baselines: dict = field(default_factory=OrderedDict)
     _lock: Any = field(default_factory=threading.Lock)
 
@@ -148,6 +149,14 @@ class Session:
 
     def allows_risk(self, risk: str) -> bool:
         return risk in self.allow_risk
+
+    def note(self, text: str) -> None:
+        """A check says what it could not test, and why. The same text counts once."""
+        with self._lock:
+            if text in self.notes:
+                return
+            self.notes.append(text)
+        self.log(text)
 
     def send(self, req: Req, **kw) -> Resp:
         return self.client.send(req, **kw)
