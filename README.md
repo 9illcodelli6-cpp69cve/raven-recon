@@ -27,14 +27,15 @@ a local web UI, or in the terminal.
 3. [Three ways to run it](#three-ways-to-run-it)
 4. [Step-by-step guide](#step-by-step-guide)
 5. [AI: Claude, your own local model, skills](#ai-claude-your-own-local-model-skills)
-6. [Offline toolkit](#offline-toolkit)
-7. [Safety model](#safety-model)
-8. [Your data and privacy](#your-data-and-privacy)
-9. [Build from source and run the tests](#build-from-source-and-run-the-tests)
-10. [Troubleshooting](#troubleshooting)
-11. [Project layout](#project-layout)
-12. [Contributing](#contributing)
-13. [Licence and copyright](#licence-and-copyright)
+6. [Active testing engine](#active-testing-engine)
+7. [Offline toolkit](#offline-toolkit)
+8. [Safety model](#safety-model)
+9. [Your data and privacy](#your-data-and-privacy)
+10. [Build from source and run the tests](#build-from-source-and-run-the-tests)
+11. [Troubleshooting](#troubleshooting)
+12. [Project layout](#project-layout)
+13. [Contributing](#contributing)
+14. [Licence and copyright](#licence-and-copyright)
 
 ---
 
@@ -49,6 +50,7 @@ a local web UI, or in the terminal.
 | **Findings & evidence** | Candidate findings with evidence links, review workflow, Markdown workspace report export. |
 | **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **every request to a target and every command waits for your Approve**. Loads RAVEN's testing playbooks (API recon, API security, recon breadth, code audit, patch diff, PHP LFI, browser testing). |
 | **AI chat & terminal** | Ask questions, get payloads and code (`raven-sec` in the terminal). |
+| **Active testing** | 49 checks that prove a vulnerability with a control request (SQL/NoSQL/template/command injection, XSS, SSRF, XXE, file read, cache, CORS, JWT, OAuth, smuggling and more) and 19 tools: crawler, content and parameter discovery, two-account access control, GraphQL, API contract tests, races, nuclei templates, APK/IPA review, Solidity audit. See [Active testing engine](#active-testing-engine). |
 | **Offline toolkit** | 208 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
 | **Safety** | Emergency Stop, per-run budget and rate limits, offline command sandbox on Linux, encrypted API key, local-only data. |
 
@@ -74,7 +76,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 This creates a private Python environment, a **Start Menu entry**, and the commands
-`raven-recon`, `raven-recon-web` and `raven-sec` (open a new terminal afterwards).
+`raven-recon`, `raven-recon-web`, `raven-sec` and `raven-active` (open a new terminal afterwards).
 Uninstall: `.\install.ps1 -Uninstall` (your data is kept).
 
 ### Kali / Debian / Ubuntu
@@ -97,8 +99,8 @@ cd raven-recon
 
 The installer asks before running `sudo apt install` for the few system packages it needs
 (`python3-venv python3-gi gir1.2-webkit2-4.1 bubblewrap`), creates `.venv`, adds
-**RAVEN Recon** to the applications menu and installs the `raven-recon` and `raven-sec`
-commands in `~/.local/bin`. Uninstall: `./install.sh --uninstall` (your data is kept).
+**RAVEN Recon** to the applications menu and installs the `raven-recon`, `raven-sec`
+and `raven-active` commands in `~/.local/bin`. Uninstall: `./install.sh --uninstall` (your data is kept).
 
 ### Verify your download
 
@@ -123,6 +125,7 @@ and may be malicious.
 | **Desktop app** (own window) | Start Menu → RAVEN Recon, or `raven-recon` | Menu → RAVEN Recon, or `raven-recon` |
 | **Local web UI** (your browser, `127.0.0.1` only) | `raven-recon-web` | `raven-recon --browser` |
 | **Terminal assistant** | `raven-sec` | `raven-sec` |
+| **Active testing in the terminal** | `raven-active` | `raven-active` |
 
 The web UI listens on the loopback interface only and every API call needs a per-session
 token, so other machines on your network cannot reach it.
@@ -189,11 +192,36 @@ Claude. Details and the advanced built-in RAVEN-Sec model: [`docs/LOCAL_AI.md`](
 | `code-audit` | attacker-first white-box review of source you provide |
 | `patch-diff` | understanding a vendor security fix and checking exposure safely |
 | `php-lfi-rce` | assessing PHP file inclusion; code-execution proof only where allowed / in labs |
+| `active-testing` | choosing targets and checks for the active engine, reading and confirming its results |
 | `browser-testing` | Playwright scripts for DOM XSS, auth flows, SPA crawling |
 
 **Terminal:** `raven-sec` (chat), `raven-sec -q "question"`,
 `raven-sec agent "objective" --scope app.example.com` (asks y/N before every action;
 `--scope host:port` for other ports, `--allow-private` for your own lab only).
+
+---
+
+## Active testing engine
+
+Sends benign probes to targets in your scope and reports a vulnerability only when a control
+request does not show the same effect. Full reference: [`docs/ACTIVE_ENGINE.md`](docs/ACTIVE_ENGINE.md).
+
+```bash
+raven-active checks                                                   # the 49 checks
+raven-active scan "https://app.example.com/item?id=1" --scope app.example.com
+raven-active scan https://app.example.com/ --crawl --scope app.example.com --md report.md
+raven-active authz --requests traffic.har --scope app.example.com \
+  -H 'Cookie: session=ACCOUNT_A' --identity b='Cookie: session=ACCOUNT_B'   # IDOR, two own accounts
+raven-active graphql https://app.example.com/graphql --scope app.example.com
+raven-active mobile --file app.apk                                    # offline
+raven-active contract --path ./src                                    # Solidity, offline
+```
+
+The same engine is on the **Active scan** page and available to the AI agent, which has to ask
+you first and can run only the safe checks.
+
+**Current limits:** no real browser (DOM XSS is static analysis only), no HTTP/2 or gRPC, no
+automatic login, and the Active scan page is covered by automated tests only.
 
 ---
 
@@ -253,6 +281,9 @@ not yet been checked by hand in a browser or the desktop window.
 - **Human approval** for every target request, recon job and command the AI agent proposes;
   approvals are bound to the exact action shown.
 - **Offline sandbox** (bubblewrap, Linux) for agent commands: no network, no home directory.
+- **Active engine limits:** only safe checks by default; time delays, unusual framing and anything
+  that writes data need your explicit choice. 5 requests per second per host and a request budget by
+  default. Your session goes only to the hosts you name.
 - **Emergency Stop**, per-workspace request budgets and rate limits, per-run AI budget.
 - **Local API** on `127.0.0.1` only, per-session token, Origin and Host checks.
 - **Offline toolkit stays offline:** its modules transform data you supply and have no way to
@@ -268,7 +299,10 @@ not yet been checked by hand in a browser or the desktop window.
   `%LOCALAPPDATA%\RAVEN-Recon` (Windows). Override with `RAVEN_DATA_DIR`.
 - RAVEN contacts only: the targets you approve, `crt.sh` for certificate transparency,
   allow-listed trusted research sources (OWASP, MITRE, NVD, GitHub advisories) when you or the
-  agent search, and Anthropic's API if you enabled Claude.
+  agent search, and Anthropic's API if you enabled Claude. The active tools `subs` and `history` also
+  ask public archives about the domain you name (crt.sh, Certspotter, HackerTarget, AlienVault OTX,
+  urlscan.io, the Internet Archive, Common Crawl) and your DNS resolver. An out-of-band server is
+  contacted only if you name one.
 - No telemetry.
 
 ---
@@ -299,7 +333,7 @@ Release builds are produced by GitHub Actions on every `v*` tag (`.github/workfl
 | Agent run ends with `REFUSED` | Anthropic's safety system declined a step — state the authorised context (program, scope) more clearly, or do that step by hand |
 | Everything is blocked | Check the workspace scope and ports, and whether Emergency Stop is engaged |
 | The UI feels slow on an old PC or VM | **Settings → Appearance → Static** (or **Off**) |
-| `raven-recon` / `raven-sec` not found | Add `~/.local/bin` (Linux) or `%LOCALAPPDATA%\RAVEN-Recon\bin` (Windows) to `PATH`, open a new terminal |
+| `raven-recon` / `raven-sec` / `raven-active` not found | Add `~/.local/bin` (Linux) or `%LOCALAPPDATA%\RAVEN-Recon\bin` (Windows) to `PATH`, open a new terminal |
 
 ---
 
@@ -313,6 +347,7 @@ raven/            application code (API server, recon engine, scope, runtime, AI
   reportkit/      offline toolkit: CVSS, taxonomy, report drafts, export, tracker, evidence packs, policy reader, coverage ledger, PoC scaffold, work log
   reqlab/         offline toolkit: raw HTTP, curl, encoders, variables, diff, assertions, collections
   toolkit/        toolkit registry and the `raven toolkit` command line
+  active/         active testing engine: checks/, tools/, nuclei/, mobile/, web3/ and the `raven-active` command line
   skills/         testing playbooks loaded by the agent
   sec_ai/         optional local RAVEN-Sec model, research browser, terminal CLI
 web/              RAVEN OS UI (index.html) and Recon Workbench (prototype.html)

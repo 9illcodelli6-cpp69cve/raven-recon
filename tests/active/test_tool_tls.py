@@ -185,7 +185,8 @@ def test_legacy_only_server_sslv3_rc4_export():
     assert found["tls.legacy_protocol"].severity == "medium" and found["tls.legacy_protocol"].confidence == "confirmed"
     assert set(row["weak_ciphers"]) == {"RC4", "3DES", "EXPORT"} and found["tls.weak_cipher"].severity == "medium"
     assert row["certificate"] == {} and any("only speaks obsolete" in ln for ln in result.lines)
-    assert len(conns) <= 19 and sent_after.count(b"") == len(sent_after) > 5       # no handshake is continued
+    # No handshake is continued: nothing, or the alert with which some OpenSSL builds refuse the old version.
+    assert len(conns) <= 19 and len(sent_after) > 5 and all(d[:1] in (b"", b"\x15") for d in sent_after)
 
 
 def test_server_that_agrees_to_everything_is_not_believed():

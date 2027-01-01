@@ -43,6 +43,11 @@ non-public (`_is_public`, IPv4-mapped aware), **pins** one resolved IP for the a
 never follows redirects, caps the response body, and returns a structured result.
 This is the single chokepoint for scope/SSRF invariants.
 
+The active engine (`raven/active/`, see `ACTIVE_ENGINE.md`) sends through `do_send()` in the app and
+through `sec_ai.cli.make_sender()` on the command line, which enforces the same rules. Framing, race,
+WebSocket, port and TLS probes need raw sockets; `raven/active/raw.py` is the only place that opens them
+and repeats the scope and address checks.
+
 ## Local API surface
 `GET /` (UI+token), `GET /api/health` (open), and token-gated:
 `GET /api/scope|assets|urls|changes|runs|summary`, `PUT /api/scope`,

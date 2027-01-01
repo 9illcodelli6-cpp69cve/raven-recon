@@ -37,6 +37,16 @@ internal/metadata); the integrity of stored evidence; the researcher's own crede
 | Cross-workspace leak | shared DB | one DB file per workspace | **tested** |
 | Malformed/oversized input | huge/garbage bodies | 4 MiB cap, `{}` fallback, method allow-list | **mitigated + tested** |
 
+## Active engine (`raven/active/`)
+| Threat | Mitigation |
+|---|---|
+| Traffic outside the scope | one client admits every request: canonical URL, scope, pinned public address, budget, per-host rate; raw sockets (`raw.py`) repeat the same checks |
+| Session sent to a host the operator did not name | session headers go only to named hosts unless `--session-all-hosts` |
+| Hostile responses (huge, endless, slow, malformed) | size cap, wall-clock limit per response, bounded regular expressions and comparisons |
+| Shell injection through copied curl commands | commands are quoted, control characters removed, no `@file` bodies |
+| Code from a target's folder run by the launcher | launchers start Python with `-P` |
+| An agent scanning without consent | `active_scan` waits for approval, safe checks only, no session headers |
+
 ## Residual risks (not yet mitigated)
 - **Untrusted content is not yet rendered in a sandboxed context.** Today the UI only
   displays *escaped text* of target content; the future XSS Lab / preview must use an

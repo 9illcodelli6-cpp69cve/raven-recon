@@ -22,10 +22,11 @@
 3. [ثلاث طرق للتشغيل](#ثلاث-طرق-للتشغيل)
 4. [الدليل خطوة بخطوة](#الدليل-خطوة-بخطوة)
 5. [الذكاء الاصطناعي: Claude، موديلك المحلي، الـ Skills](#الذكاء-الاصطناعي)
-6. [أدوات التحليل الأوفلاين](#أدوات-التحليل-الأوفلاين)
-7. [الأمان والخصوصية](#الأمان-والخصوصية)
-8. [حل المشاكل](#حل-المشاكل)
-9. [الترخيص وحقوق النشر](#الترخيص-وحقوق-النشر)
+6. [محرّك الفحص الفعلي](#محرّك-الفحص-الفعلي)
+7. [أدوات التحليل الأوفلاين](#أدوات-التحليل-الأوفلاين)
+8. [الأمان والخصوصية](#الأمان-والخصوصية)
+9. [حل المشاكل](#حل-المشاكل)
+10. [الترخيص وحقوق النشر](#الترخيص-وحقوق-النشر)
 
 ---
 
@@ -40,6 +41,7 @@
 | **النتائج والأدلة** | نتائج "مرشّحة" مع أدلة، مراجعة، وتصدير تقرير Markdown لمساحة العمل. |
 | **الوكيل الذكي (AI Agent)** | Claude Opus 5.5 بيخطّط وبيشتغل بأدوات الأداة — **كل طلب للهدف وكل أمر بيستنى موافقتك**. بيستعمل playbooks للفحص (API، صلاحيات، استطلاع، مراجعة كود، تحليل الباتشات، LFI بـ PHP، فحص بالمتصفح). |
 | **المحادثة والترمنال** | أسئلة، بايلودات، كود — ومن الترمنال بأمر `raven-sec`. |
+| **الفحص الفعلي (Active testing)** | 49 فحص بيثبت الثغرة بطلب مقارنة (SQL/NoSQL/قوالب/أوامر، XSS، SSRF، XXE، قراءة ملفات، كاش، CORS، JWT، OAuth، smuggling وغيرها) و19 أداة: زحف، اكتشاف مسارات وباراميترات، صلاحيات بحسابين، GraphQL، فحص API، race، قوالب nuclei، تحليل APK/IPA، وتدقيق Solidity. الشرح تحت. |
 | **الأمان** | زر إيقاف طوارئ، حدود صرف وسرعة، sandbox للأوامر بدون إنترنت على لينكس، مفتاح API مشفّر، وكل البيانات عندك محلياً. |
 
 ---
@@ -64,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 
 <div dir="rtl">
 
-بيعمل بيئة Python خاصة، وأيقونة بقائمة Start، وثلاث أوامر: `raven-recon` و`raven-recon-web` و`raven-sec`
+بيعمل بيئة Python خاصة، وأيقونة بقائمة Start، وأربع أوامر: `raven-recon` و`raven-recon-web` و`raven-sec` و`raven-active`
 (افتح ترمنال جديد بعدها). للإزالة: `.\install.ps1 -Uninstall` (بياناتك بتضل).
 
 ### كالي لينكس / ديبيان / أوبونتو
@@ -96,7 +98,7 @@ cd raven-recon
 <div dir="rtl">
 
 السكربت بيسألك قبل ما يشغّل `sudo apt install` للحزم اللازمة، بيعمل `.venv`، بيضيف **RAVEN Recon**
-لقائمة التطبيقات، وبيحط أوامر `raven-recon` و`raven-sec` بـ `~/.local/bin`. للإزالة: `./install.sh --uninstall`.
+لقائمة التطبيقات، وبيحط أوامر `raven-recon` و`raven-sec` و`raven-active` بـ `~/.local/bin`. للإزالة: `./install.sh --uninstall`.
 
 ### التحقق من التنزيل
 
@@ -166,6 +168,27 @@ gh attestation verify RAVEN-Recon-linux-x64.tar.gz --repo 9illcodelli6-cpp69cve/
 
 **الترمنال:** `raven-sec` (محادثة)، `raven-sec -q "سؤال"`، و`raven-sec agent "المهمة" --scope app.example.com`
 (بيسألك y/N قبل كل خطوة).
+
+---
+
+## محرّك الفحص الفعلي
+
+ببعت طلبات فحص غير مؤذية للأهداف اللي ضمن نطاقك، وما بيقول "في ثغرة" إلا لما طلب المقارنة ما يعطي نفس الأثر. الشرح الكامل بالإنجليزي: [`docs/ACTIVE_ENGINE.md`](docs/ACTIVE_ENGINE.md).
+
+```bash
+raven-active checks                                                   # قائمة الـ 49 فحص
+raven-active scan "https://app.example.com/item?id=1" --scope app.example.com
+raven-active scan https://app.example.com/ --crawl --scope app.example.com --md report.md
+raven-active authz --requests traffic.har --scope app.example.com \
+  -H 'Cookie: session=ACCOUNT_A' --identity b='Cookie: session=ACCOUNT_B'   # IDOR بحسابين إلك
+raven-active mobile --file app.apk                                    # أوفلاين
+raven-active contract --path ./src                                    # Solidity أوفلاين
+```
+
+- الافتراضي فحوصات آمنة بس، 5 طلبات بالثانية و2000 طلب كحد أقصى. التأخير الزمني والطلبات الغريبة بدها `--allow intrusive`، وأي إشي بيكتب بيانات بدّه `--allow state-changing`.
+- الجلسة (Cookie / Authorization) بتنبعت بس للدومينات اللي إنت كتبتها.
+- نفس المحرّك موجود بصفحة **Active scan**، والوكيل الذكي بيقدر يستعمله بس بعد موافقتك وللفحوصات الآمنة بس.
+- **حدود حالية:** بدون متصفح حقيقي (DOM XSS تحليل ثابت بس)، بدون HTTP/2 أو gRPC، بدون تسجيل دخول تلقائي، وصفحة Active scan مفحوصة باختبارات آلية بس.
 
 ---
 
