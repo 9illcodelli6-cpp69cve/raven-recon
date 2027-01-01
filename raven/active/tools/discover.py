@@ -20,7 +20,7 @@ How it decides
   (``name_rule``), not a sign of a file.
 * Names that differ only in upper/lower case and get the same page are listed once.
 * API mode also reads "method not allowed", "sign in first", "bad input" and a *different* 404 as
-  signs of a route, then sends OPTIONS to names that GET did not find. Only GET, HEAD and OPTIONS
+  signs of a route, then, after all names, sends OPTIONS to those that GET did not find. Only GET, HEAD and OPTIONS
   are ever sent. Names that suggest an action (logout, delete ...) are skipped and listed.
 * Archives and database dumps are checked with HEAD, so their content is never downloaded.
 
@@ -355,6 +355,7 @@ class Directory:
     alike: dict = field(default_factory=dict)        # fingerprint -> Group
     strikes: int = 0
     add_slash: bool = False
+    silent: list = field(default_factory=list)       # paths that GET did not find, for OPTIONS
 
 
 class Discovery:
@@ -550,8 +551,14 @@ class Discovery:
                 return
             self.record(d, page)
             self.learn_page(page.resp, self.origin + path)
-        elif page.resp.ok and self.api and page.method == "GET" and self.options_useful(d):
-            page = self.fetch(path, "OPTIONS")
+        elif page.resp.ok and self.api and page.method == "GET":
+            d.silent.append(path)
+
+    def probe_options(self, d: Directory) -> None:
+        """Names that GET did not find, once every name had its GET: a small budget must not go to the second question."""
+        while d.silent and self.options_useful(d):
+            page = self.fetch(d.silent[0], "OPTIONS")
+            d.silent.pop(0)
             if page.resp.ok and page.resp.status not in NOT_FOUND and not self.is_noise(page):
                 self.record(d, page)
 
@@ -680,6 +687,7 @@ class Discovery:
                 self.wildcards.append({"directory": self.origin + d.path,
                                        "reason": "random names keep looking like results"})
                 return
+        self.probe_options(d)
         for group in d.alike.values():
             if len(group.hits) >= ALIKE_END and len(group.hits) % ALIKE:
                 self.recheck(d, group)
@@ -758,7 +766,8 @@ def summarise(run: Discovery) -> ToolResult:
     if run.stopped:
         waiting = max(len(run.queue) - 1, 0)
         lines.append(f"ended early: {run.stopped} (about {run.untested} names"
-                     + (f" and {waiting} directories" if waiting else "") + " not tried)")
+                     + (f" and {waiting} directories" if waiting else "") + " not tried"
+                     + (f", OPTIONS not sent for {len(run.queue[0].silent)}" if run.queue and run.queue[0].silent else "") + ")")
     if run.skipped:
         lines.append(f"not requested because the name suggests an action: {', '.join(list(run.skipped)[:10])}")
     data = {
