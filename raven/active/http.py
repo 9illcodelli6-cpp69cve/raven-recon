@@ -301,6 +301,7 @@ class Client:
         self._bound: Optional[dict] = None       # host -> schemes named for it; None = every host
         self.keeper: Any = None                  # raven.active.login.LoginSession: renews the session
         self.gate: Optional[Callable[[str], None]] = None     # asked before each request; may raise StopScan
+        self.vet: Optional[Callable[[Iterable[Req]], str]] = None      # why whole requests must not leave ("" = they may), a login's own aside
         self._clock = clock
         self._lock = threading.Lock()
         self._next: dict = {}
@@ -442,6 +443,9 @@ class Client:
         host = (urlsplit(req.url).hostname or "").lower()
         resp = Resp(blocked=True, error="not sent")
         asked = (self.prepare(req, identity=identity),)
+        why = self.vet(asked) if self.vet is not None and observe else ""
+        if why:
+            return req, Resp(blocked=True, error=why)
         try:
             ticket = self.logins.claim(asked, self.stop, own=not observe)
         except LoginHeld as exc:

@@ -25,6 +25,10 @@ What it does, in order (requests in brackets):
   and judged like in the ``authz`` tool (anonymous comparison, random-id control, repeat). Objects that the
   other account gets only in part are listed field by field.
 
+``queries_only`` leaves out everything that ``active.gqlread`` does not take for one plain query: the no-op mutation, broken
+documents, arrays, other encodings than JSON, names that read like an action. Auto uses it where the operator allowed
+``graphql-read``; the result says what was left out.
+
 The whole run stays under ``max_requests`` (default 400) and sends one request at a time. Depth and
 complexity limits are *not* load-tested; that stays a manual note.
 Technique models: graphw00f, graphql-cop, clairvoyance, InQL, GraphQLmap, BatchQL.
@@ -44,7 +48,8 @@ from ...analyzers.graphql_intel import (GraphqlError, analyze_schema, extract_op
 from ...analyzers.wordlist_builder import WordSource, collect_words, param_wordlist
 from ...importers.graphql_introspection import import_graphql_introspection
 from .. import wordlists
-from ..http import CREDENTIAL_HEADERS, Req
+from ..gqlread import acts, graphql_path, not_a_read
+from ..http import CREDENTIAL_HEADERS, Req, Resp
 from ..model import Finding
 from ..session import Param, ToolResult
 from . import authz
@@ -58,6 +63,7 @@ PARAMS = (
     Param("queries", "include one example operation per root field (never sent)", kind="bool", default=False),
     Param("max_requests", "most requests this tool may send", kind="int", default=400),
     Param("ids", "ids of your own objects for the comparison with the second account, as Type=id; repeat for more", kind="list"),
+    Param("queries_only", "send nothing but single, plain query operations: no mutation{__typename}, no batches, no form posts", kind="bool", default=False),
     Param("resume", "JSON result of an earlier run, to continue its schema recovery", kind="text", file=True),
 )
 
@@ -141,8 +147,9 @@ def finding(kind: str, url: str, evidence: str, confidence: str, *, severity: st
 class Api:
     """One endpoint: sends operations in different encodings, as the operator or anonymously, within a budget."""
 
-    def __init__(self, session, url: str, limit: int):
-        self.session, self.url = session, url
+    def __init__(self, session, url: str, limit: int, queries_only: bool = False):
+        self.session, self.url, self.queries_only = session, url, queries_only
+        self.left_out: dict = {}              # why a document was not sent -> how many
         self.limit, self.used, self.reserve = min(limit, session.client.remaining), 0, 0
         self.leaks: dict = {}                 # kind -> (query, via, short evidence)
         self.last: Req = None
@@ -174,6 +181,11 @@ class Api:
         forged by another site, so the cookie but no custom header, or ``("as", label)`` for another account."""
         if self.left <= 0:
             raise OutOfBudget
+        why = not_a_read(req) if self.queries_only and req.method == "POST" else ""
+        if why or self.queries_only and req.method == "GET" and "mutation" in req.url:
+            self.left_out[why or "a mutation by GET"] = self.left_out.get(why or "a mutation by GET", 0) + 1
+            self.last = req
+            return Resp(blocked=True, error=why or "a mutation by GET")
         self.used += 1
         shown = req                          # what a finding shows: no credential, whatever its header is called
         other = tuple(self.people[who[1]].items()) if isinstance(who, tuple) else ()
@@ -183,6 +195,10 @@ class Api:
             shown = shown.with_header(k, f"<your {k.lower()}>" if (k, v) in (*self.extra, *self.cookies, *other) else v)
         self.last = shown
         return self.session.send(req, identity=who == "me")
+
+    def avoids(self, name: str) -> bool:
+        """A name that is not asked for: with ``queries_only`` one that reads like an action."""
+        return self.queries_only and acts(name)
 
     def request(self, query, via: str = "json", operation: str = "") -> Req:
         if via == "get":
@@ -221,7 +237,7 @@ def locate(api: Api) -> tuple:
     u = urlsplit(api.url)
     root = u.path in ("", "/") and not u.query
     likely = ""
-    for path in ENDPOINT_PATHS if root else ("",):
+    for path in [p for p in ENDPOINT_PATHS if not api.queries_only or graphql_path(p)] if root else ("",):
         api.url = f"{u.scheme}://{u.netloc}{path}" if root else u._replace(fragment="").geturl()
         name = api.typename()
         where = api.response.header("location")
@@ -680,7 +696,7 @@ class Recovery:
 
     # -- fields --
     def try_fields(self, owner: str, names: list) -> None:
-        names = [n for n in names if n not in self.type_(owner)]
+        names = [n for n in names if n not in self.type_(owner) and not self.api.avoids(n)]
         while names:
             chunk, first, last = names[:self.batch], _marker(), _marker()
             got = self.probe("... on %s{%s}" % (owner, " ".join([first, *chunk, last])))
@@ -708,7 +724,8 @@ class Recovery:
             for m in got["members"]:
                 for n in m["names"]:
                     self.type_(n)
-            names += [n for h in got["hints"] for n in h["names"] if n not in fields and n not in names and n not in unknown]
+            names += dict.fromkeys(n for h in got["hints"] for n in h["names"]
+                                   if n not in fields and n not in names and n not in unknown and not self.api.avoids(n))
             self._learn(fields)
         self._field_types(owner)
 
@@ -1068,7 +1085,7 @@ def sample_authorization(api: Api, schema, *, max_fields: int = 20) -> tuple:
         return [], []
     plain, by_id = [], []
     for f in query.fields:
-        if _ACTION.search(f.name):
+        if _ACTION.search(f.name) or api.avoids(f.name):
             continue
         text, names, reached = _select(schema, f.base_type)
         leaf = schema.get_type(f.base_type) is None or schema.get_type(f.base_type).kind in ("SCALAR", "ENUM")
@@ -1233,7 +1250,7 @@ class Accounts:
         plain, single = [], []
         for f in self.schema.get_type(self.schema.query_type).fields:
             target = self.schema.get_type(f.base_type)
-            if _ACTION.search(f.name) or target is None or target.kind not in ("OBJECT", "INTERFACE", "UNION"):
+            if _ACTION.search(f.name) or self.api.avoids(f.name) or target is None or target.kind not in ("OBJECT", "INTERFACE", "UNION"):
                 continue
             arg = _id_arg(f, self.schema)
             if target.kind != "OBJECT":
@@ -1350,7 +1367,7 @@ def run(session, params) -> ToolResult:
     if any(not re.fullmatch(r"\s*\w+\s*=\s*\S.{0,199}", i) for i in params.get("ids") or ()):
         raise ValueError("ids must look like Order=1001")
     state = _saved_state(params.get("resume"))
-    api = Api(session, params["url"], params["max_requests"])
+    api = Api(session, params["url"], params["max_requests"], bool(params.get("queries_only")))
     res = ToolResult(data={"endpoint": "", "requests": 0})
     data, lines, unfinished = res.data, res.lines, []
     session.partial = lambda: res
@@ -1476,5 +1493,9 @@ def run(session, params) -> ToolResult:
     lines.append("not tested: query depth / complexity limits (that would be a load test). Review them by hand with the program's permission")
     if unfinished:
         lines.append("request limit reached during: " + ", ".join(unfinished))
+    if api.queries_only:
+        data["left_out"] = api.left_out
+        lines.append("queries only: mutations over GET or a form, batches and names that read like an action were not tested"
+                     + (f"; {sum(api.left_out.values())} documents not sent ({', '.join(api.left_out)})" if api.left_out else ""))
     data["requests"] = api.used
     return res

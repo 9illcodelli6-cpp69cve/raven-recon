@@ -447,6 +447,7 @@ def dump(h) -> dict:
         "proof": [[list(k), v] for k, v in h._proof.items()], "specs": specs,
         "spec_of": [[list(k), specs.index(v)] for k, v in h._spec_of.items()],
         "replays": [[at(k), {**v, "with": sorted(v["with"])}] for k, v in h._replays.items()], "signals": list(h._signals.values()),
+        "follow": {"asked": h._asked, "headers": h._by_script, "words": sorted(h._id_words), "forms": h._form_at, "better": [[at(k), n] for k, n in h._better.items() if n]},
         "ids": _ids(h._ledger), "session_ids": _ids(getattr(h.session, "ledger", None)),
         "number": h._number, "round": h._round_at, "elapsed": h._elapsed(), **{name: sorted(h._kept(getattr(h, name))) for name in _SETS},
         "result": {name: getattr(h.result, name) for name in _RESULT},
@@ -506,6 +507,9 @@ def load(h, saved: Saved, seeds: Iterable[Req]) -> None:
         h._proof.update({tuple(k): v for k, v in data["proof"]})
         h._spec_of.update({tuple(k): data["specs"][i] for k, i in data["spec_of"]})
         h._replays.update({key(i): {**v, "with": set(v["with"])} for i, v in data["replays"]})
+        kept = data.get("follow") or {}
+        h._asked.update(kept.get("asked") or {}), h._by_script.update(kept.get("headers") or {}), h._id_words.update(kept.get("words") or ())
+        h._form_at.update(kept.get("forms") or {}), h._better.update({key(i): n for i, n in kept.get("better") or ()})
         for row in data["signals"]:
             group_signal(h._signals, row)
         _learned(h._ledger, data["ids"]), _learned(getattr(h.session, "ledger", None), data["session_ids"])

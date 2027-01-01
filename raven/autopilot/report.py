@@ -33,9 +33,9 @@ def _span(value, limit: int = 600) -> str:
     return "`" + _cut(_plain(value), limit).replace("`", "%60") + "`"
 
 
-def _code(lines, limit: int = 1500) -> str:
+def _code(lines, limit: int = 1500, plain=_plain) -> str:
     """A curl command that does not fit is left out: half of one would do something else."""
-    text = "\n".join(line if len(line) <= limit else "(too long to show: see result.json)" for line in map(_plain, lines))
+    text = "\n".join(line if len(line) <= limit else "(too long to show: see result.json)" for line in map(plain, lines))
     fence = "`" * max([3, *(len(m) + 1 for m in re.findall(r"`+", text))])
     return f"{fence}\n{text}\n{fence}"
 
@@ -108,6 +108,20 @@ def _endpoints(found: dict, limit: int = 60) -> list:
     return out
 
 
+def _next_steps(steps: list, limit: int = 20) -> List[str]:
+    if not steps:
+        return []
+    out = [f"## Next steps for you ({len(steps)})", "", "Auto did not send these. What they could show is a guess from their names, the likely most valuable first. Each command runs in Manual and "
+           "may change data: use your own test accounts, and put your sessions where it says `<...>`. The commands keep to the host in `--scope`, not to your excluded paths.", ""]
+    for i, s in enumerate(steps[:limit], 1):
+        out += [f"### {i}. {_t(s['title'])}", "", f"- **Why it waits:** {_t(s['reason'])}"]
+        out += [f"- **Could show:** {_t('; '.join(s['could_show']), 600)}"] if s.get("could_show") else []
+        out += [f"- **First:** {_t(b, 400)}" for b in s.get("before") or ()] + [f"- **By hand:** {_t(b, 400)}" for b in s.get("by_hand") or ()]
+        out += [f"- **Request:** {_span(s['file'], 200)}"] if s.get("file") else []
+        out += ["", _code(s["commands"], plain=lambda c: clean(c, 20_000)), ""] if s.get("commands") else [""]
+    return [*out, f"{len(steps) - limit} more are in result.json.", ""] if len(steps) > limit else out
+
+
 def to_markdown(result: dict, guard: dict) -> str:
     rules, findings = guard["rules"], result["findings"]
     proven = [f for f in findings if f["proof"]["verdict"] == "reproduced"]
@@ -118,6 +132,7 @@ def to_markdown(result: dict, guard: dict) -> str:
     out += [f"- **Mode:** {result['mode']}{ended}", f"- **Scope:** {_t(', '.join(rules['include']), 1000)}"
             + (f" (without {_t(', '.join(rules['exclude']), 600)})" if rules["exclude"] else ""),
             f"- **Requests:** {result['requests_sent']} of at most {rules['max_requests']}, {rules['rate']:g} per second in total",
+            *([f"- **Also allowed:** GraphQL queries by POST, one at a time, never a mutation ({guard.get('graphql_queries', 0)} sent)"] if "graphql_read" in rules["allow"] else []),
             f"- **Time:** {result['elapsed_s']:g} s" + (f", stopped early: {_t(result['stopped'])}" if result["stopped"] else ""),
             f"- **Result:** {len(proven)} proven again, {len(open_)} to check by hand, {len(gone)} not seen again", ""]
     out += ["Nothing here was submitted. Every entry is a candidate until you have confirmed its impact yourself.", ""]
@@ -169,6 +184,7 @@ def to_markdown(result: dict, guard: dict) -> str:
     if result.get("named_hosts"):
         out += ["## Hosts taken over from answers", "", "In scope, and visited like the others: robots.txt first.", "",
                 *(f"- {_span(h['origin'], 200)}: named by {_t(h['source'])}" for h in result["named_hosts"][:60]), ""]
+    out += _next_steps(result.get("next_steps") or [])
     if result["held"]:
         out += ["## Held for you", "", *(f"- {_t(h['title'])}: {_t(h['reason'])}" for h in result["held"][:60]), ""]
     out += _endpoints(result.get("endpoints") or {})

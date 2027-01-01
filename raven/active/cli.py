@@ -76,8 +76,9 @@ def _common(p: argparse.ArgumentParser, target: bool = True, limits: bool = True
         g.add_argument("--rate", type=float, default=DEFAULT_RATE if limits else None, help="requests per second per host" + (f" (default {DEFAULT_RATE:g})" if limits else ""))
         g.add_argument("--budget", type=int, default=DEFAULT_BUDGET if limits else None, help="maximum requests" + (f" (default {DEFAULT_BUDGET})" if limits else ""))
         g.add_argument("--timeout", type=float, default=15.0)
-        g.add_argument("--allow", action="append", choices=sorted(RISK_FLAGS), default=[],
-                       help="also run checks of this risk class")
+        g.add_argument("--allow", action="append", choices=[*sorted(RISK_FLAGS), *(() if limits else ("graphql-read",))], default=[],
+                       help="also run checks of this risk class" + ("" if limits else "; graphql-read: Auto may send a GraphQL query by POST, "
+                            "one at a time and never a mutation"))
         if limits:                       # not for the autopilot: Auto never guesses a login
             g.add_argument("--login-attempts", type=int, default=ATTEMPTS, metavar="N",
                            help=f"refused logins per account after which no more are sent (default {ATTEMPTS})")

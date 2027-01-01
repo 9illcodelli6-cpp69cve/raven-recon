@@ -21,6 +21,7 @@ DEFAULT_RATE, DEFAULT_REQUESTS, DEFAULT_MINUTES = 3.0, 3000, 120
 MAX_PROFILE_CHARS = 1_000_000
 AUTOMATION = ("allowed", "forbidden", "unknown")
 RISKS = ("safe", "intrusive")                     # state-changing steps are never automatic
+GRAPHQL = "graphql_read"                          # in ``allow``: one GraphQL query by POST counts as a read (``active.gqlread``)
 
 # Names under which unrelated people get their own host: a wildcard there is nobody's scope. Not the whole
 # Public Suffix List: the common registries' second levels and the hosting names hunters meet.
@@ -146,9 +147,10 @@ class Rules:
         for name in ("reviewed", "respect_robots"):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"{name} must be true or false")
-        if set(self.allow) - {"safe", "intrusive", "state_changing"}:
-            raise ValueError("allow takes safe, intrusive and state_changing")
-        put("allow", tuple(dict.fromkeys(("safe", *self.allow))))
+        allow = tuple(str(a).replace("-", "_") for a in self.allow)
+        if set(allow) - {"safe", "intrusive", "state_changing", GRAPHQL}:
+            raise ValueError("allow takes safe, intrusive, state_changing and graphql_read")
+        put("allow", tuple(dict.fromkeys(("safe", *allow))))
         put("deny_paths", tuple(dict.fromkeys(map(_deny, self.deny_paths))))
         put("deny_checks", tuple(dict.fromkeys(str(c).strip().lower() for c in self.deny_checks if str(c).strip())))
         pairs = self.headers.items() if isinstance(self.headers, dict) else self.headers
@@ -277,7 +279,7 @@ def looser(old: Rules, new: Rules) -> List[str]:
             (("rate", "the rate"), ("max_requests", "the request budget"), ("max_minutes", "the time")) if getattr(new, k) > getattr(old, k)]
     out += [f"{o} is no longer left alone" for o in old.deny_paths if o not in new.deny_paths]
     out += [f"{o} is no longer closed" for o in old.deny_checks if o not in new.deny_checks]
-    out += [f"risk class {r} is new" for r in new.allow if r not in old.allow]
+    out += ["GraphQL queries by POST are new" if r == GRAPHQL else f"risk class {r} is new" for r in new.allow if r not in old.allow]
     out += [f"the header {k} is missing" for k, v in old.headers if (k, v) not in new.headers]
     out += [f"an open question of the program's rules is gone: {b}" for b in old.blockers if b not in new.blockers]
     if old.automation == "forbidden" != new.automation:
