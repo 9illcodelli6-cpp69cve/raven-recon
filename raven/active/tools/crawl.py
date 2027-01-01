@@ -78,6 +78,12 @@ _BAD_WORDS = frozenset((
     "terminate", "uninstall", "reset", "unlink", "disconnect", "unregister", "deregister", "ban", "kill", "shutdown",
     "restart", "reboot", "flush", "rollback", "clear", "optout", "loeschen", "löschen", "salir", "sair", "esci", "cikis",
     "خروج", "الخروج", "حذف", "התנתק", "התנתקות", "יציאה", "מחק", "מחיקה", "выход", "выйти"))
+# Actions that some applications accept as a plain GET. Words in a value count only behind a parameter that names an action.
+_ACTS = frozenset(("pay", "transfer", "withdraw", "buy", "purchase", "refund", "redeem", "approve", "reject", "decline", "accept",
+                   "confirm", "close", "block", "unblock", "suspend", "activate", "enable", "publish", "unpublish", "subscribe",
+                   "follow", "unfollow", "vote", "send", "resend", "submit", "rotate", "regenerate", "impersonate", "promote", "grant"))
+_ACTION_ARG = frozenset(("action", "act", "do", "cmd", "command", "op", "operation", "task", "event", "func", "function"))
+_METHOD_ARG = re.compile(r"_?(?:http_?)?method(?:_?override)?|x-http-method(?:-override)?", re.I)
 _BAD_PAIRS = frozenset((("log", "out"), ("log", "off"), ("sign", "out"), ("sign", "off"), ("opt", "out"),
                         ("end", "session"), ("cerrar", "sesion"), ("cerrar", "sesión"), ("cerrar", "sessao"), ("logga", "ut"),
                         ("log", "ud"), ("logg", "ut")))
@@ -114,7 +120,7 @@ def _bad_words(words: list, strict: bool = True) -> bool:
 
 
 def dangerous(url: str) -> bool:
-    """True when the words of the path or query say that a request ends the session or destroys something."""
+    """True when the words of the path or query say that a request ends the session, destroys something or acts on it."""
     u = urlsplit(url)
     text = u.path + "?" + u.query
     for _ in range(3):
@@ -125,7 +131,15 @@ def dangerous(url: str) -> bool:
     everything = _words(text)
     if {"password", "passwd", "pwd", "forgot"} & set(everything):    # a "reset password" page is only a form
         text = re.sub("reset", "", text, flags=re.I)
-    return any(_bad_words(_words(piece)) for piece in re.split(r"[/?&=;]", text))
+    path, _, query = text.partition("?")
+    for pair in re.split(r"[&;?]", query):
+        name, _, value = pair.partition("=")
+        if _METHOD_ARG.fullmatch(name.strip()) and value.strip().upper() not in ("", "GET", "HEAD"):
+            return True
+        if set(_words(name)) & _ACTION_ARG and set(_words(value)) & _ACTS:
+            return True
+    return any(w in _ACTS for piece in re.split(r"[/;]", path) if len(words := _words(piece)) <= 2 for w in words) \
+        or any(_bad_words(_words(piece)) for piece in re.split(r"[/?&=;]", text))
 
 
 # ── URL shapes and sample values ─────────────────────────────────────────────

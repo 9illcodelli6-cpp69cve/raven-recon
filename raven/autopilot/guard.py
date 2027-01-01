@@ -41,6 +41,7 @@ MAX_ROBOTS_LINES, MAX_ROBOTS_RULES = 20_000, 5000
 MAX_DELAY = 60.0
 MAX_DECODES = 5                 # a path that is still encoded after this is refused
 REFUSED = frozenset({429, 503})
+POSTING = frozenset({"smuggling.timing"})       # checks that send a POST although their risk class is not state_changing
 AGENTS = frozenset({"raven", "raven-recon", "ravenrecon", "raven-sec", "raven-sec-cli"})      # names in our User-Agent
 
 _PAIR = re.compile(r"([?&;#])([^=&;#\s\"'<>]{1,100})=([^&;#\s\"'<>]+)")
@@ -435,6 +436,10 @@ class Guard:
                 raise StopScan(f"request budget reached ({self.rules.max_requests})")
             self.requests += 1
 
+    def ended(self) -> str:
+        """Why a step that Auto let through must stop, for work that sends no request (DNS lookups)."""
+        return self.check_time() or (self.reason or "Auto was switched off" if self._alone and not self.is_auto() else "")
+
     def started(self, alone: bool) -> None:
         """A step begins: ``alone`` when Auto let it through. Switching Auto off ends such a step at once."""
         self._alone = alone
@@ -480,14 +485,14 @@ class Guard:
             return "deny", late
         if not self.is_auto():
             return "ask", self.reason or "Manual"
-        if str(method).upper() not in READ_METHODS or risk == "state_changing":
+        if str(method).upper() not in READ_METHODS or risk == "state_changing" or POSTING & set(checks):
             return "hold", "it can change data on the target: yours to start"
         if risk not in self.rules.allow:
             return "hold", f"risk class {risk} was not allowed for Auto"
         from ..active.tools.crawl import dangerous
         for url in urls:
             if dangerous(url):
-                return "hold", f"{url}: the address looks like a log-out or a deletion"
+                return "hold", f"{url}: the address looks like a log-out, a deletion or another action"
         return "allow", "inside the scope and the rules"
 
     def hold(self, title: str, reason: str, **detail) -> None:

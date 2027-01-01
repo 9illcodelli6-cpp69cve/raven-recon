@@ -48,7 +48,7 @@ def to_markdown(result: dict, guard: dict) -> str:
     ended = f", {guard['mode']} at the end" if guard["mode"] != result["mode"] else ""
     out += [f"- **Mode:** {result['mode']}{ended}", f"- **Scope:** {_t(', '.join(rules['include']), 1000)}"
             + (f" (without {_t(', '.join(rules['exclude']), 600)})" if rules["exclude"] else ""),
-            f"- **Requests:** {result['requests_sent']} of at most {rules['max_requests']}, {rules['rate']:g} per second and host",
+            f"- **Requests:** {result['requests_sent']} of at most {rules['max_requests']}, {rules['rate']:g} per second in total",
             f"- **Time:** {result['elapsed_s']:g} s" + (f", stopped early: {_t(result['stopped'])}" if result["stopped"] else ""),
             f"- **Result:** {len(proven)} proven again, {len(open_)} to check by hand, {len(gone)} not seen again", ""]
     out += ["Nothing here was submitted. Every entry is a candidate until you have confirmed its impact yourself.", ""]

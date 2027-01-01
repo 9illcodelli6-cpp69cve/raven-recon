@@ -111,7 +111,7 @@ class Rules:
     include: tuple
     exclude: tuple = ()
     ports: tuple = (80, 443)
-    rate: float = DEFAULT_RATE                    # requests per second and host
+    rate: float = DEFAULT_RATE                    # requests per second, all hosts together
     max_requests: int = DEFAULT_REQUESTS
     max_minutes: int = DEFAULT_MINUTES
     automation: str = "unknown"                   # what the program says about automated testing

@@ -273,7 +273,7 @@ def probe_host(session, host: dict) -> list:
 # ── pipeline ─────────────────────────────────────────────────────────────────
 
 def _check_stop(stop) -> None:
-    if stop is not None and stop.is_set():
+    if stop is not None and stop():
         raise StopScan("stopped")
 
 
@@ -289,7 +289,7 @@ def _covered(scope, domain: str) -> bool:
 def run(session, params) -> ToolResult:
     from .. import osint
     from ..wordlists import subdomains as words
-    scope, stop = session.scope, session.client.stop
+    scope, stop = session.scope, session.client.halted
     domain = hostname(params["domain"].strip().removeprefix("*."))
     if "." not in domain or domain.rsplit(".", 1)[1].isdigit() or ":" in domain:
         raise ValueError("domain must be a domain name")

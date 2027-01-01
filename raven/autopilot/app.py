@@ -156,7 +156,7 @@ def _guard_for(context, payload: Optional[dict] = None) -> Guard:
     if window is not None and not isinstance(window, str):
         raise ValueError('window must look like "08:00-18:00" (UTC)')
     rules = Rules(
-        include=tuple(scope.include), exclude=(*scope.exclude, *active._strings(payload, "exclude", 500, 300)), ports=tuple(scope.ports),
+        include=tuple(scope.include), exclude=tuple(dict.fromkeys((*scope.exclude, *active._strings(payload, "exclude", 500, 300)))), ports=tuple(scope.ports),
         rate=min(_number(payload, "rate", DEFAULT_RATE, whole=False), _server().SCHEDULER.default_rate, MAX_RATE),
         max_requests=min(_number(payload, "max_requests", DEFAULT_REQUESTS), active._limits(context)["max_budget"], MAX_REQUESTS),
         max_minutes=_number(payload, "max_minutes", DEFAULT_MINUTES),

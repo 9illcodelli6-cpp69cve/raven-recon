@@ -154,10 +154,10 @@ raven-active auto --profile program.json --policy rules.txt --dry-run
 ```
 
 - `reviewed` is your statement that you read the rules. `automation` is `allowed`, `forbidden` or `unknown`.
-- `window` is the program's testing hours in **UTC**. It can be set here and in the API, not by a flag or on the page.
+- `window` is the program's testing hours in **UTC**. It can be set here, on the page and in the API, not by a flag.
 - `deny_checks` takes check ids, tags and tool names. A name that does not exist keeps Auto off.
-- `headers` holds what identifies you to the program. Give a session with `-H` instead. On the command line an `X-...` header
-  given with `-H` counts as identification too; a `User-Agent` the program asks for belongs in the profile.
+- `headers` holds what identifies you to the program. Give a session with `-H` instead. On the command line an `X-...` or
+  `User-Agent` header given with `-H` counts as identification too.
 - With `--scope` as well, the profile must cover every host you name there, and both exclude lists count.
 
 ## What stands between Auto and the target
@@ -174,7 +174,7 @@ The rules are enforced by code, not by a model.
 | Your word | without `--rules-reviewed`, `"reviewed": true` or the tick box Auto stays off | `raven/autopilot/rules.py` |
 | `robots.txt` | read before any other request of the hunt to a host. Disallowed paths are left alone, `Crawl-delay` slows the run, a server error or no answer closes the host. Missing (4xx) means no limits. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
 | Excluded paths | also in other spellings: encoded, with dot segments, double slashes, other case, or a suffix | `raven/autopilot/guard.py` |
-| Methods | a step that replays a request with a writing method is held. See [one exception](#known-limits). | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
+| Methods | a step or check that sends a writing method is held, `smuggling.timing` included | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
 | Risk classes | `safe` runs, `intrusive` only if you allowed it, `state_changing` never | `raven/autopilot/guard.py` |
 | Total rate | one pace for all hosts together; in the app the hunt and the agents share it | `raven/active/http.py`, `raven/autopilot/guard.py` |
 | Request and time limits | the run ends. A tenth of both is kept for proving findings. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
@@ -192,10 +192,10 @@ All of this except the time limit and the conditions for switching Auto on appli
 Auto lists these under **Held for you** and goes on without them:
 
 - state-changing checks and requests found with a writing method, such as a form
-- GraphQL, MCP and gRPC reviews: they send `POST` even when they only read
-- intrusive checks and the port check, unless you allowed that class
-- addresses that look like a log-out or a deletion
-- tools that need your data or a write: `race`, `h2race`, `upload`, `stored`, `llm`, and the offline tools
+- GraphQL, MCP and gRPC reviews and the `smuggling.timing` check: they send `POST` even when they only read
+- intrusive checks, unless you allowed that class
+- addresses that look like a log-out, a deletion or an action, such as `/pay`, `/invite/accept` or `?_method=PUT`
+- tools that need your data or a write: `race`, `h2race`, `ports`, `upload`, `stored`, `llm`, and the offline tools
   `routes`, `contract`, `mobile`
 - browser tests when no browser is installed
 
@@ -285,17 +285,16 @@ after a hunt has ended; check it with `verify_audit(text)` alone.
   not been checked by hand in a browser.
 - **Reading the rules is guesswork.** The program's text is read with patterns, not understood. It can miss a
   rule or misread one. What it did not understand is listed as a note: read those lines. You decide.
-- **One exception to "no writing methods".** With `intrusive` allowed, `smuggling.timing` sends up to 23
-  incomplete `POST /` requests per host, also in Auto. They carry no form data. Leave `intrusive` off, or put
-  `smuggling` in `deny_checks`, if the program does not want that. A text that bans denial of service closes it.
-- **The login of `--login`** is sent before the hunt's own guard is in place. It keeps to the scope, the excluded paths and
-  the client's budget, but it is not in the guard's request count or the audit log, and testing hours and `robots.txt` do not
-  hold it back. In Manual it is asked first. Later renewals are counted, but not logged. Login recipes work on the command line only.
-- **Connections without an HTTP request** (TLS and port checks) are counted, but have no line in the log.
+- **Addresses are judged by their words.** A `GET` that changes something behind an address that does not say so cannot be
+  told from a page. Add such paths to `--deny-path`.
+- **The login of `--login`** keeps to the scope, the excluded paths, the testing hours, the rate and the limits, and the log says that it
+  took place; its single requests are not logged, and `robots.txt` does not hold it back. In Manual it is asked first. Login
+  recipes work on the command line only.
+- **Connections without an HTTP request** (the TLS check) are counted, but have no line in the log.
 - **GraphQL, MCP and gRPC** are not tested in Auto, because they use `POST`.
 - **Public suffixes:** only a subset of the list is known. A wildcard over a rare suffix or hosting service is not noticed.
-- **Testing hours** cannot be set on the page. If the rules name some, use a profile on the command line.
 - **The switch lives in memory.** After a restart it is on Manual.
 - **Browser tests** need Chrome, Chromium or Edge on your machine (`RAVEN_BROWSER` names another path). Driving a browser was not tested on Windows.
-- **Archive and subdomain sources** (`crt.sh`, the Internet Archive and others) learn the domain when a hunt uses them.
+- **Archive and subdomain sources** (`crt.sh`, the Internet Archive and others) learn the domain when a hunt uses them, in Auto too. `--no-subdomains` stops
+  the subdomain sources.
 - Business logic, second-account work that writes, and the impact of a finding stay manual.

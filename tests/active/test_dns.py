@@ -145,7 +145,7 @@ def test_resolve_many_stops_and_skips_invalid():
         stop.set()
         before = len(lab.queries)
         with pytest.raises(StopScan):
-            r.resolve_many(["a.m.test"], stop=stop)
+            r.resolve_many(["a.m.test"], stop=stop.is_set)
         assert len(lab.queries) == before
 
 

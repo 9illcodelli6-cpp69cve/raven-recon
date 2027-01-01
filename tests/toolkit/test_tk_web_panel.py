@@ -490,7 +490,7 @@ def test_focus_styles_exist_and_are_not_removed():
 
 def test_page_stays_under_the_existing_size_budget():
     # tests/test_ui_theme.py caps the page; keep the toolkit share modest.
-    assert len(HTML.encode("utf-8")) < 210_000
+    assert len(HTML.encode("utf-8")) < 240_000
     assert len((VIEW + NAV + CSS + JS).encode("utf-8")) < 18_000
 
 

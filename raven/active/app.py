@@ -370,6 +370,7 @@ def _session(plan: Plan, control, stopped: list) -> Session:
     if plan.guard is not None:
         client.gate = plan.guard.before
         client.observers.append(plan.guard.after)
+        client.record, client.ended = plan.guard.after, plan.guard.ended
     if not plan.all_hosts:
         urls, hosts = named_targets(plan.module, plan.params) if plan.module else ([r.url for r in plan.seeds], [])
         client.bind_credentials(urls, [*hosts, *(r for r in scope.include if not r.startswith("*."))])

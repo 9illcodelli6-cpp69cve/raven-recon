@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from ..scope import _to_ascii
 from .http import StopScan
@@ -388,10 +388,10 @@ class Resolver:
         return Resolved(name, a.rcode, a.records, a.cname_chain)
 
     def resolve_many(self, names: Iterable[str], *, workers: int = 20,
-                     stop: Optional[threading.Event] = None) -> dict:
-        """``{name: Resolved}``, invalid names left out. Raises ``StopScan`` once ``stop`` is set."""
+                     stop: Optional[Callable[[], bool]] = None) -> dict:
+        """``{name: Resolved}``, invalid names left out. Raises ``StopScan`` once ``stop()`` is true."""
         def one(name):
-            if stop is not None and stop.is_set():
+            if stop is not None and stop():
                 raise StopScan("stopped")
             try:
                 return self.resolve(name)

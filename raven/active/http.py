@@ -236,6 +236,10 @@ class Client:
         self.errors = 0
         self.observers: list = []
         self.withheld: set = set()               # hosts that did not get the session headers
+        self.secrets: set = set()                # credentials of the operator's other accounts: bound to the same hosts
+        self.always: tuple = ()                  # headers for every request, anonymous ones too (the program asks for them)
+        self.record: Optional[Callable] = None   # told of raw exchanges that observers cannot parse: (Req, Resp)
+        self.ended: Callable[[], str] = lambda: ""            # why work without requests (DNS) must stop too
         self._bound: Optional[dict] = None       # host -> schemes named for it; None = every host
         self.keeper: Any = None                  # raven.active.login.LoginSession: renews the session
         self.gate: Optional[Callable[[str], None]] = None     # asked before each request; may raise StopScan
@@ -289,10 +293,10 @@ class Client:
         into its own request; towards a host it is not meant for it is taken out there as well."""
         if identity and self.keeper is not None:
             req = self.keeper.fill(req)
-        own = [v for k, v in self.headers if is_credential(k)]
+        own = [*(v for k, v in self.headers if is_credential(k)), *self.secrets]
         bound = bool(own) and not self.sends_credentials(req.url)
-        merged = {k.lower(): (k, v) for k, v in (self.headers if identity else ()) if not (bound and is_credential(k))}
-        dropped = bound and identity
+        merged = {k.lower(): (k, v) for k, v in (*self.always, *(self.headers if identity else ())) if not (bound and is_credential(k))}
+        dropped = bound and identity and any(is_credential(k) for k, _ in self.headers)
         for k, v in req.headers:
             if bound and any(v == secret or len(secret) >= 8 and secret in v for secret in own):
                 dropped = True
@@ -308,6 +312,9 @@ class Client:
         return "" if not hosts else (
             "session headers were not sent to " + ", ".join(hosts[:10]) + (f" and {len(hosts) - 10} more" if len(hosts) > 10 else "")
             + ": not a host (or https origin) you named. Name it as a target, or allow every in-scope host (--session-all-hosts)")
+
+    def halted(self) -> bool:
+        return self.stop.is_set() or bool(self.ended())
 
     @property
     def remaining(self) -> int:

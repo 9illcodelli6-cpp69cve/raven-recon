@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from .compare import Baseline
-from .http import Client, Req, Resp
+from .http import Client, Req, Resp, is_credential
 from .oob import NoOob, Oob
 from .raw import RawSender
 
@@ -139,6 +139,11 @@ class Session:
     partial: Optional[Callable[[], "ToolResult"]] = None   # what a tool has so far, read after StopScan
     _baselines: dict = field(default_factory=OrderedDict)
     _lock: Any = field(default_factory=threading.Lock)
+
+    def __post_init__(self):
+        secrets = {v for headers in self.identities.values() for k, v in dict(headers).items() if v and is_credential(k)}
+        if secrets and isinstance(getattr(self.client, "secrets", None), set):
+            self.client.secrets |= secrets
 
     def allows_risk(self, risk: str) -> bool:
         return risk in self.allow_risk

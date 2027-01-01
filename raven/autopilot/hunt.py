@@ -130,6 +130,7 @@ class Hunt:
         self.client.gate, before = self._gate, self.client.gate
         self._in_scope, self.client._allows = self.client._allows, self._allowed
         self.client.observers.append(self.guard.after)
+        self.client.record, self.client.ended = self.guard.after, self.guard.ended
         self.client.rate = min(self.client.rate, self.guard.rules.rate)
         self.client.total_rate = True
         keep = int((self._limit - self.client.sent) * RESERVE)
@@ -159,6 +160,7 @@ class Hunt:
             self.result.stopped = "interrupted"
         finally:
             self.client.observers.remove(self.guard.after)
+            self.client.record, self.client.ended = None, lambda: ""
             self.client.gate, self.client._allows = before, self._in_scope
         self._finish()
         self.result.elapsed_s = round(self._clock() - started, 1)
@@ -571,6 +573,8 @@ class Hunt:
                     continue                         # an address or a local name has no archive
                 if go(name, f"Read archived addresses of {host}", 1, domain=host, limit=5000) is not None:
                     surface.given.add("has:archive-urls")
+        elif name == "ports":
+            return                                   # goes beyond the scope's port list: the operator's to run
         elif name == "subs":
             return                                   # done in recon for every wildcard rule
         elif name == "tls":

@@ -23,8 +23,11 @@ charges, civil claims and bans from bug-bounty platforms.
 
 ## What RAVEN is designed to do — and not do
 
-- Every request to a target and every command the AI agent proposes **waits for your
-  explicit approval**. Approve only what you understand and what your scope allows.
+- In **Manual**, the default, every request to a target and every command the AI agent proposes
+  **waits for your explicit approval**. Approve only what you understand and what your scope allows.
+- In **Auto**, which you switch on yourself after reading the program's rules, RAVEN works alone inside
+  the limits of [docs/AUTOPILOT.md](docs/AUTOPILOT.md): your scope, robots.txt, the program's rules, a rate, a
+  request limit and a time limit. Reading requests only; the rest is held for you. You answer for what it sends.
 - Out-of-scope URLs, private/loopback addresses (unless you enable them for your own lab)
   and redirects to other hosts are blocked.
 - RAVEN does **not** ship denial-of-service tools, malware, persistence, EDR/antivirus

@@ -477,7 +477,8 @@ The built-in agent has two extra tools:
 - `toolkit_run`: run one operation on data the agent already holds.
 
 Both are local and read-only, so they are not approval tools. They cannot reach a target. Any
-request to a target still needs your approval through `http_request`. Results are cut to the
+request to a target goes through `http_request`: in Manual you approve it, in Auto the guard of
+[AUTOPILOT.md](AUTOPILOT.md) decides. Results are cut to the
 agent's tool-result limit inside the envelope, so the text stays valid JSON.
 
 ## Tests

@@ -294,11 +294,13 @@ class RawSender:
         out.leftover = bytes(reader.buf[:MAX_HEAD])
         return out
 
-    def _account(self, host: str, resp: Resp, req: Optional[Req] = None) -> None:
+    def _account(self, host: str, resp: Resp, req: Optional[Req] = None, raw: Optional[Req] = None) -> None:
         """What ``Client.send`` does after an answer: error count, back-off, observers."""
         if not resp.ok:
             self.client.errors += 1
         self.client.back_off(host, resp)
+        if raw is not None and self.client.record is not None:
+            self.client.record(raw, resp)
         for observe in list(self.client.observers) if req is not None else ():
             try:
                 observe(req, resp)
@@ -319,7 +321,7 @@ class RawSender:
                 except OSError:
                     pass                    # refused early: the answer may still be readable
                 result = self._read(sock, method, started, timeout)
-        self._account(target.host, result.to_resp())
+        self._account(target.host, result.to_resp(), raw=Req(target.url, method or "GET"))
         return result
 
     def exchange(self, url: str, data: bytes, read_timeout: Optional[float] = None) -> RawResult:

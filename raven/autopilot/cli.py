@@ -60,7 +60,7 @@ def rules_from(args) -> Rules:
               "deny_paths": (*rules.deny_paths, *args.deny_path)}
     change.update({k: v for k, v in (("rate", args.rate), ("max_requests", args.budget), ("max_minutes", args.minutes)) if v is not None})
     named = {k.lower() for k, _ in rules.headers}
-    change["headers"] = (*rules.headers, *(h for h in args.header if h[0].lower().startswith("x-") and h[0].lower() not in named
+    change["headers"] = (*rules.headers, *(h for h in args.header if h[0].lower().startswith(("x-", "user-agent")) and h[0].lower() not in named
                                            and not _secret(h[0])))
     rules = replace(rules, **change)
     return with_policy(rules, _read(args.policy, 2_000_000)) if args.policy else rules
@@ -175,6 +175,10 @@ def run(args, log) -> int:
                 return 0
             if answer != "yes":
                 args.login = None
+        session.client.always = rules.headers
+        session.client.gate, session.client.total_rate = guard.before, True      # a login counts and waits like any request
+        if args.login:
+            guard.audit.write("login", recipe=str(args.login))
         _bind(args, session, targets + [s.url for s in seeds])
         if session.login:
             seeds = [session.login.strip(s) for s in seeds]
