@@ -84,7 +84,7 @@ def test_boolean_finds(template, conditions):
     found, hits = scan(ldapi.LdapBoolean, directory(template, extra=lambda v: f"<p>Results for {v}</p>"))
     assert len(found) == 1 and found[0].confidence == "confirmed" and found[0].severity == "high"
     assert found[0].detail["via"] == "escape" and found[0].detail["conditions"] is conditions
-    assert len(hits) <= 2 + 18 and not any("*" in h.query["u"].replace("(objectClass=*", "") for h in hits)
+    assert len(hits) <= 2 + 3 + 18 and not any("*" in h.query["u"].replace("(objectClass=*", "") for h in hits)
 
 
 def test_conditions_alone_are_enough():

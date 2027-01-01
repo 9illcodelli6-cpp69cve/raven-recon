@@ -4,10 +4,11 @@ import itertools
 import json
 import random
 import re
+import shlex
 import sqlite3
 import time
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 
@@ -216,7 +217,7 @@ SAFE = {
 def test_safe_pages(check, name):
     found, hits = scan(check, *SAFE[name])
     assert found == [], name
-    assert hits <= 2 + 16
+    assert hits <= 2 + 3 + 16
 
 
 def test_random_pages_never_match():
@@ -229,6 +230,118 @@ def test_random_pages_never_match():
 
 def test_inert_point_costs_one_request():
     assert scan(sqli.SqlBoolean, SAFE["ignored"][0], "7")[1] == 2 + 1
+
+
+# ── break and mend: the page never follows a condition ───────────────────────
+
+OOPS = (500, H, "<h1>Something went wrong</h1>")
+SORRY = (200, H, "<h1>Sorry</h1>\n<p>Please try again later.</p>")       # a generic page with a normal status
+
+
+def dialect(text, name):
+    """SQLite that joins strings only as another database does."""
+    if name == "MySQL/MariaDB":
+        bad, text = "||" in text, re.sub(r"'(?:\s|/\*'\d+\*/)+'", "", text)
+    elif name == "Microsoft SQL Server":
+        bad, text = "||" in text, text.replace("+", "||")
+    else:
+        bad = False
+    if bad:
+        raise sqlite3.OperationalError("not in this dialect")
+    return text
+
+
+def statement(sql, show=lambda rows: page(rows), error=OOPS, dbms=""):
+    def route(r):
+        con = db()
+        con.execute("create table log(v)")
+        try:
+            return 200, H, show(con.execute(dialect(sql.replace("{}", r.query["v"]), dbms)).fetchall())
+        except sqlite3.Error:
+            return error
+    return route
+
+
+STATIC = lambda rows: "<p>Thank you.</p>"
+MENDS = [
+    ("insert into log values('{}')", "alice", "single-quoted string, any place", STATIC, ""),
+    ("insert into log values('{}')", "a b", "single-quoted string, any place", STATIC, "MySQL/MariaDB"),
+    ("insert into log values('{}')", "alice", "single-quoted string, any place", STATIC, "Microsoft SQL Server"),
+    ("insert into log values({})", "7", "number, any place", STATIC, ""),
+    ("insert into log values('{}')", "", "single-quoted string, any place", STATIC, ""),
+    ("select id, '{}' from t", "alice", "single-quoted string, any place", page, ""),
+    ("select * from t order by score {}", "asc", "sort direction", page, ""),
+    ("select * from t order by score {} limit 2", "DESC", "sort direction", page, "")]
+
+
+@pytest.mark.parametrize("error", [OOPS, SORRY])
+@pytest.mark.parametrize("sql,value,context,show,dbms", MENDS)
+def test_statement_breaks_and_mends(sql, value, context, show, dbms, error):
+    found, hits = scan(sqli.SqlBoolean, statement(sql, show, error, dbms), quote(value))
+    assert [f.detail["context"] for f in found] == [context] and hits <= 2 + 3 + 24
+    f = found[0]
+    assert f.confidence == "confirmed" and f.detail["not_tested"]
+    assert context != "single-quoted string, any place" or f.detail["dbms"] == (dbms or "SQLite, PostgreSQL or Oracle")
+    assert not re.search(r"\bOR\b|--|#|;", f.detail["true"] + f.detail["false"])
+
+
+def strings_only(r):
+    """A language other than SQL that joins quoted strings (JavaScript, a template)."""
+    return (200, H, "<p>ok</p>") if re.fullmatch(r"(?:[^']|'\s*(?:/\*.*?\*/)?\s*(?:\+|\|\|)\s*')*", r.query["v"]) else OOPS
+
+
+def shell(r):
+    """Input in single quotes on a command line whose output is not shown."""
+    try:
+        shlex.split("echo '" + r.query["v"] + "'")
+        return 200, H, "<p>ok</p>"
+    except ValueError:
+        return OOPS
+
+
+def strips(r, odd=OOPS):
+    """Refuses an odd number of quotes, ignores punctuation otherwise."""
+    v = r.query["v"]
+    return odd if v.count("'") % 2 else (200, H, page([x for x in ROWS if x[1] == re.sub(r"\W", "", v)]))
+
+
+def words(r):
+    """Full-text search: punctuation is ignored, every word must occur, no word means everything."""
+    return 200, H, page([x for x in ROWS if all(w in f"{x}" for w in re.findall(r"\w+", r.query["v"]))])
+
+
+def waf_500(r):
+    return OOPS if re.search(r"'|\|\||/\*|\+", r.query["v"]) else (200, H, "<p>ok</p>")
+
+
+NO_MEND = {
+    "bound insert": (lambda r: (200, H, STATIC(run("select ?", (r.query["v"],)))), "alice"),
+    "bound select": (bound("select id, ? from t"), "alice"),
+    "allow-list direction": (lambda r: (200, H, page(run("select * from t order by score " + (
+        r.query["v"] if r.query["v"] in ("asc", "desc") else "asc")))), "desc"),
+    "strict direction": (lambda r: (200, H, page(ROWS)) if r.query["v"] in ("asc", "desc") else OOPS, "asc"),
+    "first of a list": (lambda r: (200, H, page(ROWS)) if r.query["v"].split(",")[0] in ("asc", "desc") else OOPS, "asc"),
+    "strict number": (lambda r: (200, H, "<p>ok</p>") if r.query["v"].isdigit() else OOPS, "7"),
+    "other language": (strings_only, "alice"), "shell": (shell, "alice"), "counts quotes": (strips, "alice"),
+    "filter answers 500": (waf_500, "alice"), "filter answers 403": (block_quotes, "alice"),
+    "word search": (words, "alice 30"), "word search for nothing": (words, ""),
+    "no quotes allowed": (lambda r: OOPS if "'" in r.query["v"] else (200, H, "<p>ok</p>"), "alice"),
+}
+
+
+@pytest.mark.parametrize("name", NO_MEND)
+def test_nothing_to_mend(name):
+    route, value = NO_MEND[name]
+    found, hits = scan(sqli.SqlBoolean, route, quote(value))
+    assert found == [] and hits <= 2 + 3 + 16 + 8
+
+
+@pytest.mark.parametrize("path,method", [("/log/update", "GET"), ("/guestbook", "POST"), ("/log", "PUT")])
+def test_statements_of_a_writing_request_are_not_mended(path, method):
+    lab = Lab({path: statement("insert into log values('{}')", STATIC)})
+    with lab.session(allow=("safe", "state_changing")) as s:
+        assert run_check(s, sqli.SqlBoolean(), Req(lab.url(path + "?v=alice"), method)) == []
+    assert not any(re.search(r"\|\||'\+|' '", h.query["v"]) for h in lab.hits)
 
 
 # ── errors ───────────────────────────────────────────────────────────────────

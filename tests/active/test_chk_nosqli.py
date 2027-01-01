@@ -103,7 +103,7 @@ def sent_operators(hits):
 def test_operator_in_query_uses_only_narrowing_forms():
     found, hits = scan(nosqli.NoSqlOperator, lambda r: listing({"name": qs(r.query_all)["name"]}), "/p?name=alice")
     assert len(found) == 1 and found[0].confidence == "confirmed" and found[0].detail["operator"] == "$in"
-    assert sent_operators(hits) == {"$eq", "$in"} and len(hits) <= 2 + 13
+    assert sent_operators(hits) == {"$eq", "$in"} and len(hits) <= 2 + 3 + 13
 
 
 def test_operator_survives_echo():

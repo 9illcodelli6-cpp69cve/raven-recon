@@ -4,15 +4,16 @@ import re
 import shlex
 import subprocess
 import time
-from types import SimpleNamespace
 
 import pytest
 
 from raven.active.checks import cmdi
 from raven.active.checks.cmdi import CmdiEcho, CmdiOob, CmdiTime, echo_payload
 from raven.active.engine import Scanner, ScanOptions
-from raven.active.http import Req, Resp
+from raven.active.http import Client, Req
+from raven.active.model import insertion_points
 from raven.active.oob import Interaction, Oob
+from raven.active.session import Session
 
 from .lab import Lab, run_check
 
@@ -126,7 +127,7 @@ def test_payload_never_matches_its_own_proof(sep):
 
 @pytest.fixture
 def quick(monkeypatch):
-    monkeypatch.setattr(CmdiTime, "delays", (0.5, 0.3))
+    monkeypatch.setattr(CmdiTime, "delays", (0.2, 0.5))
 
 
 @pytest.mark.parametrize("template", [": %s", ": '%s' x", ': "%s" x'])
@@ -135,8 +136,9 @@ def test_time(quick, template):
         sh(template % r.query["ip"], path="/usr/bin:/bin")
         return "done"
     found, hits = scan(route, CmdiTime())
-    assert [f.confidence for f in found] == ["confirmed"] and len(hits) == 6
-    assert found[0].detail["technique"] == "; sleep" and len(found[0].detail["elapsed_ms"]) == 6
+    assert [f.confidence for f in found] == ["confirmed"] and len(hits) <= 1 + 5 * 4
+    assert found[0].detail["technique"] == "; sleep" and found[0].detail["runs"] == 1
+    assert len({h.query["ip"] for h in hits}) == len(hits)            # a cache never answers for the shell
 
 
 def test_time_safe_pages(quick):
@@ -147,31 +149,29 @@ def test_time_safe_pages(quick):
 
     def sometimes_slow(r):                            # slow once, for a reason that is not the payload
         calls.append(1)
-        time.sleep(0.55 if len(calls) == 3 else 0)
+        time.sleep(0.3 if len(calls) == 3 else 0)
         return "x"
 
     def slow_on_input(r):                             # slow for every unusual value, whatever the number
-        time.sleep(0.55 if "sleep" in r.query["ip"] else 0)
+        time.sleep(0.3 if "sleep" in r.query["ip"].lower() else 0)
         return "x"
 
     def always_slow(r):
         time.sleep(0.12)
         return "x"
-    for route, cap in ((quoted, 3), (sometimes_slow, 4), (slow_on_input, 2), (always_slow, 3)):
+    for route, cap in ((quoted, 3), (sometimes_slow, 3 + 4), (slow_on_input, 3 + 4), (always_slow, 3)):
         found, hits = scan(route, CmdiTime())
         assert not found and len(hits) <= cap
 
 
-def test_server_that_stalls_now_and_then(monkeypatch):
-    """Delays of exactly two or three seconds at random must not add up to a proof."""
+def test_server_that_stalls_now_and_then():
+    """Delays of exactly the seconds asked, at random, must not add up to a proof."""
     rng = random.Random(4)
-    point = SimpleNamespace(request=Req("http://lab.test/p?ip=a"), kind="query", name="ip", append=lambda s: Req("http://lab.test/p?ip=a"))
-    monkeypatch.setattr("raven.active.checks.cmdi.deletes", lambda p: False)
-    answer = lambda *a: Resp(True, 200, {}, "x", elapsed_ms=rng.choice((20, 20, 20, 2020, 3020)))
-    calm = SimpleNamespace(samples=[Resp(True, 200, {}, "x", elapsed_ms=20)])
-    ctx = SimpleNamespace(send=answer, baseline=lambda r: calm)
+    send = lambda d: {"ok": True, "status": 200, "headers": {}, "body": "x", "elapsed_ms": rng.choice((20, 20, 20, 2120, 5120))}
+    ctx = Session(Client(send, allows_url=lambda u: True, rate=1e9, max_requests=10 ** 6), None, allow_risk=("safe", "intrusive"))
+    point, = insertion_points(Req("http://lab.test/p?ip=a"))
     found = sum(bool(list(CmdiTime().run_point(ctx, point, None))) for _ in range(3000))
-    assert found <= 30                                # about 0.4 %; with four measurements it was 3 %
+    assert found <= 3
 
 
 @pytest.mark.parametrize("url,method", [("/file/delete?ip=a", "GET"), ("/p?ip=a&action=remove", "GET"), ("/p?ip=a", "DELETE")])

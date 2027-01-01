@@ -14,7 +14,7 @@ front of an update or delete would hit every document, the same problem as ``OR 
 
 Requests per insertion point without a finding: operator 2, error 2 (1 for path, cookie and header
 points), where usually 1-4 and at most 7 (18 when the page answers at random). A hit adds at most 11, 4
-and 15. An API may offer these operators on purpose (Feathers does): then the question is whether they
+and 15. Three more answers to the untouched request, shared by all its points, are learned once an input matters. An API may offer these operators on purpose (Feathers does): then the question is whether they
 bypass a restriction.
 """
 from __future__ import annotations
@@ -120,27 +120,26 @@ class NoSqlOperator(Check):
         def get(value) -> Resp:
             return operand.clean(ctx.send(operand.request(value)), value)
 
-        def same(value) -> Optional[bool]:
-            resp = get(value)
-            if not resp.ok or resp.status == 429:
-                return None
+        def holds(value, want: bool) -> bool:
+            """Whether ``value`` gives the original page (``want``) or another one."""
+            resp = differ.expect(lambda: get(value), want)
             # A server that fails is no answer to a valid operator. An invented one may well end in a 500.
-            if resp.status >= 500 and not (isinstance(value, dict) and next(iter(value)) not in ("$eq", "$in")):
-                return None
-            return differ.same(resp)
+            return resp is not None and (resp.status < 500 or next(iter(value)) not in ("$eq", "$in"))
 
         value, other = operand.original, operand.other
-        matters = same(other())
-        if matters is None:
+        wrong = other()
+        first = differ.through(lambda: get(wrong))
+        if not first.ok or first.status == 429 or first.status >= 500:
             return
-        if matters is False:
+        selects = differ.matters(lambda: first)
+        if selects:
             # The value selects something. Forms with the right value must keep the page, forms
             # with a wrong one must not; an invented operator separates evaluation from an
             # application that just takes the inner value.
             plan = (({"$in": [value]}, True), ({f"${token()}": value}, False), ({"$eq": other()}, False),
                     ({"$eq": value}, True), ({"$in": [other()]}, False), ({"$in": [other(), value]}, True),
                     ({"$eq": value}, True), ({"$eq": other()}, False))
-            if any(same(sent) is not want for sent, want in plan + plan[1:5]):
+            if not all(holds(sent, want) for sent, want in plan + plan[1:5]) or not differ.stands():
                 return
             shown, controls = plan[0][0], [plan[4][0], plan[1][0]]
             how = ("$eq and $in with the original value return the original page; with a random value, or with an "
@@ -150,17 +149,17 @@ class NoSqlOperator(Check):
             if not may_widen(point.request):
                 return
             shown = {"$ne": other()}
-            resp = get(shown)
-            if not resp.ok or resp.status >= 400 or differ.same(resp):
+            resp = differ.expect(lambda: get(shown), False)
+            if resp is None or resp.status >= 400:
                 return
             controls = [{"$eq": other()}, {"$in": [other()]}]
             plan = ((controls[0], False), ({"$nin": [other()]}, True), (controls[1], False),
                     ({"$ne": other()}, True), ({"$nin": [other()]}, True), ({"$eq": other()}, False))
             for sent, wide in plan + plan[2:]:
-                r = get(sent)
-                if not r.ok or differ.same(r) is wide or (wide and r.status != resp.status):
+                r = differ.expect(lambda: get(sent), not wide)
+                if r is None or (wide and r.status != resp.status):
                     return
-            if Baseline([resp]).same(get({f"${token()}": other()})):
+            if not differ.stands() or Baseline([resp]).same(get({f"${token()}": other()})):
                 return                                # any object at all has this effect
             how = ("$ne and $nin with a random value match documents although the original request matched none; "
                    "$eq and $in with a random value still match none")
@@ -171,7 +170,7 @@ class NoSqlOperator(Check):
             evidence=f"{how}. Sent: {json.dumps(shown)} as {point.label()}.",
             description="An object sent in place of a plain value reaches the query as an operator, so a filter "
                         "such as a password comparison can be turned into one that always matches.",
-            detail={"dbms": "MongoDB-compatible", "operator": next(iter(shown)), "widened": matters})
+            detail={"dbms": "MongoDB-compatible", "operator": next(iter(shown)), "widened": not selects})
 
 
 # ── nosqli.error ─────────────────────────────────────────────────────────────
@@ -277,8 +276,7 @@ class NoSqlWhere(Check):
         value, differ = point.value, Differ.learn(ctx, point)
         if differ is None:
             return
-        junk = differ.get(f"{value}'\"{rnd()}")
-        if not junk.ok or differ.same(junk):
+        if not differ.matters(lambda: differ.get(f"{value}'\"{rnd()}")):
             return
         for context in ([NUMBER] if _INT.fullmatch(value) else []) + [SINGLE, DOUBLE]:
             def holds(cond, c=context):

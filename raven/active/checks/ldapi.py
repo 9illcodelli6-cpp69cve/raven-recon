@@ -14,7 +14,7 @@ Nothing here can match more entries than the original value, except that inside 
 condition could. The conditions are therefore sent only to requests that read (``may_widen`` in
 ``sqli``); ``*`` is never put in the value and no attribute of an entry is read.
 
-Requests per insertion point without a finding (baselines are shared): error 1, boolean usually 1-3, at most 18 when
+Requests per insertion point without a finding (baselines, 2 and 3 more once an input matters, are shared): error 1, boolean usually 1-3, at most 18 when
 a page follows the pairs for a while. A hit costs error 5, boolean at most 18.
 Limits: a value that selects nothing (a failed login) shows no difference and is missed, as is a page
 that looks the same for every entry. Values shorter than two characters get the conditions only.
@@ -107,8 +107,7 @@ class LdapBoolean(Check):
         if differ is None or not value or len(value) > 200:
             return
         # A value the page ignores cannot show a difference.
-        junk = differ.get(f"{value}{rnd()}")
-        if not junk.ok or junk.status == 429 or differ.same(junk):
+        if not differ.matters(lambda: differ.get(f"{value}{rnd()}")):
             return
         spots = [i for i, c in enumerate(value) if c.isalnum()]
         if len(value) > 1 and spots:
@@ -140,14 +139,14 @@ class LdapBoolean(Check):
     @staticmethod
     def _pairs(differ, plan) -> Optional[tuple]:
         """(true payload, false payload, answer to false) when every step behaves as planned."""
-        shown: dict = {}
+        shown, differ.others = {}, []
         for make in plan:
             payload, want = make()
-            resp = differ.get(payload)
-            if not resp.ok or resp.status == 429 or differ.same(resp) is not want:
+            resp = differ.expect(lambda: differ.get(payload), want)
+            if resp is None:
                 return None
             shown.setdefault(want, (payload, resp))
-        if not differ.same(differ.ctx.send(differ.point.request)):
+        if differ.expect(lambda: differ.ctx.send(differ.point.request), True) is None or not differ.stands():
             return None                                       # the page changes by itself
         return shown[True][0], shown[False][0], shown[False][1]
 

@@ -8,7 +8,7 @@ reported as both. Messages that come from a SQL database (MySQL's ``XPATH syntax
 
 Only ``and`` is used: a payload can narrow what the original expression selects, never widen it.
 
-Requests per insertion point without a finding (baselines are shared): error 1, at most 9 when an XPath error
+Requests per insertion point without a finding (baselines, 2 and 3 more once an input matters, are shared): error 1, at most 9 when an XPath error
 shows but cannot be proven; boolean usually 1-6, at most 11 (22 when the page answers at random). A hit costs error
 at most 9, boolean at most 22.
 Limits: a value that selects nothing (a failed login), or a page that looks the same for every
@@ -104,8 +104,7 @@ class XpathBoolean(Check):
         value, differ = point.value, Differ.learn(ctx, point)
         if differ is None:
             return
-        junk = differ.get(f"{value}'\"{rnd()}")
-        if not junk.ok or junk.status == 429 or differ.same(junk):
+        if not differ.matters(lambda: differ.get(f"{value}'\"{rnd()}")):
             return
         for context in contexts(value):
             quote = '"' if '"' in context.template else "'"
