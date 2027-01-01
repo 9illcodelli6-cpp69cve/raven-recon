@@ -77,7 +77,7 @@ def _missing(s, i: int) -> int:
 
 def scan(tree, res: Result) -> None:
     """Fill ``res.missed`` and note frameworks that no extractor reads."""
-    known = {(r.file, r.line) for r in res.routes} | {(u["file"], u["line"]) for u in res.unresolved}
+    known = {(r.file, r.line) for r in res.routes} | {(u["file"], u["line"]) for u in res.unresolved} | res.replayed
     dropped = 0
     found = {r.framework.lower() for r in res.routes}
     for name, text in sorted(tree.texts.items()):

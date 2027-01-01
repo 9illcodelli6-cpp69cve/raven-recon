@@ -19,6 +19,7 @@ _HOOKS = frozenset(("onRequest", "preParsing", "preValidation", "preHandler"))
 _SOURCES = {"query": "query", "body": "body", "headers": "header", "cookies": "cookie"}
 _EXTS = ("", ".ts", ".js", ".mjs", ".cjs", ".tsx", ".jsx", ".mts", "/index.ts", "/index.js", "/index.mjs", "/index.cjs")
 LATE = 1 << 60                      # registered from another file: after everything the router's own file does
+MAX_DEFERRED = 2000                 # registrations with a computed path that are looked into
 HINT = r"\b(?:express|koa|fastify|Router|router|app|server|instance)\b"
 
 
@@ -276,6 +277,7 @@ class Program:
         self.judge = Judge(self.resolve)
         self.helpers: dict = {}                 # id of a Function -> (Function, registrations whose path is its parameter)
         self.env: dict = {}                     # while one is replayed: name -> (file, first token, end)
+        self.looked = 0
         self.site = None                        # (src, token) the replayed registration counts for
 
     def body(self, fn, mode: str = "next") -> Body:
@@ -704,6 +706,9 @@ class Program:
         names = {s.t[i] for i in range(*path_rng) if s.k[i] == "i" and s.t[i - 1] not in (".", "?.")}
         names |= {re.split(r"\W", part)[0] for i in range(*path_rng) for kind, part in s.parts.get(i, ()) if kind == "e"}
         row = (node, verb, path_rng, rest, at, f)
+        self.looked += 1
+        if self.looked > MAX_DEFERRED:
+            return False
         fn = next((g for g in sorted(f.by_brace.values(), key=lambda g: g.b - g.a) if g.a <= at < g.b and names & {p[0] for p in g.params}), None) \
             or next((g for g in f.lambdas.values() if g.a <= at < g.b and names & {p[0] for p in g.params}), None)
         rows, var = self._table(f, fn, at, names)
@@ -716,6 +721,7 @@ class Program:
         if fn is None:
             return False
         self.helpers.setdefault(id(fn), (fn, []))[1].append(row)
+        self.res.replayed.add((s.name, s.line(at)))
         return True
 
     def _table(self, f: JsFile, fn, at: int, names: set) -> tuple:

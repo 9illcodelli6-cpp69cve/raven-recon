@@ -292,6 +292,7 @@ class Result:
     hints: list = field(default_factory=list)           # extra leads found while reading: (kind, route or None, text, file, line)
     found: list = field(default_factory=list)           # leads of the extractors: (kind, severity, title, evidence, file, line, label)
     flaws: dict = field(default_factory=dict)           # "file:line" of a guard body -> (name, why, flaw): named like a guard, but none
+    replayed: set = field(default_factory=set)          # (file, line) of registrations inside a helper, counted where it is called
     missed: list = field(default_factory=list)          # {file, line, text}: looks like a registration, was not understood
     dropped: int = 0
     _seen: set = field(default_factory=set)

@@ -841,6 +841,7 @@ def _param_value(ctx: _Context, param: dict, budget: _Budget) -> tuple[str, str,
 
 
 def _fill_path(path: str, values: dict, ctx: _Context) -> str:
+    path, mark, fixed = path.partition("?")         # "/admin-ajax.php?action=x": the query names the operation
     out: list[str] = []
     position = 0
     for match in _PATH_VAR.finditer(path):
@@ -853,7 +854,7 @@ def _fill_path(path: str, values: dict, ctx: _Context) -> str:
             out.append("string")
         position = match.end()
     out.append(quote(path[position:], safe=_PATH_SAFE, errors="replace"))
-    return "".join(out)
+    return "".join(out) + mark + quote(fixed, safe="=&-._~", errors="replace")
 
 
 def _pick_media(media_types: list[str]) -> str:

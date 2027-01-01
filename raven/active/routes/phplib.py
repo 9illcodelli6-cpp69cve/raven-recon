@@ -21,8 +21,10 @@ class Code:
     def __init__(self, tree, res):
         self.tree, self.res = tree, res
         self.judge = Judge(self.resolve)
+        self._spans: dict = {}
         self._where: dict = None                    # function or method name -> files
         self._classes: dict = {}                    # file -> [(name, parent, "{", end)]
+        self._methods: dict = {}
         self._defs: dict = {}                       # file -> {(class, name): (paren, a, b)}
 
     def files(self, name: str) -> list:
@@ -69,6 +71,15 @@ class Code:
             self._defs[s.name] = out
         return self._defs[s.name]
 
+    def methods(self, s) -> dict:
+        """Method name -> ``[(class, row)]`` of a file."""
+        if s.name not in self._methods:
+            out = self._methods[s.name] = {}
+            for (owner, word), row in self.defs(s).items():
+                if owner:
+                    out.setdefault(word, []).append((owner, row))
+        return self._methods[s.name]
+
     def body(self, s, row: tuple, name: str, mode: str = "falls") -> Body:
         paren, a, b = row
         params = tuple(next((s.t[x] for x in range(x1, x2) if s.t[x].startswith("$")), "") for x1, x2 in s.args(paren))
@@ -88,8 +99,8 @@ class Code:
         found = []
         for file in self.files(name)[:60]:
             s = self.tree.src(file)
-            for (owner, word), row in (self.defs(s).items() if s else ()):
-                if word == name.lower() and owner and (not cls or owner == cls.lower()):
+            for owner, row in (self.methods(s).get(name.lower(), ()) if s else ()):
+                if not cls or owner == cls.lower():
                     found.append((s, row))
         if near is not None and len(found) > 1:
             found = [f for f in found if f[0] is near] or found
@@ -171,7 +182,11 @@ class Code:
 
     def spans(self, body: Body, depth: int = 1, seen=None) -> list:
         """The body and, ``depth`` steps down, the project functions it calls."""
-        seen = seen if seen is not None else set()
+        if seen is None:
+            key = (body.src.name, body.a, depth)
+            if key not in self._spans:
+                self._spans[key] = self.spans(body, depth, set())
+            return self._spans[key]
         out = [body]
         seen.add((body.src.name, body.a))
         s = body.src

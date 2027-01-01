@@ -84,14 +84,20 @@ class Spring:
 
     def method_body(self, s, brace: int, name: str, mode: str = "falls"):
         """Body of the method ``name`` of the class whose ``{`` is at ``brace``."""
-        for i in range(brace + 1, s.end(brace)):
-            if s.t[i] == name and s.up[i] == brace and s.t[i + 1] == "(" and s.k[i - 1] in "ip" and s.t[i - 1] not in (".", "=", "("):
-                j = s.end(i + 1) + 1
-                while j < i + 400 and s.t[j] not in ("{", ";", "=", "}", ""):
-                    j += 1
-                if s.t[j] == "{":
-                    return Body(s, j + 1, s.end(j), tuple(s.t[b - 1] for _, b in s.args(i + 1)), mode, brace, name)
-        return None
+        key = ("methods", s.name, brace)
+        if key not in self.tree.cache:
+            rows = self.tree.cache[key] = {}
+            for i in range(brace + 1, s.end(brace)):
+                if s.t[i + 1] == "(" and s.up[i] == brace and s.k[i] == "i" and s.k[i - 1] in "ip" and s.t[i - 1] not in (".", "=", "("):
+                    j = s.end(i + 1) + 1
+                    while j < i + 400 and s.t[j] not in ("{", ";", "=", "}", ""):
+                        j += 1
+                    if s.t[j] == "{":
+                        rows.setdefault(s.t[i], (i + 1, j))
+        if name not in self.tree.cache[key]:
+            return None
+        paren, j = self.tree.cache[key][name]
+        return Body(s, j + 1, s.end(j), tuple(s.t[b - 1] for _, b in s.args(paren)), mode, brace, name)
 
     # ── reading ──────────────────────────────────────────────────────────────
 

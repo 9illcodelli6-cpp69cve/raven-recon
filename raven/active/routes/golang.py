@@ -391,6 +391,7 @@ class Go:
         if not any(s.k[y] == "i" and s.t[y] in names and s.t[y - 1] != "." for y in range(*rng[0])):
             return False
         self.helpers.setdefault(id(fn), (fn, []))[1].append((f, x, i, got, s.raw(*rng[0])))
+        self.res.replayed.add((s.name, s.line(i)))
         return True
 
     def replay(self) -> None:
@@ -444,6 +445,7 @@ class Go:
                 if f.folder in folders or any(self.package(p) in folders for p in f.imports.values()):
                     self.folders.setdefault(f.folder, []).append(f)
                     self.declare(f)
+                    self.returned(f)
                     out.append(f)
         return out
 
@@ -593,6 +595,7 @@ class Go:
     def _end(self, f, node, methods, path, text, handler, mws, i, chain=None) -> None:
         name, guards, params, body = self.handler(f, *handler[0])
         src, at, marks = self.site or (f.src, i, [])
+        text = src.raw(at, src.end(at + 1) + 1) if self.site else text
         i = at if src is node.src else i if f.src is node.src else LATE
         end = Endpoint(methods, path, name, src, at, marks + self.middleware(f, mws, "route") + guards, params, text, order=i, body=body)
         node.ends.append(end)

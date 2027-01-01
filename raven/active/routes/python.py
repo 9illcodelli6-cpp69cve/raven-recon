@@ -682,6 +682,7 @@ class PyProgram:
         if d is None:
             return False
         self.helpers.setdefault(id(d), (d, []))[1].append((f, node, x, i, paren))
+        self.res.replayed.add((s.name, s.line(i)))
         return True
 
     def replay(self) -> None:

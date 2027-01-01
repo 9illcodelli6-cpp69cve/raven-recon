@@ -29,7 +29,7 @@ _CARRIER = frozenset("headers header cookies cookie session authorization bearer
 _EMPTY = frozenset(("null", "undefined", "None", "nil", "false", "False", "NULL", "Nil", "0", "nullptr"))
 _ABSENT = frozenset("empty isempty isnull isnullorempty isnullorwhitespace isblank blank nil anonymous isanonymous isguest guest missing unauthenticated".split())
 _MAYBE = frozenset("expired banned blocked invalid revoked disabled locked suspended limited throttled exceeded optional inactive deleted".split())
-_DENY = frozenset("unauthorized unauthorised unauthenticated forbidden permissiondenied accessdenied notauthenticated notauthorized notauthorised denied authenticationfailed".split())
+_DENY = frozenset("accesserror permissionerror unauthorized unauthorised unauthenticated forbidden permissiondenied accessdenied notauthenticated notauthorized notauthorised denied authenticationfailed".split())
 _BAD_INPUT = frozenset("badrequest validationerror unprocessableentity validationexception unprocessable invalidargument".split())
 _MESSAGE = re.compile(r"(?i)un-?auth|not (?:been )?(?:logged|signed|auth|allowed|permitted)|log ?in|sign ?in|forbidden|permission|denied|(?:no|missing|invalid|expired) (?:\w+ )?(?:token|session|credential|api key)")
 _LOGIN = re.compile(r"(?i)log[-_]?in|sign[-_]?in|\bsso\b|(?:^|/)auth|oauth|saml|authenticate")
@@ -126,7 +126,10 @@ class Judge:
         key = (body.src.name, body.a, body.mode)
         if key not in self.known:
             self.known[key] = Verdict("unknown", "it calls itself", body.place)
-            self.known[key] = _Walk(self, body, depth).verdict()
+            try:
+                self.known[key] = _Walk(self, body, depth).verdict()
+            except RecursionError:
+                self.known[key] = Verdict("unknown", "the body is nested too deeply to follow", body.place, refuses=True)
         return self.known[key]
 
 
@@ -980,7 +983,7 @@ def guard(res, shown: str, level: str, name: str, verdict, kind: str = "") -> Gu
     shown = clip(shown, 120)
     if verdict is None:
         return Guard(shown, level, named, "name" if named != "other" else "")
-    flagged = named in ("auth", "role") or verdict.flaw == "goes on after refusing"
+    flagged = verdict.kind == "open" and (named in ("auth", "role") or verdict.flaw == "goes on after refusing")
     if verdict.protects:
         return Guard(shown, level, verdict.kind, verdict.by, verdict.why, verdict.at)
     if verdict.kind in ("csrf", "tenant", "open", "input"):
