@@ -9,7 +9,7 @@ from urllib.parse import quote
 
 import pytest
 
-from raven.active.http import Req
+from raven.active.http import Req, StopScan
 from raven.active.session import coerce_params
 from raven.active.tools import stored
 from raven.active.tools.stored import formula_cell, last_name, text_fields
@@ -373,3 +373,35 @@ def test_command_line_options_do_not_clash(monkeypatch):
     args = cli.parser().parse_args(["stored", "--request", "w.txt", "--read-urls", "https://a.test/", "--reader", "bob",
                                     "--identity", "bob=Cookie: x", "--scope", "a.test"])
     assert args.active_command == "stored" and args.reader == "bob" and args.read_urls == ["https://a.test/"]
+
+
+# ── nothing was sent, or nothing was stored ──────────────────────────────────
+
+def test_no_connection_leaves_nothing_to_clean_up():
+    """https to a plain http server, two writes: the operator is not told to remove entries that never arrived."""
+    lab = App().lab()
+    two = lambda lab: (put(lab) + "\n###\n" + post(lab, "/book", "message=hello there")).replace("http://127", "https://127")
+    res, _ = go(App(), request=two, lab=lab)
+    text = " ".join(res.lines)
+    assert not lab.hits and not res.data["writes"] and not res.data["cleanup"]
+    assert "no request reached https://127.0.0.1" in text and "Is it http?" in text and "not tested, no connection: POST" in text
+    assert "NOT restored" not in text and "Remove by hand" not in text and "not seen on any page" not in text
+
+
+def test_raw_request_without_a_scheme():
+    lab = (app := App()).lab()
+    raw = lambda lab: put(lab).replace(f"PUT {lab.base}", "PUT ").replace("Host: x", f"Host: 127.0.0.1:{lab.port}")
+    res, _ = go(app, request=raw, lab=lab)
+    assert writes(lab) and untouched(app) and "restored: PUT" in " ".join(res.lines)
+
+
+def test_stop_before_the_first_accepted_write_asks_for_no_cleanup():
+    """Every write was refused when the budget ended."""
+    lab = (app := App(reject=lambda doc: True)).lab()
+    with lab.session(allow=("state_changing",), budget=12) as s:
+        todo = stored.StoredRun(s, coerce_params(stored, {"request": put(lab)}))
+        s.client.max_requests = 2
+        with pytest.raises(StopScan):
+            todo.run([r for r in stored.parse_requests(put(lab))])
+    text = " ".join(todo.result().lines)
+    assert untouched(app) and "nothing to clean up" in text and "NOT restored" not in text
