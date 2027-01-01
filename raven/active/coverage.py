@@ -213,6 +213,9 @@ class Coverage:
                         row[column] = row[column] or number
 
     # reading
+    def has(self, check: str) -> bool:
+        return check in self._checks
+
     def get(self, check: str, where: Place) -> Optional[Mark]:
         row, column = self.places.get(where), self._checks.get(check)
         return None if row is None or column is None or column >= len(row) else self._marks[row[column]]

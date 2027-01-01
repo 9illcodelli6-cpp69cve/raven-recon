@@ -519,6 +519,7 @@ def load(h, saved: Saved, seeds: Iterable[Req]) -> None:
             getattr(h.result, name).extend(data["result"][name])
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
         raise ValueError(f"the saved state of this hunt is damaged ({type(exc).__name__})") from None
+    h._recognise()
     h.result.not_tested = [n for n in h.result.not_tested if not n.endswith(_LOST)]        # of the part before this one
     if lost:
         h.result.not_tested.append(f"{lost} {_LOST}")

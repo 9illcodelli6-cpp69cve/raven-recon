@@ -250,6 +250,16 @@ def test_robots_are_read_again_and_count(tmp_path):
     assert any("robots.txt disallows" in g["why"] for g in out["coverage"]["gaps"])
 
 
+def test_a_paused_host_is_lifted_by_the_operator_only(stopped):
+    lab, out, auto, _ = stopped
+    state = json.loads((out / "resume" / "state.json").read_text())
+    state["paused"] = {"127.0.0.1": "127.0.0.1 keeps refusing: paused, not pushed"}
+    (out / "resume" / "state.json").write_text(json.dumps(state))
+    resume = ("--resume", str(out), "--mode", "auto", "--rules-reviewed")
+    assert auto(*resume, "--lift-pause", "other.example")[:2] == (2, 0) and auto(*resume)[1] == 0
+    assert auto(*resume, "--lift-pause", "127.0.0.1")[1] > 0 and "--resume" in auto("--lift-pause", "127.0.0.1")[2]
+
+
 # ── nobody answers ───────────────────────────────────────────────────────────
 
 def test_an_unanswered_step_puts_the_hunt_aside(tmp_path):
@@ -356,6 +366,7 @@ def test_looser_rules_are_refused(stopped):
     assert code == 2 and "confirm that you read the program's rules" in err             # the word is asked for again
     header = json.loads((out / "resume" / "hunt.json").read_text())
     assert header["state"] == "stopped" and header["rules"]["max_requests"] == 40
+    assert {oct(p.stat().st_mode)[-3:] for p in out.iterdir() if p.is_file()} == {"600"}
 
 
 def test_stricter_rules_are_taken_and_stay(stopped):

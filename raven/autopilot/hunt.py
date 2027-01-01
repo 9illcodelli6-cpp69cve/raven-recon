@@ -64,6 +64,7 @@ WATCHED = frozenset({"browser", "fingerprint"})     # tools whose requests are o
 NOTICED = frozenset({"jsrecon", "discover", "params"})     # their answers only tell of API descriptions and hosts
 MAX_NAMED = 30                  # hosts taken over from certificates, scripts and headers
 MAX_SPECS = 10                  # API descriptions tested in one run
+LEAST_PARAMS = 20               # the search for hidden parameters takes no smaller budget
 MAX_ENDPOINTS = 300             # listed per kind: never probed, tried as one account only
 # Somebody else got account A's answer, and what shows whose it is may have turned up later.
 UNDECIDED = frozenset({"same-content", "reduced-view"})
@@ -206,6 +207,8 @@ class Hunt:
         try:
             self.client.max_requests = self._limit - int((self._limit - begun) * RESERVE)
             self._keep_time = self.guard.rules.max_minutes * 60 * RESERVE
+            if self._limit <= begun:                 # a resumed run that had used it up: no question is worth asking
+                raise StopScan(f"request budget reached ({self.guard.rules.max_requests})")
             self._hunt(targets, seeds)
         except StopScan as exc:
             self.result.stopped, self.result.paused = str(exc) or "stopped", isinstance(exc, Unanswered)
@@ -834,7 +837,10 @@ class Hunt:
                 go(name, f"Look for undocumented API routes below {_path(root)}", quota, urls=[root], url=root, api=True, max_requests=quota)
         elif name == "params":
             for url in self._new(name, self._reads(surface.requests_with("has:params")), 5):
-                quota = self._share(0.03)
+                quota = max(LEAST_PARAMS, self._share(0.03))
+                if self.client.remaining - self._floor < LEAST_PARAMS:
+                    self.result.not_tested.append(f"Hidden parameters of {_path(url)}: left out, the rest of the budget is for the checks")
+                    continue
                 go(name, f"Look for hidden parameters of {_path(url)}", quota, urls=[url], url=url, max_requests=quota)
         elif name == "history":
             for host in dict.fromkeys(r.removeprefix("*.") for r in self.session.scope.include[:5]):
@@ -1129,10 +1135,6 @@ class Hunt:
                 self._left(ids, key, "the address looks like a log-out or a deletion: held for you")
                 continue
             base = origin_of(req.url)
-            if self._half is not None:
-                over = {c for c in ids if self._finished(known[c].info, key, req)}
-                self._tested.update((c, key) for c in over)
-                ids = ids - over
             host_ids = {c for c in ids if known[c].info.scope == "host"}
             for cid in host_ids:
                 if (cid, base) not in self._tested:
@@ -1194,15 +1196,19 @@ class Hunt:
     def _known(self) -> "Optional[_Before]":
         return _Before(self._half, self._earlier) if self._half is not None or self._earlier is not None else None
 
-    def _finished(self, info, key: tuple, req: Req) -> bool:
-        """The earlier part of this run has a result for every input of ``req``."""
-        where = place(key, "", "")
-        if info.scope == "host":
-            where, points = place(("GET", origin_of(req.url), ()), "", ""), [HOST]
-        else:
-            points = [REQUEST] if info.scope == "request" else [p.label()[:200] for p in insertion_points(req, limit=ScanOptions.max_points)]
-        at = lambda p, who: self._half.get(info.id, where._replace(point=p, identity=who))  # noqa: E731
-        return bool(points) and all(any((m := at(p, who)) and m.outcome in TESTED for who in ("session", "anonymous")) for p in points)
+    def _recognise(self) -> None:
+        """Count what a cut step had finished as tested: the checks with a result for every input of a request."""
+        infos = [c.info for c in registry.load().values() if self._half.has(c.info.id)]
+        done = lambda cid, where: any((m := self._half.get(cid, where._replace(identity=who))) and m.outcome in TESTED  # noqa: E731
+                                      for who in ("session", "anonymous"))
+        for key, req in self.surface.requests.items():
+            base, here = origin_of(req.url), place(key, "", "")
+            points = {"host": [place(("GET", base, ()), HOST, "")], "request": [here._replace(point=REQUEST)],
+                      "point": [here._replace(point=p.label()[:200]) for p in insertion_points(req, limit=ScanOptions.max_points)]}
+            for info in infos:
+                if (info.id, key) not in self._tested and points[info.scope] and all(done(info.id, at) for at in points[info.scope]):
+                    self._tested.update([(info.id, key)] + ([(info.id, base)] if info.scope == "host" else []))
+                    self._why.pop((info.id, key), None)
 
     def _left(self, ids: Iterable[str], key, why: str) -> None:
         """Not tested, and not to be offered again."""
@@ -1407,7 +1413,7 @@ class Hunt:
         res.skills.sort(key=lambda s: (s["mode"] != "auto", not s["ran"], s["because"] == ["always"], s["name"]))
         res.held = list(self.guard.held)
         res.not_tested = list(dict.fromkeys(res.not_tested))[:300]
-        res.requests_sent = self._sent_before + self.client.sent
+        res.requests_sent = min(self._sent_before + self.client.sent, self.guard.requests - self._others)      # the client counts a refused one, too
         self.guard.audit.write("end", findings=len(res.findings), requests=res.requests_sent, stopped=res.stopped)
 
     def _endpoints(self) -> dict:

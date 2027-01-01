@@ -149,7 +149,7 @@ def run_page(scenario, status=None, tmp=None):
 def test_the_fake_status_has_the_shape_of_the_real_one(env):  # noqa: F811
     real = app.status()
     assert set(real) == {"mode", "reason", "seconds_left", "requests", "max_requests", "paused", "held", "rules", "blockers", "audit_error",
-                         "audit", "log", "held_items", "max_minutes_allowed", "run"}
+                         "audit", "log", "held_items", "max_minutes_allowed", "run", "resumable"}
     assert {"findings", "chains", "skills", "held", "not_tested", "errors", "stopped"} <= set(HuntResult().to_dict())
 
 

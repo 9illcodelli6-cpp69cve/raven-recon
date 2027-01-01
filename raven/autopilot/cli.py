@@ -386,7 +386,8 @@ def _run(args, log, saved, made=None) -> int:
     if guard.audit.failed:
         print("WARNING: the audit log is incomplete: " + clean(guard.audit.failed, 200), file=sys.stderr)
     if result["stopped"] and saved:
-        print(f"to go on: raven-active auto --resume {out}", file=sys.stderr)
+        print(f"to go on: raven-active auto --resume {out}" if guard.requests < rules.max_requests else
+              "its request budget is used up: what was not reached is in the report", file=sys.stderr)
     elif not out and not args.dry_run:
         print("nothing of this hunt was kept for --resume: that needs --out DIR", file=sys.stderr)
     if "-" in (str(args.json), str(args.md)):        # standard output is that document, nothing else
