@@ -2,7 +2,8 @@
 
 ``lfi.read``           a parameter that names a file reaches files outside its directory
 ``lfi.php_filter``     a PHP include accepts ``php://filter`` (identified on the script already in use)
-``lfi.normalisation``  web server / reverse proxy path normalisation mistakes
+``lfi.normalisation``  web server / reverse proxy path normalisation mistakes, on the static folders of the home page
+``lfi.alias_folder``   the same for the static folders, at every depth, of the other pages that are scanned
 
 The only files ever asked for are ``/etc/passwd`` (no password hashes in it) and
 ``windows/win.ini``; evidence keeps one line and the body is dropped from the finding.
@@ -13,9 +14,11 @@ article about the file, a filter message) is not taken for a file.
 A request that may write or delete the named file is left alone (``only_reads``), also when
 state-changing requests are allowed: ``file=/etc/passwd`` on a delete or save function does damage.
 
-Worst case requests, baseline excluded: ``lfi.read`` 14 per point (0 when neither the name nor
-the value suggests a file, usually 3 otherwise), ``lfi.php_filter`` 5 per point and only on PHP,
-``lfi.normalisation`` 18 per host and 3 more for a hit.
+Worst case requests, baseline excluded: ``lfi.read`` 16 per point (0 when neither the name nor
+the value suggests a file, usually 4 otherwise), ``lfi.php_filter`` 5 per point and only on PHP,
+``lfi.normalisation`` 18 per host and 3 more for a hit, ``lfi.alias_folder`` 3 per folder for ``MAX_FOLDERS``
+folders per host. An alias whose directory has another name than the URL folder is not seen: the proof asks for a
+known file through "one level up and down again", and the name to go down is then unknown.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ from ..compare import Baseline
 from ..http import Req, Resp
 from ..model import Check, CheckInfo, insertion_points
 from ..registry import register
+from .redirect import claim
 
 DEPTH = 8
 UP = "../" * DEPTH
@@ -137,13 +141,16 @@ def names_a_file(point) -> str:
 
 
 def _split(value: str) -> tuple:
-    head, sep, base = value.rpartition("/")
+    """(folder with its separator, name); a value may be a Windows path."""
+    head, sep, base = value.rpartition("\\" if "\\" in value and "/" not in value else "/")
     return head + sep, base
 
 
-def path_semantics(ctx, point) -> Optional[bool]:
-    """True: equivalent spellings of the path give the same page and a wrong name does not.
-    False: the value matters but is no path. None: the value makes no visible difference."""
+def path_semantics(ctx, point):
+    """``"/"`` or ``"\\"``: with this separator, equivalent spellings of the path give the same page and a wrong name
+    does not. False: the value matters but is no path. None: the value makes no visible difference.
+
+    A Windows application that refuses "/" still takes ``.\\name``, and only Windows treats that as the same file."""
     learned = ctx.baseline(point.request)
     if learned is None:
         return False
@@ -156,10 +163,11 @@ def path_semantics(ctx, point) -> Optional[bool]:
 
     if not value or same(folder + rnd() + name):
         return None
-    if same(f"{folder}./{name}"):
-        return True
-    last = folder.rstrip("/").rpartition("/")[2]
-    return same(f"{folder}../{last}/{name}" if last else f"{rnd()}/../{name}")
+    for sep in ("\\", "/") if folder.endswith("\\") else ("/", "\\"):
+        if same(f"{folder}.{sep}{name}"):
+            return sep
+    last, sep = _split(folder[:-1])[1], folder[-1:] or "/"      # "./" may be stripped, "up and down again" not
+    return same(f"{folder}..{sep}{last}{sep}{name}" if last else f"{rnd()}/../{name}") and sep
 
 
 def read_payloads(value: str, windows: bool, full: bool) -> list:
@@ -169,14 +177,16 @@ def read_payloads(value: str, windows: bool, full: bool) -> list:
     unix, win = "etc/passwd", "windows/win.ini"
     out = [(unix, UP + "{}"), (unix, "/{}"), (win, UP + "{}")]
     if full:
-        if folder:
-            out.append((unix, folder + UP + "{}"))    # "must start with the expected folder"
+        if folder:                                    # "must start with the expected folder"
+            out.append((win, folder + "..\\" * DEPTH + "{}") if folder.endswith("\\") else (unix, folder + UP + "{}"))
         out += [
             (unix, "....//" * DEPTH + "{}"),          # filter that removes ../ once
             (unix, "%2e%2e%2f" * DEPTH + "{}"),       # second URL decoding behind the filter
             (unix, UP + "{}\0" + (ext.group(0) if ext else "")),   # "must end with .ext"
             (win, "..\\" * DEPTH + "{}"),
         ]
+        if windows:                                   # Path.Combine drops the folder when the name is absolute
+            out.append((win, "C:\\{}"))
     return sorted(out, key=lambda t: t[0] != win) if windows else out
 
 
@@ -198,7 +208,7 @@ class FileRead(Check):
         if is_path is False or (is_path is None and likely == "weak"):
             return
         windows = bool(re.search(r"iis|asp\.net|win(32|64|dows)",
-                                 baseline.header("server") + baseline.header("x-powered-by"), re.I))
+                                 baseline.header("server") + baseline.header("x-powered-by"), re.I)) or is_path == "\\"
         for target, template in read_payloads(point.value, windows, full=bool(is_path)):
             def build(path, t=template):
                 if "%2f" in t:
@@ -208,7 +218,8 @@ class FileRead(Check):
                 return point.build(t.replace("{}", path))
             # More steps up than there are levels, or more slashes, name the same file.
             step = next((s for s in ("....//", "%2e%2e%2f", "..\\", "../") if s * DEPTH in template), "")
-            longer = template.replace(step * DEPTH, step * (DEPTH + 3)) if step else "////" + template
+            longer = template.replace(step * DEPTH, step * (DEPTH + 3)) if step else (
+                template.replace("\\", "\\\\") if template.startswith("C:") else "////" + template)
             proof = prove(ctx, build, target, baseline.body, lambda path, t=longer: build(path, t))
             if proof:
                 yield self.finding(url=point.request.url, point=point, **proof)
@@ -263,72 +274,47 @@ class PhpFilter(Check):
 
 _ASSET = re.compile(r"""(?:src|href)\s*=\s*["']?([^"'\s<>]{1,500})""", re.I)
 _STATIC = re.compile(r"/([\w.-]{1,60})/(?:[\w.~-]{1,100}/){0,8}[\w.~-]{1,150}\.(?:css|js|png|svg|ico|gif|jpe?g|webp|woff2?)")
+MAX_FOLDERS = 10
 _FRONT = re.compile(r"nginx|openresty|apache(?!-coyote)|cloudflare|envoy|haproxy|varnish|caddy|traefik|awselb|litespeed", re.I)
 
 
-def static_files(page_url: str, body: str, limit: int = 2) -> dict:
-    """First-level directory -> path of one static file the page loads from it (same origin)."""
-    here, out = urlsplit(page_url), {}
+def assets(page_url: str, body: str):
+    """Paths of the static files a page loads from its own origin."""
+    here = urlsplit(page_url)
     for m in _ASSET.finditer(body[:400_000]):
         try:
             u = urlsplit(urljoin(page_url, m.group(1)))
         except ValueError:
             continue
-        hit = _STATIC.fullmatch(u.path)
-        if hit and (u.scheme, u.netloc) == (here.scheme, here.netloc) and ".." not in u.path:
-            out.setdefault(hit.group(1), u.path)
-            if len(out) >= limit:
-                break
+        if _STATIC.fullmatch(u.path) and (u.scheme, u.netloc) == (here.scheme, here.netloc) and ".." not in u.path:
+            yield u.path
+
+
+def static_files(page_url: str, body: str, limit: int = 2) -> dict:
+    """First-level directory -> path of one static file the page loads from it (same origin)."""
+    out: dict = {}
+    for path in assets(page_url, body):
+        out.setdefault(path.split("/")[1], path)
+        if len(out) >= limit:
+            break
     return out
 
 
-@register
-class Normalisation(Check):
-    info = CheckInfo(
-        id="lfi.normalisation", title="Static directory mapping allows climbing one level up (alias off-by-slash)",
-        scope="host", severity="high", cwe="CWE-22", tags=("file", "config", "proxy"), model="Burp, dotdotpwn, nuclei",
-        remediation="nginx: end both the location and its alias with a slash. Proxies: normalise the path (and reject "
-                    "';' path parameters) before routing, and enforce access rules on the backend as well.",
-        references=("https://nginx.org/en/docs/http/ngx_http_core_module.html#alias",
-                    "https://owasp.org/www-community/attacks/Path_Traversal"))
-
-    def run_host(self, ctx, base_url):
-        root = base_url.rstrip("/")
-        url, page = base_url, ctx.send(Req(base_url))
-        where = urljoin(base_url, page.header("location")) if 300 <= page.status < 400 else ""
-        if where.startswith(root + "/"):
-            url, page = where, ctx.send(Req(where))
-        if not page.ok:
-            return
-        files = static_files(url, page.body)
-        for folder, path in files.items():
-            known = ctx.send(Req(root + path))
-            if not known.ok or known.status != 200 or len(known.body) < 20:
-                continue
-            finding = self._climb(ctx, root, folder, path, known)
-            if finding:
-                yield finding
-                return
-        for folder in list(files)[:1]:                # the web server itself: raw and encoded dots
-            for dots in ("../", "%2e%2e/"):
-                proof = prove(ctx, lambda p, d=dots: Req(f"{root}/{folder}/{d * DEPTH}{p}"), "etc/passwd", page.body,
-                              lambda p, d=dots: Req(f"{root}/{folder}/{d * (DEPTH + 3)}{p}"))
-                if proof:
-                    yield self.finding(url=f"{root}/{folder}/", title="Web server serves files outside its document root",
-                                       **proof)
-                    return
+class _Alias(Check):
+    """``/media`` mapped to ``/srv/media/``: ``/media../`` is then ``/srv/media/../``."""
 
     def _climb(self, ctx, root, folder, path, known):
-        """The known file must come back through "one level up and down again"; the same
+        """The known file ``path`` must come back through "one level above ``folder`` and down again"; the same
         address with other characters in place of the dots must not work."""
         def served(u):
             r = ctx.send(Req(u))
             return None if not r.ok else r.status == 200 and r.body == known.body
 
-        tries = [(f"/{folder}..{path}", (f"/{folder}.{path}", f"/{folder}{rnd()}{path}"), {})]
+        down = path[len(folder.rpartition("/")[0]):]
+        tries = [(f"{folder}..{down}", (f"{folder}.{down}", f"{folder}{rnd()}{down}"), {})]
         if _FRONT.search(known.header("server")) or known.header("via"):
             # Without a front proxy this is ordinary servlet container behaviour, so it is not reported.
-            tries.append((f"/{folder}/..;{path}", (f"/{folder}/.;{path}", f"/{folder}/{rnd()};{path}"), {
+            tries.append((f"{folder}/..;{down}", (f"{folder}/.;{down}", f"{folder}/{rnd()};{down}"), {
                 "severity": "low", "cwe": "CWE-436",
                 "title": "Front proxy and backend disagree on '..;/' in the path",
                 "description": "The front server treats '..;' as an ordinary name, the backend as 'parent directory'. "
@@ -341,8 +327,84 @@ class Normalisation(Check):
                 continue
             confidence = "confirmed" if served(root + attack) else "firm"
             return self.finding(
-                url=f"{root}/{folder}/", confidence=confidence, request=Req(root + attack), response=trimmed(known, ""),
+                url=f"{root}{folder}/", confidence=confidence, request=Req(root + attack), response=trimmed(known, ""),
                 steps=[Req(root + path)] + [Req(root + c) for c in controls],
                 evidence=f"{attack} returns the same {len(known.body)} bytes as {path}; "
                          f"{' and '.join(controls)} do not.", **extra)
         return None
+
+    def _known(self, ctx, root, path):
+        known = ctx.send(Req(root + path))
+        return known if known.ok and known.status == 200 and len(known.body) >= 20 else None
+
+
+_ALIAS = dict(
+    severity="high", cwe="CWE-22", tags=("file", "config", "proxy"), model="Burp, dotdotpwn, nuclei",
+    remediation="nginx: end both the location and its alias with a slash. Proxies: normalise the path (and reject "
+                "';' path parameters) before routing, and enforce access rules on the backend as well.",
+    references=("https://nginx.org/en/docs/http/ngx_http_core_module.html#alias",
+                "https://owasp.org/www-community/attacks/Path_Traversal"))
+
+
+@register
+class Normalisation(_Alias):
+    info = CheckInfo(
+        id="lfi.normalisation", title="Static directory mapping allows climbing one level up (alias off-by-slash)",
+        scope="host", **_ALIAS)
+
+    def run_host(self, ctx, base_url):
+        root = base_url.rstrip("/")
+        url, page = base_url, ctx.send(Req(base_url))
+        where = urljoin(base_url, page.header("location")) if 300 <= page.status < 400 else ""
+        if where.startswith(root + "/"):
+            url, page = where, ctx.send(Req(where))
+        if not page.ok:
+            return
+        files = static_files(url, page.body)
+        claim(ctx, "alias", root, [f"/{folder}" for folder in files], MAX_FOLDERS)
+        for folder, path in files.items():
+            known = self._known(ctx, root, path)
+            finding = self._climb(ctx, root, f"/{folder}", path, known) if known else None
+            if finding:
+                yield finding
+                return
+        for folder in list(files)[:1]:                # the web server itself: raw and encoded dots
+            for dots in ("../", "%2e%2e/"):
+                proof = prove(ctx, lambda p, d=dots: Req(f"{root}/{folder}/{d * DEPTH}{p}"), "etc/passwd", page.body,
+                              lambda p, d=dots: Req(f"{root}/{folder}/{d * (DEPTH + 3)}{p}"))
+                if proof:
+                    yield self.finding(url=f"{root}/{folder}/", title="Web server serves files outside its document root",
+                                       **proof)
+                    return
+
+
+def folders_of(path: str) -> list:
+    """``/a/b/c.css`` -> ``/a``, ``/a/b``."""
+    parts = path.split("/")[1:-1]
+    return ["/" + "/".join(parts[:i + 1]) for i in range(len(parts))]
+
+
+@register
+class AliasFolder(_Alias):
+    info = CheckInfo(
+        id="lfi.alias_folder", title="Static directory mapping allows climbing one level up (alias off-by-slash)",
+        scope="request", **_ALIAS)
+
+    def run_request(self, ctx, req, baseline):
+        u = urlsplit(req.url)
+        root = f"{u.scheme}://{u.netloc}"
+        files = [u.path] if req.method == "GET" and _STATIC.fullmatch(u.path) and ".." not in u.path else []
+        if baseline.is_html:
+            files += assets(req.url, baseline.body)
+        where = {folder: path for path in reversed(files[:200]) for folder in folders_of(path)}
+        # An alias is usually near the top of a static tree, so short folders go first.
+        todo = claim(ctx, "alias", root, sorted(where, key=lambda f: f.count("/")), MAX_FOLDERS)
+        known: dict = {}
+        for folder in todo:
+            path = where[folder]
+            if path not in known:
+                known[path] = self._known(ctx, root, path)
+            finding = self._climb(ctx, root, folder, path, known[path]) if known[path] else None
+            if finding:
+                yield finding
+                return

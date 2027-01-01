@@ -11,7 +11,10 @@
 
 No script that does anything is ever sent. The payload to try by hand is in ``detail`` and labelled as not sent.
 
-``xss.path_echo`` (once per origin, same engine and limits) does this with the path of a page that does not exist.
+``xss.path_echo`` (once per origin, same engine and limits) does this with the path of a page that does not exist,
+``xss.folder_echo`` in the folders of the scanned pages: applications mounted there often have an error page of their
+own. One request per folder, at most ``MAX_FOLDERS`` folders per origin; ids count as the same folder, and
+folders below one that was reported (or below a reported site root) are left out.
 
 ``xss.dom_params`` (one request, at most 5 extra GETs) reads the scripts of the page already fetched and
 reports a flow only when a location / message / window.name source reaches a dangerous sink in the same
@@ -32,6 +35,7 @@ from typing import NamedTuple, Optional
 from urllib.parse import quote, unquote, urljoin, urlsplit
 from xml.parsers import expat
 
+from raven.analysis import family
 from raven.analyzers.csp import parse_csp, parse_csp_header_list
 from raven.analyzers.dom_sinks import HTML, SCRIPT, lex_js, scan_dom
 from raven.analyzers.reflection_map import _classify_body
@@ -39,11 +43,13 @@ from raven.analyzers.reflection_map import _classify_body
 from ..http import Req, Resp
 from ..model import SEVERITIES, Check, CheckInfo, InsertionPoint
 from ..registry import register
+from .redirect import claim
 
 MAX_TEXT = 600_000
 MAX_REFLECTIONS = 50
 MAX_ATTEMPTS = 4
 MAX_SCRIPTS = 5
+MAX_FOLDERS = 10
 PROBE_CHARS = "'\"`</>\\"            # backslash last, so \' can only mean "quote was escaped"
 
 _XML_TYPES = ("application/xhtml+xml", "image/svg+xml", "text/xml", "application/xml")
@@ -490,6 +496,17 @@ class ReflectedXss(_Reflection):
         yield from self.probe(ctx, point)
 
 
+def _missing_page(folder_url: str) -> InsertionPoint:
+    """The name of a page that does not exist in a folder, as an insertion point."""
+    base = Req(folder_url)
+    return InsertionPoint(base, "path", "missing page", "", lambda p: base.with_(url=folder_url + quote(p, safe="/-._~")))
+
+
+def _echoing(ctx) -> set:
+    """Folders already reported in this scan."""
+    return ctx.__dict__.setdefault("_echoing", set())
+
+
 @register
 class PathEcho(_Reflection):
     info = CheckInfo(
@@ -498,9 +515,32 @@ class PathEcho(_Reflection):
         remediation=_FIX, references=_REFS)
 
     def run_host(self, ctx, base_url):
-        base = Req(base_url)
-        yield from self.probe(ctx, InsertionPoint(
-            base, "path", "missing page", "", lambda p: base.with_(url=base_url.rstrip("/") + "/" + quote(p, safe="/-._~"))))
+        folder = base_url.rstrip("/") + "/"
+        for finding in self.probe(ctx, _missing_page(folder)):
+            _echoing(ctx).add(folder)
+            yield finding
+
+
+@register
+class FolderEcho(_Reflection):
+    info = CheckInfo(
+        id="xss.folder_echo", title="Cross-site scripting in a folder's error page that echoes the request path",
+        scope="request", severity="high", cwe="CWE-79", tags=("injection", "xss", "client"), model="Burp Scanner",
+        remediation=_FIX, references=_REFS)
+
+    def run_request(self, ctx, req, baseline):
+        u = urlsplit(req.url)
+        origin, parts = f"{u.scheme}://{u.netloc}", u.path.split("/")[1:-1]
+        folders = {}                                 # the site root is xss.path_echo's
+        for i in range(1, len(parts) + 1):
+            url = f"{origin}/{'/'.join(parts[:i])}/"
+            folders.setdefault(family(url), url)
+        for key in claim(ctx, "echo", origin, folders, MAX_FOLDERS):
+            if folders[key].startswith(tuple(_echoing(ctx))):
+                continue
+            for finding in self.probe(ctx, _missing_page(folders[key])):
+                _echoing(ctx).add(folders[key])
+                yield finding
 
 
 # ── static DOM flows ─────────────────────────────────────────────────────────

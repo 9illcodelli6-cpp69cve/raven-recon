@@ -8,6 +8,7 @@ import pytest
 
 from raven.active.checks.injection_headers import CrlfHeader, CrlfPath, HostReflection, host_uses
 from raven.active.http import Req, Resp
+from raven.active.session import BoundRawSender
 
 from .lab import Lab, run_check
 
@@ -141,8 +142,77 @@ def test_host_reflection_safe(handler):
     assert not found and len(lab.hits) <= 2 + 4
 
 
-def test_host_reflection_only_sends_get():
-    assert len(scan(HostReflection(), lambda r: "x", method="POST")[1].hits) == 2
+def host_scan(handler, path="/p?next=/home", method="GET", allow=("safe",), body="", headers=(), **kw):
+    """With the raw sender, as the command line has it."""
+    lab = Lab({"/p": handler, "/reset": handler})
+    with lab.session(allow=allow, headers=dict(headers)) as s:
+        s.raw_send = BoundRawSender(s.scope, True, 5, s.client)
+        found = run_check(s, HostReflection(), Req(lab.url(path), method, (), body), **kw)
+    return found, lab, s
+
+
+def test_writes_need_the_risk_class_and_cost_two_requests():
+    """The engine's own two requests, then one with the override headers and one with another port."""
+    mail = lambda r: (200, H, "<p>If the address exists, a mail is on its way.</p>")  # noqa: E731
+    _, lab, s = host_scan(mail, "/reset", "POST", body="email=a%40x.test")
+    assert len(lab.hits) == 2 and not s.notes
+    found, lab, s = host_scan(mail, "/reset", "POST", ("safe", "state_changing"), "email=a%40x.test")
+    assert not found and len(lab.hits) == 2 + 2 and all(h.body == "email=a%40x.test" for h in lab.hits)
+    assert "mailbox" in s.notes[0] and "/reset" in s.notes[0]                  # what no response can show is said
+    assert not host_scan(lambda r: "x", "/p", "POST", ("safe", "state_changing"))[2].notes
+    assert len(host_scan(lambda r: "x", "/p", "DELETE", ("safe", "state_changing"))[1].hits) == 2
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_write_that_shows_the_link_it_mails(fixed):
+    def reset(r):
+        return html_page(f'<p>We mailed <a href="https://{"app.test" if fixed else xfh(r)}/reset/t1">this link</a></p>')
+    found, lab, _ = host_scan(reset, "/reset", "POST", ("safe", "state_changing"), "email=a%40x.test")
+    assert [(f.param, f.severity, f.confidence, f.method) for f in found] == ([] if fixed else [("X-Forwarded-Host", "medium", "confirmed", "POST")])
+    assert len(lab.hits) <= 2 + 3
+
+
+# ── the Host header itself ───────────────────────────────────────────────────
+
+def canonical(host):
+    return html_page(f'<link rel="canonical" href="http://{host}/p">')
+
+
+def validated(r):
+    """Django: the name is checked, the port is not, anything else is refused."""
+    host = r.headers["host"]
+    return canonical(host) if re.fullmatch(r"127\.0\.0\.1(?::\d+)?", host) else (400, H, "Bad Request")
+
+
+@pytest.mark.parametrize("handler,severity,foreign", [
+    (lambda r: canonical(r.headers["host"]), "medium", True),
+    (validated, "low", False),
+    (lambda r: (302, {**H, "Location": f"https://{r.headers['host']}/login"}, ""), "medium", True)])
+def test_host_header_itself(handler, severity, foreign):
+    (f,), lab, _ = host_scan(handler, headers={"Cookie": "sid=1"})
+    assert (f.param, f.severity, f.confidence, f.detail["foreign_host"]) == ("Host", severity, "confirmed", foreign)
+    assert bool(f.detail["not_tested"]) is not foreign and "Host: 127.0.0.1:" in f.request.to_curl()
+    assert len(lab.hits) == 2 + 6
+    sent = [h for h in lab.hits if h.headers["host"] != f"127.0.0.1:{lab.port}"]
+    assert len(sent) == 3 and all(re.fullmatch(r"127\.0\.0\.1:\d{5}(@rvn[0-9a-f]{10}\.example)?", h.headers["host"]) for h in sent)
+    assert len({h.raw_path for h in lab.hits[2:]}) == len(lab.hits) - 2         # a cache entry of its own for each
+    assert all(h.headers.get("cookie") == "sid=1" for h in lab.hits)
+
+
+@pytest.mark.parametrize("handler", [
+    lambda r: canonical("app.test"),
+    lambda r: html_page(f"<p>{r.headers['host']}</p>"),                                                     # text, not a link
+    lambda r: canonical(r.headers["host"].partition(":")[0]),                                               # name only: nothing to choose
+    lambda r: html_page("".join(f'<a href="http://{v}/">{k}</a>' for k, v in r.headers.items() if ":" in v)),   # prints every header
+    lambda r: (421, H, "misdirected") if r.headers["host"].count(":") and "@" in r.headers["host"] else "x"])
+def test_host_header_safe(handler):
+    found, lab, _ = host_scan(handler)
+    assert not found and len(lab.hits) <= 2 + 6
+
+
+def test_host_header_is_not_changed_when_the_cache_ignores_the_query():
+    found, lab, _ = host_scan(lambda r: (200, {**H, "X-Cache": "HIT"}, canonical(r.headers["host"])[2]))
+    assert not found and len(lab.hits) == 3 and {h.headers["host"] for h in lab.hits} == {f"127.0.0.1:{lab.port}"}
 
 
 def test_host_uses_is_bounded():

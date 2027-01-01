@@ -12,7 +12,7 @@ from .lab import Lab, run_check
 H = {"Content-Type": "text/html"}
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
 SID, TOKEN = "s3ss10n0f0perator", "7f3a9c1e5b2d4f6a8c0e1b3d5f7a9c2e"
-WORST, WRITES = 2 + 13, 2 + 5
+WORST, WRITES = 2 + 15, 2 + 5
 
 
 class App:
@@ -171,6 +171,7 @@ def test_silent_application_is_only_tentative():
 @pytest.mark.parametrize("kw", [
     dict(allow=("safe",)), dict(method="DELETE"), dict(session=("Authorization", "Bearer abc")), dict(session=("X-Nothing", "1")),
     dict(path="/account/delete"), dict(path="/cart/checkout"), dict(path="/messages/send"), dict(path="/login"),
+    dict(path="/forgot"), dict(path="/account/recover"), dict(path="/newsletter"),
     dict(body=f"_method=delete&csrf_token={TOKEN}"), dict(body=f"action=remove_all&csrf_token={TOKEN}"),
     dict(body='{"name":"Ann"}', headers={"Content-Type": "application/json"}),
     dict(headers={"Authorization": "Basic YTpi"})])
@@ -184,3 +185,31 @@ def test_risk_class_and_helpers():
     assert all(len(csrf.other_token(t)) == len(t) and csrf.other_token(t) != t for t in (TOKEN, "aB3-x_=="))
     assert re.fullmatch("[0-9a-f]{32}", csrf.other_token(TOKEN))
     assert not csrf._TOKEN.search("/account/settings/profile/2") and csrf._TOKEN.sub("#", f'value="a/{TOKEN}+x="') == 'value="#"'
+
+
+def shop(body):
+    """Public forms under a menu that differs with the session, as on the home page."""
+    def page(r):
+        menu = "<nav><a href=/logout>Log out</a></nav>" if r.cookies.get("sessionid") == SID else "<nav><a href=/login>Log in</a></nav>"
+        return 200, {**H, "Set-Cookie": "sessionid=x; SameSite=None; Secure"}, menu + (body(r) if r.method == "POST" else "<h1>Lamps</h1>")
+    app = custom(page)
+    app.lab.routes["/"] = page
+    return app
+
+
+def test_a_menu_that_knows_the_session_is_no_dependence():
+    assert shop(lambda r: "<p>Thank you for your question</p>").scan() == []
+    found, = shop(lambda r: "<p>Saved</p>" if r.cookies.get("sessionid") == SID else "<p>Please sign in first</p>").scan()
+    assert found.confidence == "confirmed"                                            # the answer itself depends on it
+
+
+def test_token_from_the_default_headers_is_not_the_forms():
+    """-H 'X-CSRF-Token: ...' goes with every request; the form never had a token."""
+    def scan(samesite):
+        app = App(samesite=samesite)
+        req = Req(app.lab.url("/account/update"), "POST", FORM, "name=Ann")
+        with app.lab.session(allow=("safe", "state_changing"), headers={"Cookie": f"sessionid={SID}", "X-CSRF-Token": TOKEN}) as s:
+            return run_check(s, csrf.CsrfToken(), req)
+    found, = scan("; SameSite=None; Secure")
+    assert found.detail["token"] == "none" and found.detail["token_names"] == [] and "no anti-CSRF token" in found.evidence
+    assert scan("; SameSite=Lax") == []

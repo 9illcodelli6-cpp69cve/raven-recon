@@ -1,6 +1,7 @@
 import contextlib
 import datetime
 import ipaddress
+import re
 import socket
 import ssl
 import threading
@@ -419,3 +420,23 @@ def test_a_dead_ipv6_address_does_not_hide_the_server(monkeypatch):
         url = f"http://localhost:{port}/"
         assert s.exchange(url, s.build(Req(url))).status == 200
         assert make_sender(s._scope, True)({"url": url})["status"] == 200
+
+
+def test_send_host_keeps_the_name_and_the_limits():
+    got = []
+
+    def handler(conn):
+        got.append(head(conn))
+        conn.sendall(OK)
+    with server(handler) as (port, _):
+        s, req = sender(port), Req(f"http://127.0.0.1:{port}/a?b=1", "POST", {"Host": "evil.test"}, "x=1")
+        assert s.send_host(req, ":41000").status == 200 and s.send_host(req, ":41000@rvn0123456789.example").ok
+        assert [re.findall(rb"(?i)\r\nhost: ([^\r]*)", g) for g in got] == [[b"127.0.0.1:41000"], [b"127.0.0.1:41000@rvn0123456789.example"]]
+        assert got[0].startswith(b"POST /a?b=1 HTTP/1.1") and s.client.sent == 2
+        for bad in ("", "x", ".evil.test", ":80@evil.test", ":80\r\nX: 1", "@rvn0123456789.example", ":80 ", ":1@rvn0123456789.example.evil.test"):
+            with pytest.raises(ValueError):
+                s.send_host(req, bad)
+        assert s.send_host(Req("http://127.0.0.2/"), ":1").blocked and s.client.sent == len(got) == 2
+        s.client.max_requests = 2
+        with pytest.raises(StopScan):
+            s.send_host(req, ":1")

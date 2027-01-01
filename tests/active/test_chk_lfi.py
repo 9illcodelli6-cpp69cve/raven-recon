@@ -6,7 +6,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from raven.active.checks.lfi import FileRead, Normalisation, PhpFilter, passwd_line, static_files, win_ini_line
+from raven.active.checks.lfi import AliasFolder, FileRead, Normalisation, PhpFilter, passwd_line, static_files, win_ini_line
 from raven.active.http import Req
 from raven.active.model import insertion_points
 
@@ -58,6 +58,10 @@ VULNERABLE = {
     "windows, filters /": lambda v: None if "/" in v[2:] else read("/inetpub/files/" + v, WINDOWS, True),
 }
 
+VULNERABLE["windows, refuses every /"] = lambda v: None if "/" in v else read("/inetpub/files/" + v, WINDOWS, True)
+VULNERABLE["windows, refuses / and .. but takes an absolute path"] = \
+    lambda v: None if "/" in v or ".." in v else read(v[2:] if v[1:2] == ":" else "/inetpub/files/" + v, WINDOWS, True)
+
 
 @pytest.mark.parametrize("name", VULNERABLE)
 def test_read_finds(name):
@@ -65,7 +69,7 @@ def test_read_finds(name):
     assert f.confidence == "confirmed" and f.severity == "high" and f.param == "file"
     assert ("[fonts]" if "windows" in name else "root:x:0:0:root:/root:/bin/bash") in f.evidence
     assert "daemon" not in json.dumps(f.to_dict()) and "daemon" not in f.response.body
-    assert len(lab.hits) <= 2 + 14
+    assert len(lab.hits) <= 2 + 16
 
 
 def test_read_expected_folder_prefix_and_json_body():
@@ -129,7 +133,7 @@ SAFE = {
 @pytest.mark.parametrize("name", SAFE)
 def test_read_is_quiet(name):
     found, lab = scan(SAFE[name])
-    assert found == [] and len(lab.hits) <= 2 + 11
+    assert found == [] and len(lab.hits) <= 2 + 12
 
 
 def test_read_costs_nothing_on_other_inputs():
@@ -156,7 +160,7 @@ def test_read_unrepeatable_hit_is_not_reported():
     lambda v: re.findall(r"\w+", v) and set(re.findall(r"\w+", v)) <= {"read", "etc", "passwd"}])      # words
 def test_read_article_about_the_file(match):
     found, lab = scan(lambda r: page(ARTICLE if match(r.query["file"]) else "no such article"), "file=")
-    assert found == [] and len(lab.hits) <= 2 + 7
+    assert found == [] and len(lab.hits) <= 2 + 8
 
 
 @pytest.mark.parametrize("method,path,body", [
@@ -292,3 +296,58 @@ def test_path_segment_with_file_name():
     with lab.session() as s:
         (f,) = run_check(s, FileRead(), req)
     assert f.point == "path" and "..%2F" in f.request.url
+
+
+def test_windows_value_with_a_folder_and_its_fixed_twin():
+    def vulnerable(r):
+        v = r.query["file"]
+        return page(read("/inetpub/" + v, WINDOWS, True) if v.startswith("files\\") and "/" not in v else None)
+
+    def fixed(r):
+        v = r.query["file"]
+        return page(read("/inetpub/" + v, WINDOWS, True) if re.fullmatch(r"files\\(?:\.\\)?[\w.]+", v) else None)
+    (f,), lab = scan(vulnerable, "file=files%5Creport.txt")
+    assert f.confidence == "confirmed" and "win.ini" in f.evidence and len(lab.hits) <= 2 + 16
+    found, lab = scan(fixed, "file=files%5Creport.txt")
+    assert found == [] and len(lab.hits) <= 2 + 16
+
+
+# ── alias in deeper folders ──────────────────────────────────────────────────
+
+LOGO = "<svg>" + "x" * 60 + "</svg>"
+
+
+def media_site(location, alias="/srv/up/media/"):
+    """A page under /app/ with its images in /app/media/; only the page knows that folder."""
+    files = {"/srv/up/media/logo.svg": LOGO, "/srv/up/media/icons/a.svg": LOGO + "a", "/srv/up/app.py": "SECRET"}
+
+    def serve(r):
+        p = r.raw_path.split("?")[0]
+        if p in ("/", "/app/page"):
+            return 200, {"Content-Type": "text/html"}, "<h1>x</h1>" + ("<img src=media/icons/a.svg><img src=media/logo.svg>" if p != "/" else "")
+        out = read(alias + p[len(location):], files) if p.startswith(location) and "/../" not in p else None
+        return (200, {"Content-Type": "image/svg+xml"}, out) if out else (404, {}, "")
+    return Lab({}, fallback=serve)
+
+
+@pytest.mark.parametrize("location,hit", [("/app/media", True), ("/app/media/", False)])
+@pytest.mark.parametrize("start", ["/app/page", "/app/media/logo.svg"])
+def test_alias_folder(location, hit, start):
+    lab = media_site(location)
+    with lab.session() as s:
+        assert run_check(s, Normalisation(), Req(lab.url(start))) == []           # the home page shows nothing
+        found = run_check(s, AliasFolder(), Req(lab.url(start)))
+        first = len(lab.hits)
+        assert run_check(s, AliasFolder(), Req(lab.url(start))) == [] and len(lab.hits) == first      # once per folder
+    assert [f.confidence for f in found] == (["confirmed"] if hit else [])
+    if hit:
+        assert found[0].url.endswith("/app/media/") and "/app/media../media/" in found[0].evidence
+        assert "SECRET" not in str(found[0].to_dict()) and not any("app.py" in h.raw_path for h in lab.hits)
+
+
+def test_alias_folder_is_capped_and_ignores_catch_all_servers():
+    links = "".join(f"<img src=/d{i}/e/f.svg>" for i in range(30))
+    lab = Lab({}, fallback=lambda r: (200, {"Content-Type": "text/html"}, links if r.path == "/p" else LOGO))
+    with lab.session() as s:
+        assert run_check(s, AliasFolder(), Req(lab.url("/p"))) == []
+    assert len(lab.hits) <= 2 + 10 * 4

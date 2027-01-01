@@ -17,7 +17,9 @@ that connects to a target itself (the two tools use its connections), so it repe
 ``build`` drops headers that contain CR, LF or NUL. ``exchange`` accepts hand-built bytes,
 but only with an origin-form target and a single ``Host`` that names the URL's own
 authority, and nothing after the head that looks like a second request, so it can neither address
-another virtual host behind the same address nor slip requests past the budget.
+another virtual host behind the same address nor slip requests past the budget. ``send_host`` is the
+one place where ``Host`` differs: the target's own name with another port, and at most a random name that
+exists nowhere after an ``@``. Servers choose the site by the name before the colon, so it stays the same site.
 """
 from __future__ import annotations
 
@@ -49,6 +51,7 @@ _OWN_HEADERS = frozenset({"host", "content-length", "transfer-encoding", "connec
                           "proxy-authorization", "accept-encoding"})
 _TOKEN = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _STATUS = re.compile(rb"HTTP/1\.[01] (\d{3})(?: [^\r\n]*)?\r?\n")
+_HOST_SUFFIX = re.compile(r":\d{1,5}(?:@rvn[0-9a-f]{10}\.example)?")
 _WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 
@@ -332,6 +335,19 @@ class RawSender:
         except _Refused as exc:
             return RawResult(blocked=exc.blocked, error=str(exc))
         return self._one(target, bytes(data), method, read_timeout or self.timeout)
+
+    def send_host(self, req: Req, suffix: str) -> Resp:
+        """``req`` with ``suffix`` after the target's own name in ``Host`` (see the module docstring)."""
+        if not _HOST_SUFFIX.fullmatch(suffix):
+            raise ValueError("only another port, or a port and a reserved random name, may follow the host")
+        try:
+            target = self._target(req.url)
+            data = self.build(req)
+        except (_Refused, ValueError) as exc:
+            return Resp(blocked=getattr(exc, "blocked", True), error=str(exc))
+        name = f"[{target.host}]" if ":" in target.host else target.host
+        old, new = (f"\r\nHost: {h}\r\n".encode() for h in (target.authority, name + suffix))
+        return self._one(target, data.replace(old, new, 1), req.method, self.timeout).to_resp()
 
     def ws_handshake(self, url: str, headers: Iterable = ()) -> RawResult:
         """One WebSocket opening handshake (RFC 6455, 4.1); the connection is closed right after

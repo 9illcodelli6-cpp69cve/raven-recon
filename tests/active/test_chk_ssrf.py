@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from raven.active import registry
-from raven.active.checks.ssrf import SsrfInband, SsrfOob, SsrfOobHeaders, distinctive, fetch_error, takes_url
+from raven.active.checks.ssrf import SsrfInband, SsrfOob, SsrfOobHeaders, distinctive, fetch_error, named_site, takes_url
 from raven.active.engine import Scanner, ScanOptions
 from raven.active.http import Req
 from raven.active.model import insertion_points
@@ -130,7 +130,7 @@ def test_only_url_points_are_probed_and_no_internal_address_is_named():
     assert len(scan(lambda r: "x", "/fetch?q=1&page=2")[1]) == 2
     _, mine, lab = scan(lambda r: safe_fetch(r.query["url"], None))
     for h in mine[2:]:
-        assert re.fullmatch(rf"127\.0\.0\.1:{lab.port}|rvn\w+\.invalid", urlsplit(h.query["url"]).netloc)
+        assert re.fullmatch(rf"(?:cdn\.test@)?(?:127\.0\.0\.1:{lab.port}|rvn\w+\.invalid)", urlsplit(h.query["url"]).netloc)
 
 
 def test_takes_url():
@@ -180,7 +180,7 @@ def test_oob_hit_confirms(monkeypatch):
     found, lab, _ = oob_scan(monkeypatch, SsrfOob(), lambda o: lambda r: (o.contact(r.query["url"]), "ok")[1],
                              "/fetch?url=http%3A%2F%2Fa.test%2F&q=1")
     assert [(f.check_id, f.param, f.confidence) for f in found] == [("ssrf.oob", "url", "confirmed")]
-    assert found[0].detail["interactions"][0]["protocol"] == "http" and len(lab.hits) == 2 + 2
+    assert found[0].detail["interactions"][0]["protocol"] == "http" and len(lab.hits) == 2 + 4
 
 
 def test_oob_userinfo_variant_passes_a_prefix_check(monkeypatch):
@@ -191,7 +191,7 @@ def test_oob_userinfo_variant_passes_a_prefix_check(monkeypatch):
 
 def test_oob_silence_and_off(monkeypatch):
     found, _, oob = oob_scan(monkeypatch, SsrfOob(), lambda o: lambda r: r.query["url"], "/fetch?url=http%3A%2F%2Fa.test%2F")
-    assert not found and len(oob.handles) == 2
+    assert not found and len(oob.handles) == 4
     lab = Lab({"/fetch": lambda r: "x"})
     with lab.session() as s:
         for check in (SsrfOob(), SsrfOobHeaders()):
@@ -246,3 +246,64 @@ def test_error_is_found_when_the_scanned_value_fails_too():
         return "ok" if "127.0.0.1" in r.query["url"] else (502, H, "curl: (6) Could not resolve host")
     found, mine, _ = scan(handler, "/fetch?url=test")
     assert [f.detail["proof"] for f in found] == ["error"] and len(mine) <= 2 + 8
+
+
+# ── allow-lists that compare text ────────────────────────────────────────────
+
+CDN = "/fetch?url=http%3A%2F%2Fcdn.test%2Fimg%2Fa.png"
+CHECKS_TEXT = {
+    "start of the value": lambda u: u.startswith("http://cdn.test"),
+    "name anywhere, image only": lambda u: "cdn.test" in u and u.endswith(".png"),
+    "no userinfo, start of the host": lambda u: "@" not in u and u.startswith("http://cdn.test") and u.endswith(".png"),
+}
+
+
+@pytest.mark.parametrize("name", CHECKS_TEXT)
+def test_oob_allow_list_is_passed_with_the_host_in_the_value(monkeypatch, name):
+    def handler(o):
+        def fetch_it(r):
+            if not CHECKS_TEXT[name](r.query["url"]):
+                return 400, H, "address not allowed"
+            o.contact(urlsplit(r.query["url"]).hostname)              # what a client would really connect to
+            return "ok"
+        return fetch_it
+    found, _, oob = oob_scan(monkeypatch, SsrfOob(), handler, CDN)
+    assert [(f.check_id, f.confidence) for f in found] == [("ssrf.oob", "confirmed")] and len(oob.handles) == 4
+
+
+def test_oob_allow_list_that_compares_the_parsed_host_is_quiet(monkeypatch):
+    def handler(o):
+        return lambda r: (o.contact(r.query["url"]), "ok")[1] if urlsplit(r.query["url"]).hostname == "cdn.test" else (400, H, "no")
+    assert oob_scan(monkeypatch, SsrfOob(), handler, CDN)[0] == []
+
+
+def test_oob_host_parameter_with_a_prefix_check(monkeypatch):
+    def handler(o):
+        return lambda r: (o.contact(urlsplit("http://" + r.query["host"] + "/status").hostname), "ok")[1] \
+            if r.query["host"].startswith("api.partner.test") else (400, H, "no")
+    assert len(oob_scan(monkeypatch, SsrfOob(), handler, "/fetch?host=api.partner.test")[0]) == 1
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_inband_allow_list(strict):
+    def handler(r):
+        u = urlsplit(r.query["url"])
+        if (u.hostname != "cdn.test") if strict else ("//cdn.test" not in r.query["url"]):
+            return 400, H, "address not allowed"
+        try:
+            return 200, H, "<pre>" + fetch(u._replace(netloc=u.netloc.rpartition("@")[2]).geturl()) + "</pre>"
+        except OSError as exc:
+            return 502, H, str(exc)
+    found, mine, _ = scan(handler)
+    if strict:
+        assert not found
+    else:
+        f, = found
+        assert f.confidence == "confirmed" and f.detail["allow_list_bypass"] == "cdn.test@" and "only compares the start" in f.evidence
+    assert len(mine) <= 2 + 16
+
+
+def test_named_site():
+    assert named_site("https://u:p@cdn.test:8443/a/b.png?x=1") == ("https", "cdn.test:8443", "cdn.test", "/a/b.png?x=1")
+    assert named_site("//cdn.test") == ("http", "cdn.test", "cdn.test", "/") and named_site("api.test:80")[1] == "api.test:80"
+    assert not any(map(named_site, ("", "test", "/a/b", "http://[::1]/", "http://a.test:99999999/", "http://", "x y.test")))

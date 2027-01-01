@@ -19,8 +19,13 @@ impact, and testing that is the operator's decision under the programme's rules.
 On a page whose content changes by itself (rotating teasers), one match can be chance, so the content
 test is then repeated until chance is ruled out.
 
-Requests per point (only points that look like a URL or host by name or value): oob 2, inband at
-most 8 (18 to prove a hit on a page that changes by itself), plus 2 per origin to learn the reference
+When the value already names another host, that host is probably on an allow-list. Checks that only
+compare text are then tried with it: as userinfo (``http://cdn.site@ours/``) and, out of band, as the
+first labels of our name (``http://cdn.site.ours/``). The allowed host itself is not contacted by either.
+
+Requests per point (only points that look like a URL or host by name or value): oob 2, or 3 or 4 when the
+value names a host; inband at most 8 (18 to prove a hit on a page that changes by itself), twice that when
+the value names another host and the plain forms show nothing; plus 2 per origin to learn the reference
 content. oob_headers: 2 per request; its probe is not sent when a cache ignores the query string,
 because the answer could then be stored for other visitors.
 """
@@ -73,6 +78,21 @@ def takes_url(point) -> str:
     return "url" if words & URL_NAME_KEYWORDS else ""
 
 
+def named_site(value: str) -> tuple:
+    """``(scheme, host with port, host, path and query)`` of a URL or bare host in ``value``, else ``()``."""
+    bare = bool(_HOST_VALUE.fullmatch(value))
+    if not bare and not _URL_VALUE.match(value):
+        return ()
+    try:
+        u = urlsplit("//" + value if bare else value)
+        host, port = u.hostname or "", f":{u.port}" if u.port else ""
+    except ValueError:
+        return ()
+    if not _HOST_VALUE.fullmatch(host):          # an IPv6 or odd name cannot be a label of another name
+        return ()
+    return u.scheme or "http", host + port, host, (u.path or "/") + (f"?{u.query}" if u.query else "")
+
+
 def fetch_error(body: str) -> tuple:
     """``(family, text)`` of the first library error in ``body``, else ``()``."""
     for family, pattern in _ERRORS:
@@ -109,15 +129,26 @@ class SsrfInband(Check):
         kind = takes_url(point)
         if not kind:
             return
+        found = list(self._probe(ctx, point, baseline, kind))
+        named = named_site(point.value)
+        if not found and named and named[2] != urlsplit(point.request.url).hostname:
+            found = list(self._probe(ctx, point, baseline, kind, named[1] + "@"))
+        yield from found
+
+    def _probe(self, ctx, point, baseline, kind, allowed=""):
+        """``allowed``: userinfo put before every host, for checks that only read the start of the value."""
         u = urlsplit(point.request.url)
-        origin = f"{u.scheme}://{u.netloc}/"
+        origin = f"{u.scheme}://{allowed}{u.netloc}/"
+        passes = (f" The host was written after '{allowed}', so a check that only compares the start of the value with the "
+                  "allowed host lets it through.") if allowed else ""
 
         def own(path):
             # The server usually completes a host ("http://" + host + "/status"); the open query swallows the rest.
-            return point.build((u.netloc + "/" if kind == "host" else origin) + f"{path}?{token()}=")
+            return point.build((f"{allowed}{u.netloc}/" if kind == "host" else origin) + f"{path}?{token()}=")
 
         def dead():
-            return point.build(("" if kind == "host" else "http://") + f"{token()}.invalid" + ("" if kind == "host" else "/"))
+            name = f"{allowed}{token()}.invalid"
+            return point.build(name if kind == "host" else f"http://{name}/")
 
         bad_req = dead()
         bad = ctx.send(bad_req)
@@ -170,19 +201,19 @@ class SsrfInband(Check):
                 proof = (f"Set to the site's own {'/' + path}, the response contains that resource's text {needle[:100]!r}; "
                          "a random path and the original request do not. Repeated.")
                 proof += (f" A nonexistent host gives {error[1]!r}, so other hosts are not refused." if error else
-                          " Whether hosts other than the site itself are accepted is not established.")
+                          " Whether hosts other than the site itself are accepted is not established.") + passes
                 yield self.finding(url=point.request.url, point=point, request=req, response=resp, steps=[control],
                                    severity="high" if error else "medium", confidence="confirmed", evidence=proof,
                                    title="Server-side request forgery (response returned)",
-                                   detail={"proof": "content", "resource": "/" + path, "any_host": bool(error)})
+                                   detail={"proof": "content", "resource": "/" + path, "any_host": bool(error), "allow_list_bypass": allowed})
                 return
         if error:
             yield self.finding(
                 url=point.request.url, point=point, request=bad_req, response=bad, steps=[own("")],
                 severity="medium", confidence="confirmed", title="Server looks up or connects to a host taken from the request",
                 evidence=f"A random .invalid host gives the {error[0]} error {error[1]!r}; the site's own URL does not. "
-                         "Repeated with a second host.",
-                detail={"proof": "error", "family": error[0]})
+                         "Repeated with a second host." + passes,
+                detail={"proof": "error", "family": error[0], "allow_list_bypass": allowed})
 
     @staticmethod
     def _reference(ctx, origin, path) -> list:
@@ -203,10 +234,19 @@ class SsrfOob(Check):
         kind = takes_url(point)
         if not kind:
             return ()
-        site = urlsplit(point.request.url).hostname
-        # The second form passes checks that only look for the site's name at the start of the URL.
-        forms = (lambda h: h.host, lambda h: h.url) if kind == "host" else (
-            lambda h: h.url, lambda h: f"http://{site}@{h.host}/")
+        # The later forms pass checks that only compare text with an allowed host: the one the value names, or the site's.
+        named, site = named_site(point.value), urlsplit(point.request.url).hostname
+        scheme, netloc, host, rest = named or ("http", site, "", "/")
+        if kind == "host":
+            forms = [lambda h: h.host, lambda h: h.url]
+            if named:
+                forms += [lambda h: f"{host}.{h.host}", lambda h: f"{netloc}@{h.host}"]
+        else:
+            forms = [lambda h: h.url, lambda h: f"{scheme}://{netloc}@{h.host}{rest}"]
+            if named:                            # the path stays too: some checks want an image or the usual folder
+                forms.append(lambda h: f"{scheme}://{host}.{h.host}{rest}")
+                if host != site:
+                    forms.append(lambda h: f"http://{site}@{h.host}/")
         for form in forms:
             handle = ctx.oob.new()
             if handle is None:

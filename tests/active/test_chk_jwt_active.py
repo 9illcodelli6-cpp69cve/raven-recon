@@ -9,7 +9,8 @@ import time
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from raven.active.checks import jwt_active as j
@@ -264,3 +265,173 @@ def test_expired_token_refused_with_status_200(gone):
             good = False
         return 200, JSON, gone if good else '{"code":4012,"data":null}'
     assert scan(Lab({"/me": me}), issue(exp=int(time.time()) - 7200)) == []
+
+
+# ── other key types, discovery, key sets with secrets, and stated reasons ────
+
+EC_KEYS = {"ES256": ec.generate_private_key(ec.SECP256R1()), "ES384": ec.generate_private_key(ec.SECP384R1())}
+ED_KEY = ed25519.Ed25519PrivateKey.generate()
+RAW = Encoding.Raw, PublicFormat.Raw
+
+
+def num(n, size):
+    return b64(n.to_bytes(size, "big"))
+
+
+def other_jwk(alg, private=False, **extra):
+    if alg == "EdDSA":
+        pub = ED_KEY.public_key().public_bytes(*RAW)
+        return {"kty": "OKP", "crv": "Ed25519", "x": b64(pub), **({"d": b64(ED_KEY.private_bytes_raw())} if private else {}), **extra}
+    key = EC_KEYS[alg]
+    n, size = key.public_key().public_numbers(), key.key_size // 8
+    d = {"d": num(key.private_numbers().private_value, size)} if private else {}
+    return {"kty": "EC", "crv": f"P-{key.key_size}", "x": num(n.x, size), "y": num(n.y, size), **d, **extra}
+
+
+def sign_other(alg, **claims):
+    head = ".".join(b64(json.dumps(x).encode()) for x in ({"alg": alg, "kid": "k1"}, {"sub": "alice", "exp": int(time.time()) + 3600, **claims}))
+    if alg == "EdDSA":
+        return f"{head}.{b64(ED_KEY.sign(head.encode()))}"
+    key, size = EC_KEYS[alg], EC_KEYS[alg].key_size // 8
+    r, s = decode_dss_signature(key.sign(head.encode(), ec.ECDSA(hashes.SHA256() if size == 32 else hashes.SHA384())))
+    return f"{head}.{b64(r.to_bytes(size, 'big') + s.to_bytes(size, 'big'))}"
+
+
+def other_api(alg, token, secret=None, jwks=None, jwks_path="/.well-known/jwks.json", **routes):
+    """Accepts the operator's token as issued; ``secret``: the bytes it also takes as an HS256 key."""
+    def me(r):
+        got = r.headers.get("authorization", "").removeprefix("Bearer ")
+        h, p, s = (got + "...").split(".")[:3]
+        ok = got == token or secret is not None and p == token.split(".")[1] and \
+            hmac.compare_digest(b64(hmac.new(secret, f"{h}.{p}".encode(), hashlib.sha256).digest()), s)
+        return (200, JSON, '{"user":"alice","plan":"free"}') if ok else (401, JSON, '{"error":"no"}')
+    keys = json.dumps({"keys": jwks or [other_jwk(alg, kid="k1")]})
+    return Lab({"/me": me, jwks_path: lambda r: (200, JSON, keys), **routes})
+
+
+def pem(key):
+    return key.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+
+
+@pytest.mark.parametrize("alg,secret,form", [
+    ("ES256", pem(EC_KEYS["ES256"]), "SPKI PEM"),
+    ("ES384", pem(EC_KEYS["ES384"]).rstrip(), "SPKI PEM without final newline"),
+    ("EdDSA", pem(ED_KEY), "SPKI PEM"),
+    ("EdDSA", ED_KEY.public_key().public_bytes(*RAW), "raw key bytes")])
+def test_key_confusion_with_other_key_types(alg, secret, form):
+    token = sign_other(alg)
+    f, = scan(other_api(alg, token, secret), token)
+    assert (f.check_id, f.confidence) == ("jwt.key_confusion", "confirmed") and f.detail["forged_token"].endswith(form)
+    lab = other_api(alg, token)                          # pins the algorithm
+    assert scan(lab, token) == [] and len(lab.hits) <= 2 + 26
+
+
+def test_the_key_that_signed_the_token_is_chosen_without_a_kid():
+    token = sign_other("ES256")
+    wrong = ec.generate_private_key(ec.SECP256R1()).public_key().public_numbers()
+    decoy = {"kty": "EC", "crv": "P-256", "x": num(wrong.x, 32), "y": num(wrong.y, 32), "kid": "other"}
+    f, = scan(other_api("ES256", token, pem(EC_KEYS["ES256"]), [decoy, {"kty": "EC", "crv": "P-256", "x": "?", "y": 1}, other_jwk("ES256")]), token)
+    assert f.check_id == "jwt.key_confusion"
+
+
+@pytest.mark.parametrize("below_issuer", [False, True])
+def test_key_set_is_found_through_discovery(below_issuer):
+    base = "/realms/shop" if below_issuer else ""
+    lab = other_api("ES256", "", jwks_path="/keys/current")
+    token = sign_other("ES256", **({"iss": lab.url(base)} if below_issuer else {}))
+    lab.routes["/me"] = other_api("ES256", token, pem(EC_KEYS["ES256"])).routes["/me"]
+    lab.routes[base + "/.well-known/openid-configuration"] = lambda r: (200, JSON, json.dumps({"jwks_uri": lab.url("/keys/current")}))
+    f, = scan(lab, token)
+    assert f.detail["key_set"] == lab.url("/keys/current")
+    assert all("authorization" not in h.headers for h in lab.hits if h.path != "/me")         # the token stays out of it
+
+
+def notes(lab, token, check=j.KeyConfusion, path="/me"):
+    with lab.session(headers={"Authorization": "Bearer " + token}) as s:
+        found = run_check(s, check(), Req(lab.url(path)))
+    return found, s.notes
+
+
+def test_key_set_outside_the_scope_is_not_fetched():
+    token = sign_other("ES256")
+    lab = other_api("ES256", token, jwks_path="/elsewhere")
+    asked = []
+    lab.routes["/.well-known/openid-configuration"] = lambda r: (asked.append(1), (200, JSON, '{"jwks_uri":"https://id.example/keys"}'))[1]
+    found, said = notes(lab, token)
+    assert not found and asked and "outside the scope (https://id.example)" in said[0]
+
+
+@pytest.mark.parametrize("doc", ['[1]', '{"jwks_uri":7}', '{"jwks_uri":"http://[x"}', '{"jwks_uri":"file:///etc/passwd"}', "[" * 50_000, "{}", ""])
+def test_hostile_discovery_documents(doc):
+    token = sign_other("ES256")
+    lab = other_api("ES256", token, jwks_path="/elsewhere", **{"/.well-known/openid-configuration": lambda r: (200, JSON, doc)})
+    found, said = notes(lab, token)
+    assert not found and len(said) == 1 and "jwt.key_confusion" in said[0]
+
+
+def test_reasons_are_stated_once():
+    token = issue()
+    public = {"/me": lambda r: (200, JSON, '{"news":[1,2,3]}'), "/b": lambda r: (200, JSON, '{"news":[4]}')}
+    lab = Lab(public)
+    with lab.session(headers={"Authorization": "Bearer " + token}) as s:
+        for path in ("/me", "/me", "/b"):
+            for check in CHECKS:
+                assert run_check(s, check(), Req(lab.url(path))) == []
+    assert len(s.notes) == 1 and "the same without the token" in s.notes[0] and token not in s.notes[0]
+    cases = {
+        "answers 401": lambda r: (401, JSON, "{}"),
+        "nothing reads the token": lambda r: (200, JSON, '{"a":1,"b":2}') if r.headers.get("authorization") else (401, JSON, "{}"),
+        "the session has ended": lambda r: (200, JSON, '{"error":"token expired"}')}
+    for text, page in cases.items():
+        old = issue(exp=int(time.time()) - 7200) if "ended" in text else token
+        assert text in notes(Lab({"/me": page}), old)[1][0]
+    assert notes(Lab(public), "no-token")[1] == []                       # no JWT at all: nothing to say
+    assert notes(api("none"), token, j.AlgNone)[1] == []                 # a test that ran
+
+
+def test_reasons_reach_the_report():
+    from raven.active.engine import ScanOptions, Scanner
+    lab = Lab({"/me": lambda r: "public page"})
+    with lab.session(headers={"Authorization": "Bearer " + issue()}) as s:
+        report = Scanner(s, ScanOptions(checks=("jwt.alg_none",), passive=False)).run([lab.url("/me")])
+    assert any(n.startswith("jwt: not tested on GET") for n in report.skipped) and s.notes == []
+
+
+def jwks_scan(keys, token=None, **routes):
+    lab = Lab({"/.well-known/jwks.json": lambda r: (200, JSON, json.dumps({"keys": keys})), **routes})
+    with lab.session(headers={"Authorization": "Bearer " + token} if token else None) as s:
+        found = run_check(s, j.JwksPrivateKey(), Req(lab.url("/")))
+    return found, lab
+
+
+RSA_PRIVATE = {**jwk(PUB, kid="k1"), "d": num(KEY.private_numbers().d, 256), "p": "AQ"}
+
+
+@pytest.mark.parametrize("key", [RSA_PRIVATE, other_jwk("ES256", True), other_jwk("ES384", True), other_jwk("EdDSA", True)])
+def test_private_key_in_the_public_set(key):
+    (f,), lab = jwks_scan([jwk(rsa_other), key])
+    assert (f.check_id, f.severity, f.confidence) == ("jwt.jwks_private_key", "high", "confirmed") and len(lab.hits) == 2
+    assert key["d"] not in json.dumps(f.to_dict()) and f.response.body == "" and "not_tested" in f.detail
+
+
+def test_private_key_that_signs_the_operators_token_is_critical():
+    (f,), _ = jwks_scan([RSA_PRIVATE], issue(**RS))
+    assert (f.severity, f.detail["signs_your_token"]) == ("critical", True)
+    (f,), _ = jwks_scan([{"kty": "oct", "k": b64(STRONG)}], issue())
+    assert (f.severity, f.confidence) == ("critical", "confirmed") and b64(STRONG) not in json.dumps(f.to_dict())
+    (f,), _ = jwks_scan([{"kty": "oct", "k": b64(b"another key")}], issue())
+    assert (f.severity, f.confidence) == ("high", "firm")                # a symmetric key, but for what is unknown
+
+
+@pytest.mark.parametrize("keys", [
+    [jwk(PUB, kid="k1"), other_jwk("ES256"), other_jwk("EdDSA")],
+    [{**jwk(rsa_other), "d": RSA_PRIVATE["d"]}],                         # d of another key
+    [{**other_jwk("ES256"), "d": other_jwk("EdDSA", True)["d"]}],
+    [{**jwk(PUB), "d": "!"}, {**jwk(PUB), "d": 7}, {"kty": "oct"}, {"kty": "RSA", "d": "AQ"}, {"kty": 1}, 5]])
+def test_public_and_broken_key_sets_are_quiet(keys):
+    assert jwks_scan(keys)[0] == []
+
+
+def test_host_without_a_key_set():
+    found, lab = jwks_scan([])
+    assert found == [] and len(lab.hits) == 4

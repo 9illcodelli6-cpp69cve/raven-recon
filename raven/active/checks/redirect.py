@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import threading
 from html.parser import HTMLParser
 from urllib.parse import urlsplit
 
@@ -60,6 +61,18 @@ def from_cache(resp: Resp) -> bool:
     nobody can have asked for before, that means the cache ignores the query string."""
     marks = " ".join(resp.header(h) for h in ("x-cache", "cf-cache-status", "x-cache-status", "x-proxy-cache", "x-varnish-cache"))
     return bool(re.search(r"(?<![a-z])hit(?![a-z])", marks, re.I)) or resp.header("age").strip().strip("0").isdigit()
+
+
+_claims = threading.Lock()
+
+
+def claim(ctx, what: str, origin: str, items, most: int) -> list:
+    """The ``items`` nobody asked for yet in this session, at most ``most`` per origin over the whole scan."""
+    with _claims:                        # checks run in parallel, and Session is unhashable: keep it on the object
+        taken = ctx.__dict__.setdefault("_claimed", {}).setdefault((what, origin), set())
+        new = [i for i in dict.fromkeys(items) if i not in taken][:max(0, most - len(taken))]
+        taken.update(new)
+    return new
 
 
 def name_words(name: str) -> set:
