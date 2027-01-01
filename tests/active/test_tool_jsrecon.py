@@ -134,7 +134,7 @@ def _app():
 
 def test_end_to_end():
     lab = _app()
-    r = _run(lab)
+    r = _run(lab, unlinked=False)
     d = r.data
     found = {e["url"].removeprefix(lab.base): e for e in d["endpoints"]}
     assert found["/api/admin/export"]["methods"] == ["POST"]
@@ -151,7 +151,7 @@ def test_end_to_end():
 
 def test_secret_is_reported_redacted_and_repeated():
     lab = Lab({"/": lambda r: '<script src="/a.js"></script>', "/a.js": js(f'const t="{GITHUB}";')})
-    r = _run(lab)
+    r = _run(lab, unlinked=False)
     [f] = r.findings
     assert (f.check_id, f.severity, f.confidence, f.url) == ("js.secret", "high", "firm", lab.url("/a.js"))
     assert GITHUB not in json.dumps(r.to_dict()) and "not tried" in f.evidence
@@ -180,13 +180,13 @@ def test_value_that_changes_is_only_tentative():
     'apiKey="9f8e7d6c5b4a39281706f5e4d3c2b1a0"'])
 def test_public_keys_and_noise_are_not_findings(code):
     lab = Lab({"/": lambda r: '<script src="/a.js"></script>', "/a.js": js(code)})
-    assert _run(lab).findings == [] and len(lab.hits) == 2
+    assert _run(lab, unlinked=False).findings == [] and len(lab.hits) == 2
 
 
 def test_single_page_app_fallback_and_limits():
     runtime = 'r.p="/";r.u=e=>"js/"+e+"."+{' + ",".join(f'{i}:"h{i}"' for i in range(500)) + '}[e]+".js"'
     lab = Lab({"/js/rt.js": js(runtime)}, fallback=lambda r: '<html><script src="/js/rt.js"></script></html>')
-    r = _run(lab, max_files=10)
+    r = _run(lab, max_files=10, unlinked=False)
     assert len(r.data["files"]) == 1 and len(r.data["failed"]) == 9 and len(lab.hits) == 11
 
 

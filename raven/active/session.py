@@ -116,6 +116,7 @@ class ToolResult:
     findings: list = field(default_factory=list)
     urls: list = field(default_factory=list)    # in-scope URLs discovered (stored in the workspace)
     hosts: list = field(default_factory=list)   # in-scope hosts discovered
+    requests: list = field(default_factory=list)    # in-scope Req objects that are no plain GET (method, body, content type)
 
     def to_dict(self) -> dict:
         return {"data": self.data, "lines": list(self.lines), "urls": list(self.urls), "hosts": list(self.hosts),
