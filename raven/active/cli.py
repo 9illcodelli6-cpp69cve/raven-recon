@@ -139,6 +139,9 @@ def add_commands(sub) -> None:
     auto = sub.add_parser("auto", help=autopilot.HELP, description=autopilot.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     autopilot.add_arguments(auto)
     _common(auto, limits=False)
+    from ..mcp_server import cli as mcp_server
+    serve = sub.add_parser("serve-mcp", help=mcp_server.HELP, description=mcp_server.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    mcp_server.add_arguments(serve)
     found = sub.add_parser("skills", help="search RAVEN's skill library, or print one skill")
     found.add_argument("query", nargs="*", help="words to look for, or the exact name of a skill")
     found.add_argument("--pack", default="", help="only this pack")
@@ -321,6 +324,14 @@ def run_parsed(args) -> int:
 
     if args.active_command == "skills":
         return _skills(" ".join(args.query), args.pack)
+
+    if args.active_command == "serve-mcp":
+        from ..mcp_server import cli as mcp_server
+        try:
+            return mcp_server.run(args)
+        except (ValueError, OSError) as exc:
+            print("ERROR: " + clean(exc, 1000), file=sys.stderr)
+            return 2
 
     def log(text):
         if not args.quiet:
