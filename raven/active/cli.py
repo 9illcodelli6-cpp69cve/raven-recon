@@ -1,0 +1,280 @@
+"""Command line of the active engine: ``python -m raven.active`` or ``raven active``.
+
+    python -m raven.active scan --scope app.example.com https://app.example.com/search?q=1
+    python -m raven.active scan --scope "*.example.com" --import api.har --md report.md
+    python -m raven.active checks
+    python -m raven.active <tool> --help
+
+Every command that sends traffic needs ``--scope``. Nothing outside it is contacted.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import sys
+import threading
+from pathlib import Path
+
+from . import registry
+from .engine import ScanOptions, Scanner, ScanReport, merge_findings
+from .http import Client
+from .session import Session, ToolResult, coerce_params
+
+DEFAULT_RATE = 5.0
+DEFAULT_BUDGET = 2000
+RISK_FLAGS = {"intrusive": "intrusive", "state-changing": "state_changing"}
+
+
+def _header(text: str) -> tuple:
+    name, sep, value = text.partition(":")
+    if not sep or not name.strip() or any(c in text for c in "\r\n"):
+        raise argparse.ArgumentTypeError("use 'Name: value'")
+    return name.strip(), value.strip()
+
+
+def _identity(text: str) -> tuple:
+    label, sep, rest = text.partition("=")
+    if not sep or not label.strip():
+        raise argparse.ArgumentTypeError("use 'label=Header: value'")
+    return label.strip(), _header(rest)
+
+
+def _common(p: argparse.ArgumentParser, target: bool = True) -> None:
+    if target:
+        g = p.add_argument_group("target and limits")
+        g.add_argument("--scope", action="append", default=[], metavar="HOST[:PORT]",
+                       help="in-scope host or quoted wildcard; repeat for more (required)")
+        g.add_argument("--exclude", action="append", default=[], metavar="HOST", help="host to leave out of scope")
+        g.add_argument("--allow-private", action="store_true", help="allow private/loopback targets (your own lab only)")
+        g.add_argument("-H", "--header", action="append", type=_header, default=[], metavar="'Name: value'",
+                       help="header sent with every request (session, program-required header)")
+        g.add_argument("--identity", action="append", type=_identity, default=[], metavar="LABEL='Name: value'",
+                       help="second test account for access-control checks; repeat a label to add headers")
+        g.add_argument("--rate", type=float, default=DEFAULT_RATE, help=f"requests per second per host (default {DEFAULT_RATE:g})")
+        g.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help=f"maximum requests (default {DEFAULT_BUDGET})")
+        g.add_argument("--timeout", type=float, default=15.0)
+        g.add_argument("--allow", action="append", choices=sorted(RISK_FLAGS), default=[],
+                       help="also run checks of this risk class")
+        g.add_argument("--oob-server", metavar="HOST", help="interactsh server you chose, for blind checks (off by default)")
+        g.add_argument("--oob-token", metavar="TOKEN", help="token of a self-hosted interactsh server")
+    out = p.add_argument_group("output")
+    out.add_argument("--json", type=Path, metavar="FILE", help="write the full result as JSON ('-' for stdout)")
+    out.add_argument("--md", type=Path, metavar="FILE", help="write a Markdown report")
+    out.add_argument("--sarif", type=Path, metavar="FILE", help="write SARIF")
+    out.add_argument("-q", "--quiet", action="store_true", help="no progress lines")
+
+
+def _flag(name: str) -> str:
+    return "--" + name.replace("_", "-")
+
+
+def add_commands(sub) -> None:
+    scan = sub.add_parser("scan", help="crawl-free scan of the URLs or requests you give it")
+    scan.add_argument("targets", nargs="*", metavar="URL")
+    scan.add_argument("--import", dest="imports", action="append", type=Path, default=[], metavar="FILE",
+                      help="HAR, OpenAPI, Postman, Burp XML, curl command or URL list")
+    scan.add_argument("--base-url", default="", help="server to use for an OpenAPI file without one")
+    scan.add_argument("--crawl", action="store_true", help="crawl the targets first and scan what is found")
+    scan.add_argument("--check", action="append", default=[], metavar="ID", help="run only this check")
+    scan.add_argument("--tag", action="append", default=[], metavar="TAG", help="run only checks with this tag")
+    scan.add_argument("--skip", action="append", default=[], metavar="ID", help="leave this check out")
+    scan.add_argument("--headers-too", action="store_true", help="also test common request headers as input")
+    scan.add_argument("--no-passive", action="store_true", help="do not run the passive analyzers")
+    scan.add_argument("--workers", type=int, default=4)
+    _common(scan)
+    checks = sub.add_parser("checks", help="list the checks")
+    checks.add_argument("--json", action="store_true", dest="as_json")
+    for name, mod in sorted(registry.tools().items()):
+        p = sub.add_parser(name, help=mod.HELP, description=(mod.__doc__ or mod.HELP).split("\n\n")[0])
+        for prm in mod.PARAMS:
+            positional = prm.required and not prm.file and prm.kind not in ("bool", "list")
+            opts = {"help": prm.help + (" (file)" if prm.file else ""), "default": None}
+            if prm.kind == "bool":
+                p.add_argument(_flag(prm.name), dest=prm.name, action=argparse.BooleanOptionalAction, **opts)
+                continue
+            if prm.kind == "list" and not prm.file:
+                opts["action"] = "append"
+            if prm.kind == "choice":
+                opts["choices"] = prm.choices
+            if positional:
+                opts.pop("default")
+                p.add_argument(prm.name, **opts)
+            else:
+                p.add_argument(_flag(prm.name), dest=prm.name, required=prm.required,
+                               metavar="FILE" if prm.file else None if prm.kind == "choice" else prm.kind.upper(), **opts)
+        _common(p, getattr(mod, "NEEDS_TARGET", True))
+
+
+def parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog="raven active", description="Scope-bound active testing (authorised targets only)")
+    add_commands(root.add_subparsers(dest="active_command", required=True))
+    return root
+
+
+def _scope(args):
+    from ..scope import Scope
+    rules, ports = [], [80, 443]
+    for item in args.scope:
+        host, sep, port = item.strip().rpartition(":")
+        if sep and port.isdigit() and host and not host.endswith(":"):
+            item = host.strip("[]")
+            if int(port) not in ports:
+                ports.append(int(port))
+        rules.append(item.strip())
+    if not rules:
+        raise ValueError("--scope is required: name the hosts the program lets you test")
+    return Scope(include=rules, exclude=list(args.exclude), ports=ports)
+
+
+def build_session(args, log) -> Session:
+    from ..sec_ai.cli import make_sender
+    from ..security.redaction import register_secret
+    from .http import CREDENTIAL_HEADERS
+    scope = _scope(args)
+    stop = threading.Event()
+    client = Client(make_sender(scope, args.allow_private, args.timeout), allows_url=scope.allows_url,
+                    max_requests=args.budget, rate=args.rate, headers=args.header, stop=stop)
+    identities: dict = {}
+    for label, (name, value) in args.identity:
+        identities.setdefault(label, {})[name] = value
+    for name, value in [*args.header, *(h for hs in identities.values() for h in hs.items())]:
+        if name.lower() in CREDENTIAL_HEADERS:
+            register_secret(value)
+    kw = {}
+    if args.oob_server:
+        from .interactsh import InteractshOob
+        kw["oob"] = InteractshOob.register(args.oob_server, token=args.oob_token or "")
+    try:
+        from .raw import make_raw_sender
+        kw["raw_send"] = make_raw_sender(scope, args.allow_private, args.timeout, client)
+    except ImportError:
+        pass
+    try:
+        from .dns import Resolver
+        kw["dns"] = Resolver()
+    except ImportError:
+        pass
+    return Session(client, scope, allow_risk=("safe", *(RISK_FLAGS[a] for a in args.allow)), identities=identities,
+                   allow_private=args.allow_private, log=log, **kw)
+
+
+def _write(path: Path, text: str) -> None:
+    if str(path) == "-":
+        print(text)
+    else:
+        path.expanduser().write_text(text, encoding="utf-8")
+
+
+def _emit(args, report: ScanReport, data: dict) -> None:
+    from .report import to_markdown, to_sarif
+    if args.json:
+        _write(args.json, json.dumps(data, indent=2, ensure_ascii=False, default=str))
+    if args.md:
+        _write(args.md, to_markdown(report))
+    if args.sarif:
+        _write(args.sarif, json.dumps(to_sarif(report), indent=2, ensure_ascii=False))
+
+
+def _print_findings(findings) -> None:
+    from ..analysis import clean
+    for f in findings:
+        where = f" [{f.point}:{f.param}]" if f.param else ""
+        print(f"{f.severity.upper():8} {f.confidence:9} {clean(f.title, 160)}{clean(where, 80)}\n"
+              f"         {f.method} {clean(f.url, 300)}\n         {clean(f.evidence, 300)}")
+
+
+def _read_params(module, args) -> dict:
+    raw = {}
+    for prm in module.PARAMS:
+        value = getattr(args, prm.name, None)
+        if prm.file and value is not None:
+            path = Path(value).expanduser()
+            if path.stat().st_size > 200 * 1024 * 1024:
+                raise ValueError(f"{path} is larger than 200 MiB")
+            value = path.read_bytes() if prm.binary else path.read_text(encoding="utf-8", errors="replace")
+        raw[prm.name] = value
+    return coerce_params(module, raw)
+
+
+def run_parsed(args) -> int:
+    """0 = done, 1 = findings of medium or above, 2 = usage error."""
+    if args.active_command == "checks":
+        rows = [c.info for c in registry.load().values()]
+        if args.as_json:
+            print(json.dumps([{k: getattr(i, k) for k in ("id", "title", "scope", "severity", "risk", "cwe", "tags",
+                                                          "model", "needs_oob")} for i in rows], indent=2))
+        else:
+            for i in sorted(rows, key=lambda i: i.id):
+                print(f"{i.id:34} {i.risk:14} {i.scope:8} {i.title}" + ("  (needs --oob-server)" if i.needs_oob else ""))
+        for name, err in registry.errors().items():
+            print(f"broken module {name}: {err}", file=sys.stderr)
+        return 0
+
+    def log(text):
+        if not args.quiet:
+            from ..analysis import clean
+            print(clean(text, 500), file=sys.stderr, flush=True)
+
+    session = None
+    old = None
+    try:
+        module = registry.tools().get(args.active_command)
+        if args.active_command == "scan" or getattr(module, "NEEDS_TARGET", True):
+            session = build_session(args, log)
+            if threading.current_thread() is threading.main_thread():
+                old = signal.signal(signal.SIGINT, lambda *_: session.client.stop.set())
+        if args.active_command == "scan":
+            report = _scan(args, session, log)
+            _emit(args, report, report.to_dict())
+            if str(args.json) != "-":
+                _print_findings(report.findings)
+                print(f"{len(report.findings)} findings, {len(report.signals)} passive signals, {report.requests_sent} requests"
+                      + (f" (stopped: {report.stopped})" if report.stopped else ""))
+                for note in (report.skipped + report.errors)[:10]:
+                    print("not tested: " + note[:200])
+            found = report.findings
+        else:
+            from .http import StopScan
+            try:
+                result = module.run(session, _read_params(module, args))
+            except StopScan as exc:
+                result = ToolResult(lines=[f"stopped: {exc}"])
+            found = result.findings = merge_findings(result.findings)
+            report = ScanReport(findings=found, requests_sent=session.client.sent if session else 0)
+            _emit(args, report, result.to_dict())
+            if str(args.json) != "-":
+                from ..analysis import clean
+                for line in result.lines:
+                    print(clean(line, 2000))
+                _print_findings(found)
+        return 1 if any(f.severity in ("medium", "high", "critical") for f in found) else 0
+    except (ValueError, OSError) as exc:
+        from ..analysis import clean
+        print("ERROR: " + clean(exc), file=sys.stderr)
+        return 2
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGINT, old)
+        if session is not None:
+            session.oob.close()
+
+
+def _scan(args, session, log) -> ScanReport:
+    from .seeds import parse
+    seeds = list(args.targets)
+    for path in args.imports:
+        seeds += parse(path.expanduser().read_text(encoding="utf-8", errors="replace"), base_url=args.base_url)
+    if not seeds:
+        raise ValueError("give at least one URL or --import FILE")
+    if args.crawl:
+        from .tools.crawl import crawl
+        seeds += crawl(session, [s if isinstance(s, str) else s.url for s in seeds]).requests
+    log(f"{len(seeds)} seed requests")
+    return Scanner(session, ScanOptions(
+        checks=tuple(args.check), tags=tuple(args.tag), exclude=tuple(args.skip), header_points=args.headers_too,
+        passive=not args.no_passive, workers=args.workers)).run(seeds)
+
+
+def main(argv=None) -> int:
+    return run_parsed(parser().parse_args(argv))
