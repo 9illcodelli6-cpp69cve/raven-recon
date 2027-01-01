@@ -33,7 +33,8 @@ from urllib.parse import urlsplit
 
 from ..sec_ai.cli import _public
 from .http import Req, Resp, StopScan, is_credential
-from .raw import MAX_BODY, MAX_HEAD, MAX_RACE, MAX_REQUEST, SETTLE, RawSender, _Reader, _Refused
+from .loginguard import LoginHeld
+from .raw import MAX_BODY, MAX_HEAD, MAX_RACE, MAX_REQUEST, SETTLE, RawSender, WrongScheme, _Reader, _Refused
 
 MAX_STREAMS = MAX_RACE
 MAX_FRAMES = 50_000             # per connection, all types
@@ -591,7 +592,17 @@ class H2Sender:
             headers = self._headers(req, t, data, identity)
         except (_Refused, ValueError) as exc:
             return H2Resp(blocked=getattr(exc, "blocked", True), error=str(exc))
-        self.raw.client.admit(t.host)
+        try:
+            with self.raw.logins([_plain_req(t, headers, data)]) as answers:
+                self.raw.client.admit(t.host)
+                sent = self.raw.client._clock()
+                answers.append(self._one(t, headers, data, timeout, max_body))
+        except LoginHeld as exc:
+            return H2Resp(blocked=True, error=str(exc))
+        self.raw._account(t.host, answers[0], req, sent=sent)
+        return answers[0]
+
+    def _one(self, t, headers: list, data: bytes, timeout: Optional[float], max_body: int) -> H2Resp:
         stream, started = None, time.monotonic()
         try:
             with self._connection(t) as conn:
@@ -604,9 +615,7 @@ class H2Sender:
         except _ERRORS as exc:
             stream = stream or Stream(0, 0)
             stream.finish(_text(exc))
-        resp = _resp(stream, started)
-        self.raw._account(t.host, resp, req)
-        return resp
+        return _resp(stream, started)
 
     def race_window(self, reqs: list, warmup: bool = True) -> list:
         """Single-packet race: every request goes out on its own stream of one connection, without
@@ -633,9 +642,18 @@ class H2Sender:
         client = self.raw.client
         if client.remaining < len(reqs) + bool(warmup):
             raise StopScan(f"request budget too small for a group of {len(reqs)}")
+        try:
+            with self.raw.logins([_plain_req(targets[r.url], h, b) for r, h, b in zip(reqs, heads, bodies)]) as answers:
+                answers += self._window(reqs, t, bodies, heads, first)
+        except LoginHeld as exc:
+            return [H2Resp(blocked=True, error=str(exc)) for _ in reqs]
+        return answers
+
+    def _window(self, reqs: list, t, bodies: list, heads: list, first) -> list:
+        client, warmup = self.raw.client, first is not None
         for _ in range(len(reqs) + bool(warmup)):
             client.admit(t.host)
-        streams, started = [], time.monotonic()
+        streams, started, sent = [], time.monotonic(), client._clock()
         try:
             with self._connection(t) as conn:
                 if conn.max_streams < len(reqs):
@@ -663,8 +681,15 @@ class H2Sender:
                 s.finish(_text(exc))
         out = [_resp(s, started) for s in streams]
         for r, resp in zip(reqs, out):
-            self.raw._account(t.host, resp, r)
+            self.raw._account(t.host, resp, r, sent=sent)
         return out
+
+
+def _plain_req(t, headers: list, body: bytes) -> Req:
+    """A request as it will be sent, for the login guard."""
+    text = [(k.decode("latin-1"), v.decode("latin-1")) for k, v in headers]
+    method, path = (next(v for k, v in text if k == name) for name in (":method", ":path"))
+    return Req(f"{t.scheme}://{t.authority}{path}", method, tuple(p for p in text if p[0][:1] != ":"), body.decode("utf-8", "replace"))
 
 
 _ERRORS = (_Refused, H2Unavailable, H2Error, EOFError, OSError)         # TimeoutError is an OSError
@@ -677,4 +702,4 @@ def _text(exc: Exception) -> str:
         return "connection closed"
     if isinstance(exc, H2Error):
         return f"HTTP/2 error: {exc}"
-    return str(exc) if isinstance(exc, (_Refused, H2Unavailable)) else f"{type(exc).__name__}: {exc}"[:200]
+    return str(exc) if isinstance(exc, (_Refused, H2Unavailable, WrongScheme)) else f"{type(exc).__name__}: {exc}"[:200]

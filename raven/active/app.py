@@ -401,8 +401,7 @@ def _run_tool(plan: Plan, session: Session):
     except StopScan as exc:
         result, stopped = session.stopped_result(exc), str(exc) or "stopped"
     result.findings = merge_findings(result.findings)
-    if session.client.withheld:
-        result.lines = [session.client.withheld_note(), *result.lines]
+    result.lines = [*session.client.notes(), *result.lines]
     out = result.to_dict()
     out["lines"] = [str(line)[:MAX_LINE] for line in out["lines"][:5000]]
     out["urls"], out["hosts"] = out["urls"][:MAX_STORED], out["hosts"][:MAX_STORED]

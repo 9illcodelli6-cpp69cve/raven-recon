@@ -21,6 +21,7 @@ from ..analysis import clean
 from . import registry
 from .engine import ScanOptions, Scanner, ScanReport, merge_findings
 from .http import Client
+from .loginguard import ATTEMPTS, LoginGuard
 from .session import BoundRawSender, Session, coerce_params, named_targets
 
 DEFAULT_RATE = 5.0
@@ -65,6 +66,11 @@ def _common(p: argparse.ArgumentParser, target: bool = True, limits: bool = True
         g.add_argument("--timeout", type=float, default=15.0)
         g.add_argument("--allow", action="append", choices=sorted(RISK_FLAGS), default=[],
                        help="also run checks of this risk class")
+        if limits:                       # not for the autopilot: Auto never guesses a login
+            g.add_argument("--login-attempts", type=int, default=ATTEMPTS, metavar="N",
+                           help=f"refused logins per account after which no more are sent (default {ATTEMPTS})")
+            g.add_argument("--fuzz-login", action="store_true",
+                           help="let checks change the password, code or account name of a login request (use an account you can lose)")
         g.add_argument("--resolver", action="append", metavar="IP", help="DNS server for name lookups (default: the system's)")
         g.add_argument("--oob-server", metavar="HOST", help="interactsh server you chose, for blind checks (off by default)")
         g.add_argument("--oob-token", metavar="TOKEN", help="token of a self-hosted interactsh server")
@@ -154,8 +160,10 @@ def build_session(args, log, scope=None, allow=()) -> Session:
     from .http import is_credential
     scope = scope or _scope(args)
     stop = threading.Event()
-    client = Client(make_sender(scope, args.allow_private, args.timeout, MAX_BODY), allows_url=scope.allows_url,
+    client = Client(make_sender(scope, args.allow_private, args.timeout, MAX_BODY, reuse=True), allows_url=scope.allows_url,
                     max_requests=args.budget, rate=args.rate, headers=args.header, stop=stop)
+    if hasattr(args, "fuzz_login"):
+        client.logins = LoginGuard(args.login_attempts, args.fuzz_login)
     identities: dict = {}
     for label, (name, value) in args.identity:
         identities.setdefault(label, {})[name] = value
@@ -299,8 +307,8 @@ def run_parsed(args) -> int:
                 result = module.run(session, params)
             except StopScan as exc:
                 result = session.stopped_result(exc)
-            if session and session.client.withheld:
-                result.lines = [*result.lines, session.client.withheld_note()]
+            if session:
+                result.lines = [*result.lines, *session.client.notes()]
             found = result.findings = merge_findings(result.findings)
             report = ScanReport(findings=found, requests_sent=session.client.sent if session else 0)
             _emit(args, report, result.to_dict())

@@ -8,8 +8,9 @@
 * in tests: any callable with the same contract.
 
 On top of that it adds a second, independent scope check, a request budget, a per-host
-rate limit, a pause on HTTP 429/503 with ``Retry-After``, and observers that see every
-exchange (the engine uses one to run the passive analyzers on live traffic).
+rate limit that slows down for a host that is throttling (``raven.active.pace``), a limit on login
+attempts (``raven.active.loginguard``), and observers that see every exchange (the engine uses one to
+run the passive analyzers on live traffic).
 
 ``bind_credentials`` keeps the operator's session to the hosts the operator named: a wildcard
 scope also covers hosts somebody else runs (a taken-over subdomain, a user-content host).
@@ -31,13 +32,14 @@ from urllib.parse import urlsplit
 
 from ..scope import hostname
 from ..security.redaction import redact
+from .loginguard import LoginGuard, LoginHeld
+from .pace import Pace
 
 CREDENTIAL_HEADERS = frozenset({
     "authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token",
     "x-csrf-token", "x-xsrf-token", "x-access-token", "api-key",
 })
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PROPFIND", "REPORT", "SEARCH", "QUERY"})
-MAX_RETRY_AFTER = 30.0
 MAX_CURL_BODY = 20_000
 RESPONSE_TIMEOUTS = 3           # a whole response may take this many read timeouts
 _SECRET_NAME = re.compile(r"auth|cookie|token|key|secret|session|csrf|xsrf|passw|credential|jwt|bearer|(?:^|[-_])(?:sid|sso|ticket)(?:$|[-_])", re.I)
@@ -56,11 +58,14 @@ class _TimedReader(io.RawIOBase):
     def __init__(self, sock):
         self._sock, self._raw, self._each = sock, sock.makefile("rb", buffering=0), sock.gettimeout()
         self._end = None if self._each is None else time.monotonic() + RESPONSE_TIMEOUTS * self._each
+        self.over = False                       # the response is complete: what is buffered behind it may be asked for
 
     def readable(self):
         return True
 
     def readinto(self, buffer):
+        if self.over:
+            return None
         if self._end is not None:
             left = self._end - time.monotonic()
             if left <= 0:
@@ -78,8 +83,34 @@ class TimedResponse(http.client.HTTPResponse):
     """``http.client`` renews its timeout with every byte, so a server that drips (or sends
     endless ``100 Continue`` heads) could hold a worker for hours. This one cannot."""
 
+    stray = False                               # bytes came behind the end of the response
+
     def __init__(self, sock, *args, **kw):
-        super().__init__(SimpleNamespace(makefile=lambda *_: io.BufferedReader(_TimedReader(sock))), *args, **kw)
+        self._timed = _TimedReader(sock)
+        super().__init__(SimpleNamespace(makefile=lambda *_: io.BufferedReader(self._timed)), *args, **kw)
+
+    def _close_conn(self):
+        self._timed.over = True
+        try:
+            self.stray = bool(self.fp.peek(1))
+        except (OSError, ValueError, AttributeError):
+            self.stray = True
+        super()._close_conn()
+
+
+_PLAIN_ON_TLS = re.compile(r"plain HTTP request was sent to (?:an )?HTTPS|speaking plain HTTP to an SSL|client sent an HTTP request to an HTTPS", re.I)
+_NO_TLS = re.compile(r"SSL\w*Error.*(?:WRONG_VERSION_NUMBER|RECORD_LAYER_FAILURE|HTTP_REQUEST|UNKNOWN_PROTOCOL|PACKET_LENGTH_TOO_LONG)", re.S)
+
+
+def wrong_scheme(url: str, error: str = "", head: bytes = b"", body: str = "") -> str:
+    """A plain sentence when the scheme of ``url`` is not what its port speaks, else "". Nothing is tried with the other
+    scheme: that is the operator's to correct. ``head``: first bytes of an answer that is no HTTP."""
+    u = urlsplit(url)
+    if u.scheme == "https" and _NO_TLS.search(error):
+        return f"wrong scheme: {u.netloc} does not speak TLS, so https:// does not work there. Give the address as http://{u.netloc}"
+    if u.scheme == "http" and (head[:2] == b"\x15\x03" or error.startswith("BadStatusLine: \x15\x03") or _PLAIN_ON_TLS.search(body[:2000])):
+        return f"wrong scheme: {u.netloc} speaks TLS, so http:// does not work there. Give the address as https://{u.netloc}"
+    return ""
 
 
 def _shell(text: str) -> str:
@@ -246,7 +277,10 @@ class Client:
         self._clock = clock
         self._lock = threading.Lock()
         self._next: dict = {}
+        self._hold: dict = {}                    # host -> end of the pause it asked for
         self.total_rate = False                  # one rate for all hosts together instead of one per host
+        self.pace = Pace(lambda: self._clock())  # slower than ``rate`` where a host asks for it, never faster
+        self.logins = LoginGuard()               # shared with the raw and the HTTP/2 sender
 
     def allows(self, url: str) -> bool:
         try:
@@ -330,29 +364,31 @@ class Client:
             if self.sent >= self.max_requests:
                 raise StopScan(f"request budget reached ({self.max_requests})")
             self.sent += 1
-            now = self._clock()
-            keys = (host, "") if self.total_rate else (host,)
-            slot = max(now, *(self._next.get(k, 0.0) for k in keys))
-            self._next.update(dict.fromkeys(keys, slot + 1.0 / self.rate))
-        delay = slot - now
-        if delay > 0 and self.stop.wait(delay):
-            raise StopScan("stopped")
+        while True:
+            with self._lock:
+                now = self._clock()
+                keys = (host, "") if self.total_rate else (host,)
+                slot = max(now, *(self._next.get(k, 0.0) for k in keys))
+                self._next.update(dict.fromkeys(keys, slot + 1.0 / self.rate))
+                self._next[host] = slot + self.pace.factor(host) / self.rate
+            delay = slot - now
+            if delay > 0 and self.stop.wait(delay):
+                raise StopScan("stopped")
+            if self._hold.get(host, 0.0) <= slot:
+                break                            # else the host asked for a pause meanwhile: queue again behind it
         if self.gate is not None:                # last, so an answer given while it waited still counts
             self.gate(host)
 
-    def back_off(self, host: str, resp: Resp) -> None:
-        if resp.status not in (429, 503):
-            return
-        raw = resp.header("retry-after")
-        if resp.status == 503 and not raw:
-            return
-        try:
-            wait = float(raw)
-        except ValueError:
-            wait = 5.0
-        wait = min(max(wait, 1.0), MAX_RETRY_AFTER)
-        with self._lock:
-            self._next[host] = max(self._next.get(host, 0.0), self._clock() + wait)
+    def back_off(self, host: str, resp: Resp, url: str = "", sent: Optional[float] = None) -> None:
+        """``sent``: when the request left, so that one burst of refusals slows the host down once."""
+        wait = self.pace.after(host, resp, url, sent)
+        if wait:
+            with self._lock:
+                self._hold[host] = self._next[host] = max(self._next.get(host, 0.0), self._clock() + wait)
+
+    def notes(self) -> list:
+        """What the operator must know about what was not sent, or sent more slowly."""
+        return [n for n in [self.withheld_note()] if n] + self.logins.notes() + self.pace.notes(self.rate)
 
     def send(self, req: Req, *, identity: bool = True) -> Resp:
         """Send one request. ``identity=False`` leaves out the client's default headers
@@ -368,16 +404,37 @@ class Client:
         ``observe=False`` keeps the observers out (a login carries the operator's password)."""
         if not self.allows(req.url):
             return req, Resp(blocked=True, error="outside the engagement scope")
+        why = self.pace.closed(req.url)
+        if why:
+            return req, Resp(blocked=True, error=why)
         host = (urlsplit(req.url).hostname or "").lower()
-        self.admit(host)
-        sent = self.prepare(req, identity=identity)
-        resp = Resp.from_result(self._send({"method": req.method, "url": req.url, "body": req.body,
-                                            "headers": dict(sent.headers)}) or {})
+        resp = Resp(blocked=True, error="not sent")
+        asked = (self.prepare(req, identity=identity),)
+        try:
+            ticket = self.logins.claim(asked, self.stop, own=not observe)
+        except LoginHeld as exc:
+            return req, Resp(blocked=True, error=str(exc))
+        try:
+            self.admit(host)
+            sent, at = self.prepare(req, identity=identity), self._clock()
+            wire = {"method": req.method, "url": req.url, "body": req.body, "headers": dict(sent.headers)}
+            result = self._send(wire) or {}
+            if result.get("stale"):              # the server had closed the idle connection: once more, as a request of its own
+                self.admit(host)
+                at, result = self._clock(), self._send({**wire, "fresh": True}) or {}
+            resp = Resp.from_result(result)
+            if not resp.ok:
+                resp.error = wrong_scheme(req.url, resp.error) or resp.error
+        finally:
+            if ticket is not None:
+                self.logins.settle(ticket, asked, [resp])
         if resp.blocked and any(w in resp.error.lower() for w in ("budget", "stopped", "emergency")):
             raise StopScan(resp.error)
         if not resp.ok:
             self.errors += 1
-        self.back_off(host, resp)
+        if ticket is None:
+            self.logins.saw(sent, resp)
+        self.back_off(host, resp, req.url, at)
         for watch in list(self.observers) if observe else ():
             try:
                 watch(req, resp)

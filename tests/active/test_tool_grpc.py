@@ -299,7 +299,7 @@ def test_resource_exhausted_slows_the_client_down(pem):
     with H2Lab({}, pem=pem, fallback=service.over_h2) as lab:
         s = lab.session()
         waits = []
-        s.client.back_off = lambda host, resp: waits.append((host, resp.status))
+        s.client.back_off = lambda host, resp, *_: waits.append((host, resp.status))
         grpc.run(s, coerce_params(grpc, {"url": lab.base}))
         assert waits.count(("127.0.0.1", 429)) == 1
 

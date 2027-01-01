@@ -326,7 +326,7 @@ def test_named_targets_of_a_tool():
 def test_cli_keeps_the_session_from_hosts_a_crawl_finds(monkeypatch, capsys, extra, leaks):
     seen = {}
 
-    def fake(scope, *a):
+    def fake(scope, *a, **kw):
         def send(d):
             host = d["url"].split("/")[2]
             seen.setdefault(host, []).append(d["headers"])
