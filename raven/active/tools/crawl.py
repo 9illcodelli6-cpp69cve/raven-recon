@@ -443,6 +443,7 @@ class _Crawler:
         self.sampled: dict = {}
         self.unsent: list = []
         self.unread_scripts: list = []
+        self.answered: list = []            # scripts that were read: no error page, no page for everything
         self.scripts: deque = deque()       # (URL, document URL, depth)
         self.seen_scripts: set = set()
         self.scripts_read = self.maps = self.sitemaps = 0
@@ -884,6 +885,7 @@ class _Crawler:
         self.scripts_read += 1
         resp, text = self.document(url)
         if text:
+            self.answered.append(url)
             self.read_js(text, url, document, depth)
             self.read_sourcemap(text, resp.headers, url, document, depth)
 
@@ -1019,8 +1021,7 @@ class _Crawler:
                  and self.failures[origin_of(u)] < 3]
         seen = set()
         # Scripts come last: one with a query is a program that answers (JSONP), the others may hold or name what is not for everybody.
-        scripts = sorted((u for u in res.js_files if u not in self.dangerous), key=lambda u: "?" not in u)
-        scripts = [u for u in scripts if "?" in u][:MAX_SCRIPTS] + [u for u in scripts if "?" not in u][:MAX_TESTED_SCRIPTS]
+        scripts = [u for u in self.answered if "?" in u] + [u for u in self.answered if "?" not in u][:MAX_TESTED_SCRIPTS]
         for req in [*map(Req, good), *self.unsent, *map(Req, open_), *map(Req, scripts)]:
             key = request_key(req)
             if key not in seen and len(res.requests) < MAX_REQUESTS:

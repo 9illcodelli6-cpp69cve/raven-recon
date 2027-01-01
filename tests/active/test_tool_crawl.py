@@ -300,9 +300,10 @@ def test_a_value_of_the_site_stands_for_a_made_up_one():
 
 
 def test_scripts_are_requests_to_test_and_come_last():
-    lab = Lab({"/": lambda r: (200, {"Content-Type": "text/html"}, "<script src=/js/app.js></script><script src='/me.js?callback=show'></script>"
+    lab = Lab({"/": lambda r: (200, {"Content-Type": "text/html"}, "<script src=/js/app.js></script><script src=/gone.js></script><script src='/me.js?callback=show'></script>"
                                + "".join(f"<script src=/js/v{i}.js></script>" for i in range(20))),
-               "/js/*": lambda r: (200, {"Content-Type": "text/javascript"}, "let a=1"), "/me.js": lambda r: (200, {"Content-Type": "text/javascript"}, "show({})")})
+               "/js/*": lambda r: (200, {"Content-Type": "text/javascript"}, "let a=1"), "/me.js": lambda r: (200, {"Content-Type": "text/javascript"}, "show({})"),
+               "/gone.js": lambda r: (200, {"Content-Type": "text/html"}, "<h1>Welcome</h1>")})
     with lab.session() as s:
         got = [r.url.removeprefix(lab.base) for r in crawl(s, [lab.url("/")]).requests]
-    assert got[0] == "/" and got[1:3] == ["/me.js?callback=show", "/js/app.js"] and len(got) <= 2 + 10
+    assert got[0] == "/" and got[1:3] == ["/me.js?callback=show", "/js/app.js"] and len(got) <= 2 + 10 and "/gone.js" not in got
