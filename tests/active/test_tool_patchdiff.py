@@ -375,6 +375,15 @@ def test_credentials_only_in_old_commits_are_shown_masked(project):
     assert run(project.top).data["history"]["old_secrets"] == []
 
 
+def test_a_short_old_password_is_not_lost_to_a_chance_match(project):
+    line = "DB = 'postgres://app:q7Zx@db.internal/app'\n"
+    project.commit({"conf.py": line, "words.txt": "aq7Zxb\n"}, "a")
+    assert not run(project.top).data["history"]["old_secrets"]
+    project.commit({"conf.py": "DB = env('DB')\n"}, "b")
+    r = run(project.top)
+    assert [s["file"] for s in r.data["history"]["old_secrets"]] == ["conf.py"] and "q7Zx" not in json.dumps(r.to_dict())
+
+
 def test_credentials_in_shown_code_are_withheld(project):
     views = APP.replace("def download(name):\n", f'def download(name):\n    if request.token != "{KEY}":\n        abort(403)\n')
     project.commit({"app/views.py": views}, "x")

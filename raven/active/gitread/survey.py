@@ -722,6 +722,9 @@ def _scan(batch: list, hits: dict) -> None:
         value = "\n".join(lines[line - 1:line + 100])[s.detail["column"] - 1:][:s.detail["length"]]
         if not hashlib.sha256(value.encode()).hexdigest().startswith(s.detail["fingerprint"]):
             value = ""                                 # decoded before it was hashed: it cannot be looked up in the tree
+        elif len(value) < 8:                           # so short that it stands somewhere by accident: look for it with what is around it
+            at = s.detail["column"] - 1
+            value = lines[line - 1][max(0, at - 16):at + len(value) + 4]
         row = hits.get(s.detail["fingerprint"])
         if row is None or commit.when <= row["when"]:
             hits[s.detail["fingerprint"]] = {
