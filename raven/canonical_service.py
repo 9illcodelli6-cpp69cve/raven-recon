@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 from .baseline_engine import (
     BaselineEligibilityPolicy,
@@ -46,6 +48,39 @@ def _now() -> str:
 
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+
+
+_ID = re.compile(r"\d+|\{uuid\}|[0-9a-f]{8}-[0-9a-f-]{27,}|[0-9a-f]{16,}|(?=(?:[^\d]*\d){3})(?=.*[a-z])[a-z0-9_-]{8,}", re.I)
+
+
+def _base(url: str) -> str:
+    u = urlsplit(url)
+    port = f":{u.port}" if u.port and u.port != (443 if u.scheme == "https" else 80) else ""
+    host = (u.hostname or "").lower()
+    return f"{u.scheme.lower()}://{f'[{host}]' if ':' in host else host}{port}"
+
+
+def endpoint_template(url: str, point: str = "", param: str = "") -> str:
+    """The endpoint without what differs from one object or payload to the next: ``/item/1`` and ``/item/2`` are
+    one, and so are two payloads in the same path segment. File names keep their digits."""
+    parts = urlsplit(url).path.split("/")
+    tested = re.fullmatch(r"segment(\d+)", str(param)) if point == "path" else None
+    return _base(url) + ("/".join("{id}" if tested and i == int(tested[1]) or _ID.fullmatch(p) else p
+                                  for i, p in enumerate(parts)) or "/")[:2000]
+
+
+def finding_key(finding: dict) -> str:
+    """What makes two findings of the active engine the same one: check, endpoint template, kind and name of the
+    input. TLS and certificate problems belong to the host, whatever page was asked."""
+    check, url = str(finding.get("check_id")), str(finding.get("url") or "").strip()
+    point, param = str(finding.get("point") or ""), str(finding.get("param") or "")
+    return json.dumps(["active", check, _base(url) + "/" if check.startswith("tls.") else endpoint_template(url, point, param),
+                       point, re.sub(r"\[\d+\]", "[]", param)[:200]], ensure_ascii=False)
+
+
+def _verification(status: str, method: str, note: str, ref: str = None) -> dict:
+    return {"id": _uid(), "status": status, "method": method, "researcher": "RAVEN (automatic)", "evidence_ref": ref,
+            "timestamp": _now(), "note": note}
 
 
 class CanonicalService:
@@ -285,39 +320,96 @@ class CanonicalService:
             return None
 
     def create_candidate_active_finding(self, finding: dict) -> str | None:
-        """A candidate from the active engine (``raven.active``, ``Finding.to_dict()``).
+        """Id of the row that holds ``finding`` (see ``record_active_finding``), None when it was not stored."""
+        return self.record_active_finding(finding)["id"]
 
-        Always unverified, however well the engine proved it: only the operator's review
-        confirms. When the same title and URL is already open (anything but dismissed), no
-        second row is written and the id of the open one is returned.
+    def record_active_finding(self, finding: dict) -> dict:
+        """Enter a finding of the active engine (``Finding.to_dict()``) into the ledger.
+
+        Returns ``{"id", "ledger", "last_seen"}``. ``ledger``: ``new``; ``seen before``; ``back`` (an earlier run or
+        ``verify`` no longer found it, now it is there again); ``dismissed`` (the operator dismissed it: it stays so
+        and no second row is made). One finding = same check, endpoint template and input, see ``finding_key``.
+        A new row is always unverified, however well the engine proved it: only the operator's review confirms.
         """
         try:
             where = f" in {finding['point']} {finding['param']}" if finding.get("param") else ""
             title = f"[Active] {finding['title']}{where}"[:300].strip()
-            url = str(finding["url"]).strip()
-            for row in self._store.get_findings(self._workspace_id, limit=100_000):
-                if row["title"] == title and row["url"] == url and row["review_status"] != "dismissed":
-                    return row["id"]
-            confidence = str(finding.get("confidence"))
+            url, key = str(finding["url"]).strip(), finding_key(finding)
+            confidence = {"tentative": 0.3, "firm": 0.6, "confirmed": 0.9}.get(str(finding.get("confidence")), 0.3)
+            rows = self._store.findings_by_key(self._workspace_id, key) or [
+                r for r in self._store.findings_without_key(self._workspace_id, title)
+                if endpoint_template(r["url"], finding.get("point"), finding.get("param")) == json.loads(key)[2]]
+            if rows:
+                row = next((r for r in rows if r["review_status"] != "dismissed"), rows[0])
+                back, now = row["presence"] == "gone", _now()
+                better = confidence > (row["confidence"] or 0)
+                self._store.update_ledger(row["id"], self._workspace_id, {
+                    "dedupe_key": key, "last_seen": now, "seen_count": (row["seen_count"] or 1) + 1, "presence": "present",
+                    **({"confidence": confidence} if better else {})},
+                    _verification("back", "scan", f"found again at {url}"[:1000]) if back else None)
+                if back or better:               # a first good proof is worth keeping, the tenth equal one is not
+                    self._active_evidence(row["id"], finding)
+                state = "dismissed" if row["review_status"] == "dismissed" else "back" if back else "seen before"
+                return {"id": row["id"], "ledger": state, "last_seen": row["last_seen"] or row["created_at"]}
             candidate = _FINDING_GEN.generate(
                 workspace_id=self._workspace_id, title=title, url=url, severity=finding.get("severity", "info"),
                 description=(f"{finding.get('description') or finding['title']}\n\nFound by the active engine, check "
-                             f"{finding.get('check_id')}, engine confidence {confidence}. Unverified: reproduce it "
+                             f"{finding.get('check_id')}, engine confidence {finding.get('confidence')}. Unverified: reproduce it "
                              "by hand before reporting.")[:9000],
                 remediation=str(finding.get("remediation") or "")[:4000],
             )
             row = _FINDING_GEN.to_db_row(candidate)
-            row["confidence"] = {"tentative": 0.3, "firm": 0.6, "confirmed": 0.9}.get(confidence, 0.3)
-            row["cwe_id"] = finding.get("cwe") or None
-            row["reproduction"] = "\n".join(finding.get("reproduce") or [])[:20000]
+            row.update(confidence=confidence, cwe_id=finding.get("cwe") or None, dedupe_key=key, last_seen=_now(), seen_count=1,
+                       presence="present", reproduction="\n".join(finding.get("reproduce") or [])[:20000])
             self._store.save_finding(row)
-            keep = ("check_id", "confidence", "method", "param", "point", "request", "response", "detail")
-            raw = json.dumps({k: finding.get(k) for k in keep}, ensure_ascii=False, default=str)
-            self.record_evidence("active_evidence", str(finding.get("evidence") or "")[:20000], finding_id=candidate.id,
-                                 raw=raw if len(raw) <= 50_000 else None)
-            return candidate.id
+            self._active_evidence(candidate.id, finding)
+            return {"id": candidate.id, "ledger": "new", "last_seen": None}
+        except Exception:
+            return {"id": None, "ledger": "not stored", "last_seen": None}
+
+    def _active_evidence(self, finding_id: str, finding: dict) -> None:
+        keep = ("check_id", "confidence", "method", "param", "point", "request", "response", "detail")
+        raw = json.dumps({k: finding.get(k) for k in keep}, ensure_ascii=False, default=str)
+        self.record_evidence("active_evidence", str(finding.get("evidence") or "")[:20000], finding_id=finding_id,
+                             raw=raw if len(raw) <= 300_000 else None)
+
+    def record_verdict(self, verdict: dict) -> str | None:
+        """Enter a verdict of ``raven.active.proof`` (``Verdict.to_dict()``) into the finding's history. Only
+        ``reproduced`` and ``not_reproduced`` change whether it counts as present; the operator's review never
+        changes. Returns the finding's id, None when it is not in this workspace."""
+        try:
+            point = verdict.get("point_kind") or (verdict.get("point") or {}).get("kind") or ""
+            rows = self._store.findings_by_key(self._workspace_id, finding_key({**verdict, "point": point}))
+            if not rows or verdict.get("verdict") not in ("reproduced", "not_reproduced", "cannot_confirm"):
+                return None
+            row = next((r for r in rows if r["review_status"] != "dismissed"), rows[0])
+            state = verdict["verdict"]
+            updates = {"reproduced": {"presence": "present", "last_seen": _now()}, "not_reproduced": {"presence": "gone"}}.get(state, {})
+            how = "recorded requests replayed" if verdict.get("scope") == "exchange" else "check run again"
+            if state == "reproduced" and row["presence"] == "gone":
+                how += ", after it was gone"
+            self._store.update_ledger(row["id"], self._workspace_id, updates, _verification(
+                state, how, str(verdict.get("reason") or "")[:1000], verdict.get("capsule_sha256")))
+            return row["id"]
         except Exception:
             return None
+
+    def record_quiet(self, places) -> int:
+        """Findings that are no longer there. ``places``: ``(check id, endpoint URL, "kind:name")`` of every test
+        that ran, was answered normally and found nothing; "(host)" and "(request)" stand for the whole of it.
+        A finding that a run simply does not mention is *not* gone: nobody may have looked. Returns how many."""
+        quiet = {(c, _base(u) if p == "(host)" else endpoint_template(u), p) for c, u, p in places}
+        count = 0
+        for row in self._store.present_findings(self._workspace_id) if quiet else ():
+            try:
+                check, template, point, param = json.loads(row["dedupe_key"])[1:]
+                if {(check, template, f"{point}:{param}"), (check, template, "(request)"), (check, _base(template), "(host)")} & quiet:
+                    self._store.update_ledger(row["id"], self._workspace_id, {"presence": "gone"}, _verification(
+                        "gone", "scan", "the check ran on it, was answered normally and stayed silent"))
+                    count += 1
+            except (ValueError, TypeError):
+                continue
+        return count
 
     def create_candidate_xss_reflection(
         self,

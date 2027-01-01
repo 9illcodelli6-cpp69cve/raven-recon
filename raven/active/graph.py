@@ -165,7 +165,7 @@ class _Reader:
     def finding(self, f) -> None:
         if hasattr(f, "check_id"):
             f = {k: getattr(f, k, "") for k in ("check_id", "title", "severity", "confidence", "url", "method", "param", "point", "cwe", "detail")}
-        name, detail = f.get("check_id"), _map(f.get("detail"))
+        name, detail = f.get("check_id"), {k: v for k, v in _map(f.get("detail")).items() if k != "exchange"}
         if not isinstance(name, str) or not name:
             self.unplaced += 1
             return

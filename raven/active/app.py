@@ -29,6 +29,7 @@ from . import registry, seeds
 from .dns import Resolver
 from .engine import ScanOptions, Scanner, merge_findings
 from .http import _SECRET_NAME, Client, Req, StopScan
+from .ledger import quiet_places
 from .model import RISKS
 from .session import BoundRawSender, Session, ToolResult, coerce_params, named_targets
 
@@ -391,6 +392,7 @@ def _run_scan(plan: Plan, session: Session):
     out = report.to_dict()
     out["skipped"] = (plan.skipped + out["skipped"])[:200]
     out["signals"] = out["signals"][:MAX_SIGNALS]
+    out["quiet"] = quiet_places(report)
     return out, (), ()
 
 
@@ -428,7 +430,7 @@ def _jsonable(out: dict, mask: _Mask) -> dict:
     return {**mask.obj(json.loads(json.dumps(out, default=str))), "data": data}
 
 
-def _store(plan: Plan, run_id, out: dict, urls, hosts) -> None:
+def _store(plan: Plan, run_id, out: dict, urls, hosts, quiet=()) -> None:
     store, scope, source = plan.context.store, plan.keep or plan.context.scope, f"active:{plan.kind}"
     for url in urls:
         try:
@@ -443,8 +445,16 @@ def _store(plan: Plan, run_id, out: dict, urls, hosts) -> None:
     store.commit()
     service = plan.context.canonical_svc
     for finding in out["findings"]:
-        finding["saved_id"] = service.create_candidate_active_finding(finding) \
-            if service is not None and scope.allows_url(finding["url"]) else None
+        entry = service.record_active_finding(finding) if service is not None and scope.allows_url(finding["url"]) else {}
+        finding["saved_id"], finding["ledger"], finding["last_seen"] = (entry.get(k) for k in ("id", "ledger", "last_seen"))
+        proof = finding.get("proof")
+        if entry.get("id") and isinstance(proof, dict) and proof.get("verdict") != "not_run":      # a hunt proves what it found
+            service.record_verdict({**finding, **proof})
+    verdicts = out["data"].get("verdicts") if plan.kind == "verify" and isinstance(out.get("data"), dict) else None
+    for verdict in verdicts if service is not None and isinstance(verdicts, list) else ():
+        service.record_verdict(verdict)
+    if service is not None and quiet:
+        out["gone"] = service.record_quiet(quiet)
 
 
 def _keep(plan: Plan, record: dict) -> None:
@@ -481,8 +491,9 @@ def _job(control, plan: Plan, work: Callable):
         finally:
             session.oob.close()
         out["findings"] = out["findings"][:MAX_FINDINGS]
+        quiet = out.pop("quiet", ())
         out = record["result"] = _jsonable(out, plan.mask)
-        _store(plan, run_id, out, urls, hosts)
+        _store(plan, run_id, out, urls, hosts, quiet)
         note = f"{plan.kind}: {len(out['findings'])} findings, {session.client.sent} requests"
         if stopped:
             raise Cancelled(stopped[0])

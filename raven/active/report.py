@@ -26,6 +26,15 @@ def _code(text) -> str:
     return f"{fence}\n{text}\n{fence}"
 
 
+def exchange_text(exchange) -> str:
+    """Head and excerpt of the answer that shows the finding, as it was recorded (redacted)."""
+    from .evidence import raw_text
+    try:
+        return raw_text(exchange)[1]
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
 def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
     s = report.to_dict()["stats"]
     out = [f"# {title}", "",
@@ -45,11 +54,15 @@ def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
             out += [_line(f.description), ""]
         if d["reproduce"]:
             out += ["**Reproduce:**", "", _code("\n".join(d["reproduce"])), ""]
+        answer = exchange_text(f.detail.get("exchange"))
+        if answer:
+            out += ["**Recorded answer:**", "", _code(answer), ""]
         if f.remediation:
             out += [f"**Fix:** {_line(f.remediation)}", ""]
     if report.signals:
-        out += ["## Passive review signals", "", "| Severity | Signal | Where | Seen |", "|---|---|---|---|"]
-        out += [f"| {g['severity']} | {_line(g['title'])} | {_line(g['url'][:120])} | {g['count']} |" for g in report.signals[:100]]
+        out += ["## Passive review signals", "", "One row per host and place. The JSON output lists the pages.", "",
+                "| Severity | Signal | Where | Pages |", "|---|---|---|---|"]
+        out += [f"| {g['severity']} | {_line(g['title'])} | {_line(g['url'][:120])} | {g.get('pages', g['count'])} |" for g in report.signals[:100]]
         out.append("")
     if report.skipped or report.errors:
         out += ["## Not tested", ""] + [f"- {_line(x)}" for x in (report.skipped + report.errors)[:100]] + [""]

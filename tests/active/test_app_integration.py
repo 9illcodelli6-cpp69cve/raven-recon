@@ -47,13 +47,17 @@ def test_scan_runs_as_a_scheduler_job_and_saves_a_candidate(env):
     assert run["mode"] == "active" and run["state"] == "complete" and server._ACTIVE_RUNS == {}
 
 
-def test_open_finding_is_not_saved_twice_but_a_dismissed_one_may_return(env):
-    first = finished(scan(env)["job_id"])["result"]["findings"][0]["saved_id"]
-    assert finished(scan(env)["job_id"])["result"]["findings"][0]["saved_id"] == first
-    assert len(candidates(env.store)) == 1
+def test_finding_is_not_saved_twice_and_a_dismissed_one_stays_dismissed(env):
+    found, = finished(scan(env)["job_id"])["result"]["findings"]
+    first = found["saved_id"]
+    assert found["ledger"] == "new"
+    found, = finished(scan(env)["job_id"])["result"]["findings"]
+    assert found["saved_id"] == first and found["ledger"] == "seen before" and len(candidates(env.store)) == 1
     server.STATE["canonical_svc"].submit_review(first, "dismissed")
-    assert finished(scan(env)["job_id"])["result"]["findings"][0]["saved_id"] != first
-    assert len(candidates(env.store)) == 2
+    found, = finished(scan(env)["job_id"])["result"]["findings"]
+    assert found["saved_id"] == first and found["ledger"] == "dismissed"
+    row, = candidates(env.store)
+    assert row["review_status"] == "dismissed"
 
 
 def test_result_survives_a_restart_and_memory_is_bounded(env, monkeypatch):

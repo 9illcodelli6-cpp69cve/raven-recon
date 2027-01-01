@@ -24,7 +24,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlsplit
 
 from ..active import registry
-from ..active.engine import ScanOptions, Scanner, merge_findings, origin_of, request_key
+from ..active.engine import ScanOptions, Scanner, group_signal, merge_findings, origin_of, request_key
 from ..active.http import Req, StopScan
 from ..active.session import Session, coerce_params
 from ..analysis import clean, priority
@@ -734,7 +734,7 @@ class Hunt:
                     return
                 self._findings += report.findings
                 for signal in report.signals:
-                    self._signals.setdefault((signal.get("kind"), urlsplit(signal.get("url", "")).netloc, signal.get("location")), signal)
+                    group_signal(self._signals, signal)
                 self.result.errors += report.errors[:50]
                 self.result.not_tested += report.skipped[:50]
                 for name in names:

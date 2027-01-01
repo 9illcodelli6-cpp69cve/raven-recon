@@ -124,6 +124,7 @@ __all__ = [
     "add_exchange",
     "build_manifest",
     "build_zip",
+    "from_finding",
     "from_report_input",
     "preflight",
     "redact_item",
@@ -1389,6 +1390,37 @@ def add_exchange(
         pack.items.append(item)
         added.append(item)
     return tuple(added)
+
+
+def from_finding(finding: dict, scripts: dict | None = None) -> EvidencePack:
+    """A pack from a finding of the active engine (``Finding.to_dict()`` or a saved scan).
+
+    The recorded exchange (``detail["exchange"]``, already without session values) is redacted once more here and
+    personal data is masked. ``scripts``: name -> text of generated reproduction scripts, stored as given because a
+    masked script would not run. Raises :class:`EvidencePackError` when the finding holds no exchange.
+    """
+    from raven.active.evidence import check_exchange, raw_text
+    detail = finding.get("detail") if isinstance(finding, dict) else None
+    exchange = detail.get("exchange") if isinstance(detail, dict) else None
+    try:
+        check_exchange(exchange)
+        steps = [("proof", exchange), *((f"{c['role']}-{n}", c) for n, c in enumerate(exchange["compare"], 1))]
+        texts = [(name, step, *raw_text(step)) for name, step in steps]
+    except (ValueError, KeyError, TypeError) as error:
+        raise EvidencePackError(f"the finding holds no usable exchange: {error}") from None
+    at = exchange["at"]
+    pack = EvidencePack(finding_title=_line(finding.get("title"), _MAX_TITLE), created_at=_line(at, _MAX_TIMESTAMP), mask_personal_data=True)
+    about = (f"{finding.get('title')}\n\nCheck: {finding.get('check_id')}\nSeverity: {finding.get('severity')}, confidence: "
+             f"{finding.get('confidence')}\nEvidence: {finding.get('evidence')}\n")
+    pack.add(redact_item(EvidenceItem(kind="note", name="finding.txt", content=about, media_type="text/plain", captured_at=at,
+                                      description="What was found"), mask_personal_data=True)[0])
+    for name, step, request, response in texts:
+        add_exchange(pack, request, response, name=name, captured_at=at, source="RAVEN active engine",
+                     description=f"{name}, sent as {step['who']}" + ("" if step["response"] else " (not sent during the scan)"))
+    for name, text in (scripts or {}).items():
+        pack.add(EvidenceItem(kind="file", name=name, content=text, media_type="text/plain", captured_at=at, redact=False,
+                              description="Repeats the recorded requests; needs the session in an environment variable"))
+    return pack
 
 
 def from_report_input(report: ReportInput, *, created_at: str = "", captured_at: str = "") -> EvidencePack:

@@ -9,6 +9,7 @@ findings and review signals.
 from __future__ import annotations
 
 import contextvars
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -24,6 +25,7 @@ from .session import Session
 
 MAX_PASSIVE_EXCHANGES = 400
 MAX_PASSIVE_BODY = 400_000
+MAX_SIGNAL_URLS = 50            # pages named per signal
 BATCH = 50                      # requests whose responses are held at the same time
 MAX_QUEUED = 2000               # checks waiting for a worker
 
@@ -79,6 +81,23 @@ def request_key(req: Req) -> tuple:
     return (req.method, family(req.url), names)
 
 
+def group_signal(rows: dict, row: dict) -> None:
+    """One row per host for a signal that many pages give (a header, a cookie, a caching rule): ``urls`` lists the
+    pages, ``pages`` counts them. ``rows`` is keyed by kind, host and place in the answer."""
+    url = str(row.get("url") or "")
+    page = url.split("?")[0]
+    place = str(row.get("location") or "")
+    if page and page[:120] in place:                 # the signal is about the page itself
+        place = re.sub(r"https?://\S+", "(page)", place)
+    row = {**row, "location": place, "count": row.get("count", 1), "urls": list(row.get("urls") or [url]), "pages": row.get("pages", 1)}
+    have = rows.setdefault((row.get("kind"), urlsplit(url).netloc, place), row)
+    if have is not row:
+        fresh = [u for u in row["urls"] if u not in have["urls"]]
+        have["count"] += row["count"]
+        have["pages"] += max(len(fresh), row["pages"] - len(row["urls"]) + len(fresh))
+        have["urls"] += fresh[:max(0, MAX_SIGNAL_URLS - len(have["urls"]))]
+
+
 class PassiveObserver:
     """Feeds live exchanges to the passive analyzers, once per endpoint family and status."""
 
@@ -99,11 +118,9 @@ class PassiveObserver:
         result = analyze_exchange(Exchange(
             url=req.url, method=req.method, status=resp.status, request_headers=dict(req.headers),
             response_headers=resp.headers, body=resp.body[:MAX_PASSIVE_BODY]))
-        host = urlsplit(req.url).netloc
         with self._lock:
             for s in result.signals:
-                row = self._signals.setdefault((s.kind, host, s.location), {**s.to_dict(), "url": req.url, "count": 0})
-                row["count"] += 1
+                group_signal(self._signals, {**s.to_dict(), "url": req.url})
 
     def signals(self) -> list:
         rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
