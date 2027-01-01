@@ -5,6 +5,7 @@ import json
 import random
 import socket
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -576,3 +577,16 @@ def test_an_unknown_certificate_stays_refused(tmp_path):
     with H2Lab({}, pem=certificate(tmp_path)) as lab:
         send = make_sender(Scope(include=["127.0.0.1"], exclude=[], ports=[lab.port]), allow_private=True, timeout=5, reuse=True)
         assert "CERTIFICATE_VERIFY_FAILED" in send({"url": lab.base + "/"})["error"] and not lab.hits
+
+
+@pytest.mark.skipif(not hasattr(socket, "TCP_QUICKACK"), reason="Linux only")
+def test_a_used_connection_does_not_wait_for_a_delayed_ack():
+    """Head and body written apart, as many servers do: each answer on a used connection came 40 ms late."""
+    with Lab({"/a": lambda r: (200, {"Content-Type": "text/html"}, "x" * 3000)}) as lab:
+        send = make_sender(Scope(include=["127.0.0.1"], exclude=[], ports=[lab.port]), allow_private=True, timeout=5, reuse=True)
+        took = []
+        for _ in range(21):
+            start = time.perf_counter()
+            assert send({"url": lab.url("/a"), "method": "GET"})["status"] == 200
+            took.append(time.perf_counter() - start)
+    assert sorted(took)[10] < 0.03

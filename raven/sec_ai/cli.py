@@ -105,6 +105,17 @@ def _public(ip) -> bool:
 _DROP_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "proxy-authorization"}
 
 
+def _quick_ack(sock) -> None:
+    """A server that writes head and body apart, with Nagle on, waits for our ACK in between, and on a used connection
+    the kernel delays that ACK by 40 ms: slower than a new connection, and noise for every time measured."""
+    option = getattr(socket, "TCP_QUICKACK", None)          # Linux only
+    if option is not None:
+        try:
+            sock.setsockopt(socket.IPPROTO_TCP, option, 1)
+        except OSError:
+            pass
+
+
 def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_body: int = 1_000_000,
                 reuse: bool = False):
     """One request, only to an in-scope URL, to a resolved address that is public (unless
@@ -170,6 +181,8 @@ def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_b
                 conn.connect()
                 t = time.time()
             conn.request(method, path, body=body.encode() if isinstance(body, str) else body, headers=headers)
+            if used:
+                _quick_ack(conn.sock)
             r = conn.getresponse()
             data = r.read(max_body)
             clean = idle is not None and reusable(method, r)

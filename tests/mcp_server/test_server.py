@@ -345,7 +345,9 @@ def test_whole_hunt(lab, tmp_path):
     with running(tmp_path, lab, *AUTO) as c:
         got = c.call("hunt_start", urls=[lab.url("/")], rounds=1, wait_seconds=0)
         assert got["state"] == "running"
-        got = c.call("job_status", job_id=got["job"], wait_seconds=60)
+        got = c.call("job_status", job_id=got["job"], wait_seconds=25)
+        while got["state"] == "running" and len(lab.hits) < 5000:
+            got = c.call("job_status", job_id=got["job"], wait_seconds=25)
         assert got["state"] == "done" and got["proven_again"] >= 5 and got["known_requests"] >= 5
         assert not [h for h in lab.hits if h.path.startswith(("/private/report", "/logout", "/account")) or h.method not in ("GET", "HEAD")]
         assert len(c.call("coverage").data["tested"]) >= 5

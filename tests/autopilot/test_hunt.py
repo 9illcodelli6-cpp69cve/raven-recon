@@ -425,7 +425,7 @@ def test_time_limit_ends_the_run_keeps_findings_and_time_to_prove_them():
     assert asked == [] and "time limit" in out["stopped"]
     assert [f for f in out["findings"] if f["proof"]["verdict"] == "reproduced"]
     hunted = sum(s["sent"] for s in out["steps"] if not s["title"].startswith("Prove"))
-    assert 255 <= hunted <= 275 and len(lab.hits) <= 305            # 90 % of 300 requests' time, then the rest
+    assert 255 <= hunted <= 280 and len(lab.hits) <= 305            # 90 % of 300 requests' time and what was in flight, then the rest
 
 
 def test_when_all_time_is_over_nobody_is_asked():
