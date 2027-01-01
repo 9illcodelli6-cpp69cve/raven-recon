@@ -1,12 +1,13 @@
 """state_writes: an in-memory object API with switchable binding rules, and JSON merge servers."""
 import json
+import re
 import secrets
 import shutil
 import subprocess
 
 import pytest
 
-from raven.active.checks.state_writes import JsonPrototypePollution, MassAssignment, matching_object
+from raven.active.checks.state_writes import JsonPrototypePollution, MassAssignment, matching_object, shown_fields
 from raven.active.http import Req
 
 from .lab import Lab, run_check
@@ -75,11 +76,11 @@ def test_created_objects_are_followed_by_location():
     assert len(f.detail["left_on_object"]) == 2 and len(objects) == 4
 
 
-def test_strict_schema_that_lists_role_is_tentative_and_keeps_the_value():
+def test_strict_schema_that_lists_role_but_ignores_it_is_tentative():
     store = Store("strict_role")
     (f,), lab = run(MassAssignment, store)
     assert (f.confidence, f.detail["accepted_field"]) == ("tentative", "role")
-    assert all(w.get("role", "user") == "user" for w in store.writes)
+    assert all(re.fullmatch(r"user(?:-rv[0-9a-f]{6})?", w.get("role", "user")) for w in store.writes)
     assert store.obj == store.start and len(lab.hits) <= 2 + 7
 
 
@@ -226,3 +227,175 @@ def test_object_is_not_read_back_without_tls():
     s = Session(Client(send, allows_url=lambda u: True, rate=1e6, headers={"Cookie": "session=abc"}), None, allow_risk=ALLOW)
     run_check(s, MassAssignment(), Req("https://app.test/users", "POST", JSON, '{"name":"x"}'))
     assert len(asked) > 2 and all(u.startswith("https:") for _, u in asked)
+
+
+# ── fields that are known to the server but not offered ──────────────────────
+
+class Known(Store):
+    """Drops unknown names and binds the columns it knows, as typed models do. ``how``: see the tests."""
+
+    def __init__(self, how="bind", extra=None):
+        super().__init__("known", extra)
+        self.how, self.reads = how, 0
+
+    def __call__(self, r):
+        if r.method == "GET":
+            self.reads += 1
+            if self.how == "locks out" and self.obj["role"] != "user":
+                return reply({"error": "no access"}, 403)
+            return reply({**self.obj, **({"group": secrets.token_hex(3)} if self.how == "volatile" else {})})
+        self.writes.append(r.json)
+        for k, v in r.json.items():
+            if k == "name" or k in self.obj and k != "id" and self.how != "fixed" and not (self.how == "once" and len(self.writes) > 4):
+                self.obj[k] = ("guest" if k == "role" and v != "user" else v) if self.how == "maps" else v
+        return reply({"ok": True})
+
+
+def test_known_field_is_proven_and_put_back():
+    store = Known()
+    (f,), lab = run(MassAssignment, store)
+    assert (f.confidence, f.param, f.detail["restored"]) == ("confirmed", "role", True)
+    assert store.obj == store.start and len(lab.hits) <= 2 + 12 and sum(h.method != "GET" for h in lab.hits) <= 2 + 6
+    assert '"user" before and was written back' in f.evidence and f.detail["changed"]["from"] == "user"
+    sent = [w["role"] for w in store.writes if "role" in w]
+    assert len(sent) == 3 and sent[-1] == "user" and all(re.fullmatch(r"user-rv[0-9a-f]{6}", v) for v in sent[:-1])
+    assert not any({"balance", "is_staff"} & set(w) for w in store.writes) and "balance" in f.detail["not_tested"][1]
+
+
+def test_flag_is_only_written_differently():
+    """An administrator's own role is left alone; a flag gets the value it has, as a number."""
+    store = Known(extra={"role": "admin"})
+    (f,), _ = run(MassAssignment, store)
+    assert (f.param, f.confidence, f.detail["restored"]) == ("is_staff", "confirmed", True) and store.obj == store.start
+    assert [w["is_staff"] for w in store.writes if "is_staff" in w] == [0, False, False] and not any("role" in w for w in store.writes)
+
+
+@pytest.mark.parametrize("how,confidence", [("maps", "firm"), ("locks out", "firm")])
+def test_field_that_takes_effect_without_showing_our_value(how, confidence):
+    store = Known(how)
+    (f,), _ = run(MassAssignment, store)
+    assert (f.confidence, f.detail["restored"]) == (confidence, True) and store.obj == store.start
+
+
+@pytest.mark.parametrize("how", ["fixed", "volatile"])
+def test_fixed_and_changing_fields_are_quiet(how):
+    store = Known(how, {} if how == "fixed" else {"role": "admin", "is_staff": None})
+    found, lab = run(MassAssignment, store)
+    assert found == [] and store.obj == store.start and len(lab.hits) <= 2 + 7
+
+
+def test_what_could_not_be_restored_is_said():
+    store = Known("once")                                        # takes one change, then ignores the field
+    (f,), _ = run(MassAssignment, store)
+    assert f.detail["restored"] is False and "NOT RESTORED" in f.description and "-rv" in f.detail["changed"]["now"]
+
+
+def test_strict_schema_that_binds_the_field():
+    store = Store("strict_role")
+
+    def route(r):
+        out = store(r)
+        if r.method != "GET" and out[0] == 200:
+            store.obj.update(r.json)
+        return out
+    (f,), _ = run(MassAssignment, route)
+    assert (f.confidence, f.param, f.detail["restored"]) == ("confirmed", "role", True) and store.obj == store.start
+
+
+def test_stop_in_the_middle_tells_what_was_changed():
+    from raven.active.engine import ScanOptions, Scanner
+    store = Known()
+    lab = Lab({"/me": store})
+    req = Req(lab.url("/me"), "PUT", JSON, '{"name":"alice"}')
+    with lab.session(allow=ALLOW, budget=13) as s:
+        report = Scanner(s, ScanOptions(checks=("massassign.reflected",), passive=False)).run([req])
+    assert report.findings == [] and store.obj == store.start and any("too few requests" in n for n in report.skipped)
+    lab = Lab({"/me": store})
+    req = Req(lab.url("/me"), "PUT", JSON, '{"name":"alice"}')
+    with lab.session(allow=ALLOW) as s:
+        normal, seen = store.__call__, []
+
+        def stopping(r):
+            if r.method != "GET" and "role" in r.json:
+                s.client.stop.set()
+            return normal(r)
+        lab.routes["/me"] = stopping
+        report = Scanner(s, ScanOptions(checks=("massassign.reflected",), passive=False)).run([req])
+    f, = report.findings
+    assert report.stopped and f.confidence == "tentative" and f.detail["restored"] is False and "by hand" in f.description
+
+
+def test_two_requests_on_one_object_do_not_take_over_each_others_value():
+    from raven.active.engine import ScanOptions, Scanner
+    store = Known()
+    lab = Lab({"/me": store, "/me2": store})
+    reqs = [Req(lab.url(p), m, JSON, '{"name":"alice"}') for p in ("/me", "/me2") for m in ("PUT", "PATCH", "POST")]
+    with lab.session(allow=ALLOW) as s:
+        report = Scanner(s, ScanOptions(checks=("massassign.reflected",), passive=False, workers=6)).run(reqs)
+    assert len(report.findings) >= 2 and all(f.detail["restored"] for f in report.findings) and store.obj == store.start
+
+
+# ── forms ────────────────────────────────────────────────────────────────────
+
+FORM = {"Content-Type": "application/x-www-form-urlencoded"}
+SHOWS = {
+    "text": lambda role: f"<p>ann@x.test, role: {role}</p>",
+    "table": lambda role: f"<table><tr><th>Role</th><td>{role}</td></tr></table>",
+    "capitals": lambda role: f"<dt>Account type</dt><dd>{role.title()}</dd>",
+    "disabled control": lambda role: f'<input name=role value="{role}" disabled><script>var role: x</script>',
+    "select": lambda role: f'<select name=role><option value=x>x<option value="{role}" selected>y</select>',
+}
+
+
+def profile(shows, binds, flash=False):
+    user, said = {"name": "ann", "role": "customer", "account_type": "customer"}, []
+
+    def route(r):
+        if r.method == "POST":
+            for k, v in r.form.items():
+                if k in user and (binds or k == "name"):
+                    user[k] = v.lower()
+            if flash:
+                said.append(" ".join(f"{k}: {v}" for k, v in r.form.items()))
+            return 302, {"Location": "/account"}, ""
+        return 200, {"Content-Type": "text/html"}, "<h1>Account</h1>" + SHOWS[shows](
+            user["account_type" if shows == "capitals" else "role"]) + "".join(f"<p>{said.pop()}</p>" for _ in said[:1])
+    return user, route
+
+
+def form_scan(route, body="name=ann&csrf=abc"):
+    lab = Lab({"/account": route})
+    with lab.session(allow=ALLOW) as s:
+        return run_check(s, MassAssignment(), Req(lab.url("/account"), "POST", FORM, body)), lab
+
+
+@pytest.mark.parametrize("shows", SHOWS)
+def test_form_binds_a_field_the_page_shows(shows):
+    user, route = profile(shows, True)
+    before = dict(user)
+    (f,), lab = form_scan(route)
+    assert (f.confidence, f.detail["restored"], f.point) == ("confirmed", True, "form") and user == before
+    assert f.param == ("account_type" if shows == "capitals" else "role") and len(lab.hits) <= 2 + 12
+    user, route = profile(shows, False)
+    assert form_scan(route)[0] == [] and user == before
+
+
+def test_form_with_a_page_that_repeats_what_was_sent():
+    assert form_scan(profile("text", False, flash=True)[1])[0] == []
+
+
+def test_forms_that_offer_the_field_or_pay_are_left_alone():
+    _, route = profile("text", True)
+    assert form_scan(route, "name=ann&role=customer")[0] == []
+    lab = Lab({"/checkout": route, "/account": route})
+    with lab.session(allow=ALLOW) as s:
+        assert run_check(s, MassAssignment(), Req(lab.url("/checkout"), "POST", FORM, "name=ann")) == [] and len(lab.hits) == 2
+    found, lab = None, Lab({"/account": route})
+    with lab.session(allow=("safe",)) as s:
+        assert run_check(s, MassAssignment(), Req(lab.url("/account"), "POST", FORM, "name=ann")) == [] and len(lab.hits) == 2
+
+
+def test_shown_fields():
+    page = '<p>Role: admin</p><p>Role: user</p><i>Plan: free, tier: gold</i><textarea name=role>x</textarea><style>group: a</style>'
+    assert shown_fields(page) == {"plan": "free", "tier": "gold"}                 # two roles: a list of other people
+    assert shown_fields("<p>The role: of a lifetime. My group:</p><b>see below for more</b>") == {"role": "of"}
