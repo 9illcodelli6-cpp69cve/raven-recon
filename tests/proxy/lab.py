@@ -149,6 +149,10 @@ class Origin:
             pass
 
     def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)        # close alone leaves the thread in accept()
+        except OSError:
+            pass
         self.sock.close()
 
 

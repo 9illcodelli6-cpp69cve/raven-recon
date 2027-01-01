@@ -35,6 +35,7 @@ def liar():
                 conn.sendall(ORDER)
     threading.Thread(target=serve, daemon=True).start()
     yield f"http://127.0.0.1:{sock.getsockname()[1]}/"
+    sock.shutdown(socket.SHUT_RDWR)
     sock.close()
 
 
