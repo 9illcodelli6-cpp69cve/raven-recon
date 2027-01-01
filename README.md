@@ -235,7 +235,8 @@ raven-active mobile --file app.apk                                    # offline
 raven-active contract --path ./src                                    # Solidity, offline
 ```
 
-More: [two accounts](docs/ACCESS_CONTROL.md) · [races](docs/RACES.md) · [evidence, scripts and findings over several runs](docs/FINDINGS.md).
+More: [two accounts](docs/ACCESS_CONTROL.md) · [races](docs/RACES.md) · [evidence, scripts and findings over several runs](docs/FINDINGS.md) ·
+[benchmark on local labs](docs/BENCHMARK.md).
 
 `--login recipe.json` keeps the session of your own test account alive during a run. The same engine is on
 the **Active scan** page and available to the AI agent, which can run only the safe checks and asks you first
@@ -250,7 +251,7 @@ target; the Active scan page is covered by automated tests only.
 ## Autopilot
 
 One hunt inside the scope: `robots.txt`, recon, the skills that fit what was seen, their checks, a second proof
-of each finding, chain suggestions. Full reference, rule by rule: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md).
+of each finding, chain suggestions. A hunt that was stopped or killed can be resumed (`--resume hunt`). Full reference, rule by rule: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md).
 
 ```bash
 # show the limits and the first steps, send nothing

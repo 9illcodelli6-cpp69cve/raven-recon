@@ -192,3 +192,29 @@ def test_one_endpoint_is_one_entry_for_graphql():
     ops = [post("/graphql", json.dumps({"query": "{ a%d { id } }" % i}), JSONS) for i in range(9)]
     step, = check(built(*ops))
     assert any(h.startswith("9 different operations") for h in step["by_hand"]) and len(step["commands"]) == 1
+
+
+# ── what the held requests say by themselves ─────────────────────────────────
+
+def test_a_held_request_with_a_price_or_a_code_is_named():
+    """The writes are not sent, their shape is a lead: in the signals, by hand in the entry, in the report."""
+    forms = ('<form method="post" action="/shop/order"><input name="sku" value="scarf"><input name="price" value="24.00"></form>'
+             '<form method="post" action="/otp/verify"><input name="otp" value="1234"></form><form method="post" action="/note"><input name="text"></form>')
+    site = Lab({"/": lambda r: page(forms)})
+    out, _, _ = hunt(site, rules(site), options=SMALL)
+    assert {h.method for h in site.hits} <= {"GET", "HEAD"}
+    kinds = {(s["kind"], s["url"].rpartition(str(site.port))[2]) for s in out["signals"] if s["kind"].startswith("logic.")}
+    assert kinds == {("logic.client-price", "/shop/order"), ("logic.code-attempts", "/otp/verify")}
+    by = {s["title"]: s for s in out["next_steps"]}
+    order, code = by["POST /shop/order"], by["POST /otp/verify"]
+    assert any(h.startswith("The price comes from the browser (price): send a lower price") for h in order["by_hand"]) and nextsteps.PAY not in order["by_hand"]
+    assert any("is the number of attempts limited" in h for h in code["by_hand"]) and min(order["value"], code["value"]) > by["POST /note"]["value"]
+    text = to_markdown(out, {"mode": "auto", "rules": rules(site).to_dict(), "paused": {}})
+    part = text.partition("## Business logic to try by hand")[2].partition("##")[0]
+    assert "no finding" in part and "/shop/order" in part.replace("\\", "") and "24.00" not in part
+    assert "logic" not in text.partition("## Signals worth a look")[2].partition("##")[0]
+
+
+def test_the_price_line_stays_where_no_lead_says_it():
+    step, = check(built(post("/api/cart", "qty=two")))
+    assert nextsteps.PAY in step["by_hand"]

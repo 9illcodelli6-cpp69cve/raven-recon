@@ -44,7 +44,7 @@ Other options: `--data DIR` (workspace), `--allow-private` (your own lab only), 
 ## Manual and Auto
 
 **Manual** (default): before each step that sends, RAVEN asks you through Claude Code's own dialog (MCP *elicitation*) and shows the method, every address, headers, body, the highest number of requests and the
-risk class. Only "yes" sends. No, a closed dialog or five minutes without an answer send nothing. What does not fit on one dialog is not offered. A client that cannot show such a dialog gets the step back as `held`,
+risk class. Only "yes" sends. No, a closed dialog or five minutes without an answer send nothing. What does not fit on one dialog is not offered. One call names at most 50 addresses, so that the question lists each of them; lines of a body start with `| `, headers with `Header `. A client that cannot show such a dialog gets the step back as `held`,
 and nothing is sent. Claude Code's own permission prompt for a tool does not replace this question.
 
 **Auto**: `--mode auto --rules-reviewed`, under the same conditions as [`raven-active auto`](AUTOPILOT.md): the server does not start while something stands in the way. It sends reads only. POST (so
@@ -63,7 +63,7 @@ Manual.
 | `graphql_review` | one GraphQL endpoint, queries only |
 | `hunt_start`, `hunt_next` | the whole hunt, or step by step: it waits for run, skip or stop before each step |
 | `job_status`, `job_cancel` | progress, long results page by page, stop |
-| `list_findings`, `get_finding`, `verify` | stored candidates, and the proof from scratch |
+| `list_findings`, `get_finding`, `verify` | stored candidates, and the proof from scratch. `verify` is judged, and shown to you, by the requests stored with the finding, not by the address the finding names; in Auto a finding whose request may write is left for you |
 | `coverage` | which checks ran where, which never ran, which known requests nothing touched |
 | `find_skill`, `load_skill`, `toolkit_list`, `toolkit_run`, `add_note`, `list_notes` | knowledge, offline analysis, notes; nothing is sent |
 

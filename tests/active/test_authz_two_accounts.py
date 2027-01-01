@@ -546,3 +546,78 @@ def test_hostile_pages_are_read_in_bounded_time():
         began = time.process_time()
         csrf.offers(Resp(True, 200, {"content-type": "text/html"}, text))
         assert time.process_time() - began < 3
+
+
+def test_an_id_the_tester_names_for_bob_stands_for_his_own_parent():
+    """No list shows Bob's project here; the tester knows its number."""
+    paths = ("/api/me", "/api/projects/21/invoices/701")
+    site = Site(owner_check=True, bound=False)
+    site.child, child = (lambda u, p, parts: child(u, p, parts) if len(parts) > 2 else GONE), site.child
+    assert not site.run(*paths).findings
+    for bound, others, want in ((False, ["35"], ["/projects/35/invoices/701"]), (True, ["35"], []), (False, ["99"], []), (False, ["35", "802"], ["/projects/35/invoices/701"])):
+        site = Site(owner_check=True, bound=bound)
+        res = site.run(*paths, other_ids=others)
+        assert [f.url.removeprefix(site.lab.base + "/api") for f in res.findings] == want, res.lines
+    asked = {h.path for h in site.lab.hits if h.cookies.get("sid") == SB}
+    assert "/api/projects/802/invoices/701" not in asked                   # the nearest number first, and one id stands in one place
+
+
+# ── (d) lists in HTML ────────────────────────────────────────────────────────
+
+def html_site(lists, owner_check=False):
+    """Alice has the slips 4101 and 4102, Bob 4207. ``lists``: what each page /slips links to."""
+    of = {"4101": "alice", "4102": "alice", "4207": "bob"}
+    sid = {SA: "alice", SB: "bob"}
+    who = lambda r: sid.get(r.cookies.get("sid"))
+
+    def slips(r):
+        return (200, HTML, "<h1>Slips</h1>" + "".join(f'<a href="/slips/{i}">slip</a>' for i in lists[who(r)])) if who(r) else (302, {"Location": "/login"}, "")
+
+    def slip(r):
+        oid = r.path.rpartition("/")[2]
+        if not who(r) or oid not in of:
+            return (404, HTML, "gone") if who(r) else (302, {"Location": "/login"}, "")
+        if owner_check and of[oid] != who(r):
+            return 403, HTML, "no"
+        return 200, HTML, f"<h1>Slip {oid}</h1><p>Two chairs and a table for the back room</p><p>Gate code of the yard: see note {int(oid) * 7}</p>"
+    return Lab({"/slips": slips, "/slips/*": slip})
+
+
+@pytest.mark.parametrize("lists, owner_check, want", [
+    ({"alice": ["4101", "4102"], "bob": ["4207"]}, False, ["authz.bola"]),
+    ({"alice": ["4101", "4102"], "bob": ["4207"]}, True, []),                              # the fixed twin
+    ({"alice": ["4101", "4102"], "bob": ["4101", "4102", "4207"]}, False, []),             # a list everybody gets
+    ({"alice": ["4101", "4102"], "bob": ["4102", "4207"]}, False, []),                     # pages of one shared list
+    ({"alice": ["4101", "4102"], "bob": []}, False, ["authz.bola"]),
+], ids=["open", "fixed", "same list", "overlap", "empty"])
+def test_a_link_in_the_victims_own_html_list_shows_whose_it_is(lists, owner_check, want):
+    lab = html_site(lists, owner_check)
+    with lab.session(headers={"Cookie": f"sid={SA}"}, identities={"bob": {"Cookie": f"sid={SB}"}}) as s:
+        res = run_matrix(s, [Req(lab.base + p) for p in ("/slips", "/slips/4101")])
+    assert [f.check_id for f in res.findings] == want, res.lines
+    if want:
+        assert "collection" in json.dumps(res.findings[0].detail) or "list" in res.findings[0].evidence
+
+
+def test_an_object_that_another_page_shows_to_bob_is_not_alices():
+    """A start page recommends slip 4101 to Bob: that it is missing in his own list proves nothing."""
+    lab = html_site({"alice": ["4101", "4102"], "bob": ["4207"]})
+    lab.routes["/start"] = lambda r: (200, HTML, '<p>For you</p><a href="/slips/4101">have a look</a>')
+    with lab.session(headers={"Cookie": f"sid={SA}"}, identities={"bob": {"Cookie": f"sid={SB}"}}) as s:
+        res = run_matrix(s, [Req(lab.base + p) for p in ("/start", "/slips", "/slips/4101")])
+    assert not [f for f in res.findings if f.detail["victim"] == "owner"] and row(res, "GET", "/slips/4101")["bob"] == "same-content", res.lines
+
+
+@pytest.mark.parametrize("path", ["/forgot", "/forgot-password", "/account/forgotPassword", "/recover", "/newsletter", "/subscribe", "/reset_password", "/password/reset"])
+def test_what_sends_mail_is_never_replayed(path):
+    """The address in it is account A's, so it would count as A's object."""
+    site = Site(**{path: lambda r: js({"ok": True, "email": "alice@mail-lab.io"})})
+    res = site.run("/api/me", Req(path, "POST", JSON, '{"email": "alice@mail-lab.io", "user_id": 1001}'), Req(path, "GET"))
+    assert not [h for h in site.lab.hits if h.method == "POST"] and any("contacts people" in x for x in res.data["skipped"]), res.data["skipped"]
+    assert [h for h in site.lab.hits if h.path == path] != []              # the page itself is an ordinary read
+
+
+def test_names_that_only_look_like_it_are_still_replayed():
+    site = Site(**{"/api/subscriptions/1001": lambda r: js({"id": 1001, "plan": "team"}), "/api/recovery-plans/1001": lambda r: js({"id": 1001})})
+    site.run("/api/me", *(Req(p, "POST", JSON, '{"user_id": 1001}') for p in ("/api/subscriptions/1001", "/api/recovery-plans/1001")))
+    assert {h.path for h in site.lab.hits if h.method == "POST"} >= {"/api/subscriptions/1001", "/api/recovery-plans/1001"}

@@ -39,7 +39,7 @@ from urllib.parse import urljoin, urlsplit
 from ..active import registry
 from ..active.coverage import HOST, REQUEST, TESTED, place
 from ..active.gqlread import graphql_path, not_a_read
-from ..active.engine import PassiveObserver, ScanOptions, Scanner, group_signal, merge_findings, origin_of, request_key
+from ..active.engine import RARE, PassiveObserver, ScanOptions, Scanner, group_signal, merge_findings, origin_of, request_key
 from ..active.http import Req, StopScan, is_credential
 from ..active.model import Finding, insertion_points
 from ..active.session import Session, coerce_params, signed_out
@@ -1475,11 +1475,12 @@ class Hunt:
         return skills.index()
 
     def _sweep(self, only_serious: bool = False) -> None:
-        """Whatever the run may use, on every request it has not been used on."""
+        """Whatever the run may use, on every request it has not been used on. Two questions in Manual: first what matters, then
+        what is of low severity or looks for something rare. The scanner puts the checks of each in order."""
         self._meet()
         infos = [c.info for c in registry.load().values() if self._may(c.info)]
-        for label, wanted in (("Sweep", lambda i: RANK[i.severity] <= 1 or i.scope == "request" and RANK[i.severity] <= 2 or i.id == "exposure.files"),
-                              ("Sweep, lesser checks", lambda i: True))[:1 if only_serious else 2]:      # two questions in Manual; the scanner orders what is in each
+        lesser = lambda i: RANK[i.severity] > 2 or i.id.startswith(RARE)  # noqa: E731
+        for label, wanted in (("Sweep", lambda i: not lesser(i)), ("Sweep, lesser checks", lambda i: True))[:1 if only_serious else 2]:
             ids = [i.id for i in infos if wanted(i)]
             self._scan({key: left for key in list(self.surface.requests)
                         if (left := {cid for cid in ids if (cid, key) not in self._tested})}, {}, label, together=True)

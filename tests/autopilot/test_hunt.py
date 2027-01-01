@@ -3,6 +3,7 @@ import json
 import re
 import threading
 import time
+from collections import Counter
 from types import SimpleNamespace
 
 import pytest
@@ -84,14 +85,18 @@ def test_order_of_the_steps(bad):
     assert "command injection" in proofs[0] and "Environment file" in proofs[-1]       # worst first, the costly host check last
 
 
-def test_nothing_is_tested_twice(bad):
-    out, seen = bad[1], set()
-    for s in out["steps"]:
-        if s["checks"] and not s["title"].startswith("Prove"):
-            for url in s["urls"]:
-                for check in s["checks"]:
-                    assert (check, url) not in seen
-                    seen.add((check, url))
+def test_nothing_is_tested_twice(monkeypatch):
+    """Over all rounds and both passes of the sweep: each check once on each input."""
+    from raven.autopilot import hunt as module
+    ran, guard = Counter(), module._Telling._guard
+
+    def count(self, check, where, *rest):
+        ran[check.info.id, where] += 1
+        return guard(self, check, where, *rest)
+    monkeypatch.setattr(module._Telling, "_guard", count)
+    lab = site(True)
+    out, _, _ = hunt(lab, rules(lab, deny_paths=("/denied",)))
+    assert len(ran) > 300 and max(ran.values()) == 1 and sum(s["title"].startswith("Sweep") for s in out["steps"]) >= 2
 
 
 def test_fixed_application_is_silent():
@@ -397,7 +402,7 @@ def test_tools_leave_half_for_the_checks(only, monkeypatch):
     monkeypatch.setattr(Hunt, "_share", lambda self, part: self.client.remaining)
     lab = site()
     out, _, _ = hunt(lab, rules(lab, max_requests=600), options=SMALL)
-    spent = sum(s["sent"] for s in out["steps"] if "hidden" in s["title"])
+    spent = sum(s["sent"] for s in out["steps"] if s["title"].startswith("Look for hidden"))     # the long list comes after the checks
     assert 200 < spent < 300 and any("left out" in n for n in out["not_tested"])
 
 
@@ -646,3 +651,56 @@ def test_held_list_and_steps_are_json():
 def test_link_list_covers_what_the_rules_forbid():
     assert {"/private/report?id=3", "/logout", "/account/delete?id=1", "/denied/area?q=1"} <= set(LINKS)
     assert issubclass(StopScan, Exception) and module.RESERVE == 0.10
+
+
+# ── one sweep over everything ────────────────────────────────────────────────
+
+def many():
+    """Pages that take one input each."""
+    names = "alder birch cedar drift ember fjord grove haven inlet jetty kayak ledge maple orbit".split()
+    return Lab({"/": lambda r: page("".join(f'<a href="/{x}?q=a">{x}</a>' for x in names)), **{f"/{x}": (lambda r, x=x: page(f"<h1>{x}</h1>")) for x in names}}), names
+
+
+def test_a_budget_that_ends_leaves_no_request_of_the_sweep_untouched():
+    lab, names = many()
+    out, _, run = hunt(lab, rules(lab, max_requests=480), options={"max_rounds": 0})
+    sweep = [s for s in out["steps"] if s["title"].startswith("Sweep")]
+    assert len(sweep) == 1 and sweep[0]["state"] == "partly done" and "budget" in out["stopped"]
+    for check in ("xss.reflected", "sqli.error", "ssti.eval"):
+        done = {w.endpoint.rpartition("/")[2] for c, w, m in run.coverage.rows() if c == check and m.outcome == "clean" and w.point == "query:q"}
+        assert done == {f"{x}?q" for x in names}, (check, done)
+    # what it did not get to is offered again, and named
+    left = {c for c, w, m in run.coverage.rows() if m.outcome == "cut"}
+    assert left and not any((c, k) in run._tested for c in left for k in run.surface.requests if run._why.get((c, k), "").startswith("cut"))
+    assert any("budget" in g["why"] for g in out["coverage"]["gaps"])
+
+
+def test_manual_is_told_what_the_sweep_holds():
+    lab, seen = site(), []
+    hunt(lab, rules(lab, allow=("safe", "intrusive")), lambda step: seen.append(step) or ("no" if step.risk == "intrusive" else "yes"), options={"max_rounds": 0, "oob_wait": 0.0})
+    sweep = [s for s in seen if s.title.startswith("Sweep")]
+    serious, noisy = sweep[0], next(s for s in sweep if s.risk == "intrusive")
+    assert re.fullmatch(r"Sweep: \d+ check\(s\) on \d+ request\(s\)", serious.title) and serious.risk == "safe" and serious.requests and serious.urls
+    assert "Reads only" in serious.why and "sqli (" in serious.why and "xss (" in serious.why and set(serious.checks) > {"cmdi.echo", "sqli.error"}
+    assert "intrusive" in noisy.why and not set(noisy.checks) & set(serious.checks) and len(sweep) <= 4
+
+
+def test_a_no_to_the_sweep_holds_for_each_part():
+    lab = site()
+    out, _, _ = hunt(lab, rules(lab, allow=("safe", "intrusive")), lambda step: "no" if step.risk == "intrusive" else "yes", options={"max_rounds": 0})
+    assert found(out)["cmdi.echo"] == "/ping" and {s["state"] for s in out["steps"] if s["risk"] == "intrusive"} == {"declined"}
+    assert any("declined" in g["why"] for g in out["coverage"]["gaps"])
+
+
+# ── hidden parameters ────────────────────────────────────────────────────────
+
+def test_the_long_list_of_names_comes_after_the_strong_checks(only):
+    only(skill("x", "has:params", tools="params"))
+    from raven.active.tools.params import candidate_words
+    rare = candidate_words("query", names="rest")[40]
+    lab = Lab({"/": lambda r: page('<a href="/a?q=1">a</a><a href="/a?q=2&x=1">a</a>'), "/a": lambda r: page("<p>list" + "<b>inner</b>" * (rare in r.query))})
+    out, _, run = hunt(lab, rules(lab))
+    at = {k: next(i for i, s in enumerate(out["steps"]) if s["title"].startswith(k)) for k in ("Look for hidden", "Sweep", "Look for less")}
+    short = [s for s in out["steps"] if s["title"].startswith("Look for hidden")]
+    assert at["Look for hidden"] < at["Sweep"] < at["Look for less"] and len(short) == 1 and short[0]["sent"] <= 12         # one path, one look
+    assert any(rare in r.url for r in run.surface.requests.values())

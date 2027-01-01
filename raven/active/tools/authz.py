@@ -124,7 +124,7 @@ _WRITE_PATH = re.compile(r"/(?:delete|remove|destroy|deactivate|disable|unsubscr
 _NEVER_PATH = re.compile(r"/(?:delete|remove|destroy|deactivate|purge|wipe|pay|payments?|charge|refund|transfers?|withdraw(?:al)?s?|"
                          r"payouts?|checkout|purchase|send|invite|invitations?|notify)(?:[-_/.]|$)", re.I)
 # Writes that send mail to somebody, or lock an account out: a forgotten password, a newsletter. Reading such a page is harmless.
-_MAIL_PATH = re.compile(r"/(?:forgot(?:ten)?(?:[-_]?passw\w{0,5})?|recover(?:y)?|reset[-_]?passw\w{0,5}|passw\w{0,5}[-_/]?reset|newsletters?|subscribe)(?:[-_/.]|$)", re.I)
+_MAIL_PATH = re.compile(r"/(?:forgot(?:ten)?(?:[-_]?passw\w{0,5})?|recover|recovery(?=/|$)|reset[-_]?passw\w{0,5}|passw\w{0,5}[-_/]?reset|newsletters?|subscribe)(?:[-_/.]|$)", re.I)
 _ACTION_PARAMS = frozenset({"action", "act", "do", "op", "operation", "cmd", "command", "method", "task"})
 _ACTION_VALUE = re.compile(r"(?:^|[-_ ])(?:delete|del|remove|destroy|deactivate|disable|unsubscribe|cancel|reset|purge|update|save|"
                            r"add|create|edit|set|pay|send|approve|put|patch|post)", re.I)

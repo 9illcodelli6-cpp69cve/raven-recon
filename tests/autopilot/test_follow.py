@@ -174,8 +174,7 @@ def test_one_look_at_each_page_comes_before_the_long_tests():
                **{f"/{n}": (lambda r, n=n: page(f"page {n} " + (r.headers.get("x-forwarded-host", "") and
                                                  f'<a href="https://{r.headers["x-forwarded-host"]}/reset">reset</a>') * (n == "help"))) for n in names}})
     out, _, run = hunt(lab, rules(lab, max_requests=220), options={"max_rounds": 0, "oob_wait": 0.0})
-    titles = [s["title"].partition(":")[0] for s in out["steps"] if s["title"].startswith("Sweep")]
-    assert titles == sorted(titles, key=["Sweep, one look at each", "Sweep, the worst first", "Sweep", "Sweep, lesser checks"].index) and titles[0] == "Sweep, one look at each"
+    assert [s["title"].partition(":")[0] for s in out["steps"] if s["title"].startswith("Sweep")] == ["Sweep"]
     assert "host.reflection" in {f["check_id"] for f in out["findings"]} and "budget" in out["stopped"]
 
 

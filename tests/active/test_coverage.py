@@ -423,3 +423,20 @@ def test_a_callback_that_came_during_the_scan_spares_the_measurement(use):
     use(check("t.oob", blind, needs_oob=True), check("t.time", lambda self, ctx, point, baseline: measured.append(point.name) or (), exclusive=True))
     report = scan(offline(oob=Server("oob.test")), ["http://in.test/p?a=1&b=1"])
     assert measured == ["b"] and [(f.param, f.confidence) for f in report.findings] == [("a", "confirmed")]
+
+
+# ── each request with its own checks ─────────────────────────────────────────
+
+def test_wanted_gives_each_request_its_own_checks_in_one_order(use):
+    use(check("t.a"), check("t.b", severity="critical"), check("t.page", scope="request"), check("t.host", scope="host"))
+    a, b, c = (Req(f"http://in.test/{p}?q=1") for p in "abc")
+    wanted = {request_key(a): {"t.a", "t.b"}, request_key(b): {"t.b", "t.page"}, ("GET", "http://in.test/", ()): {"t.host"}}
+    s = offline()
+    report = scan(s, [a, b, c], wanted=wanted)
+    ran = {(cid, "/" + w.endpoint.split("/", 3)[-1].split("?")[0]) for cid, w, m in report.coverage.rows()}
+    assert ran == {("t.a", "/a"), ("t.b", "/a"), ("t.b", "/b"), ("t.page", "/b"), ("t.host", "/")}
+    assert not [d for d in s.sent if "/c" in d["url"]]                     # nothing wanted there: not even its normal answer
+    probes = [d["url"].split("/")[-1][0] for d in s.sent if "%27" in d["url"]]
+    assert probes == ["a", "b", "a"]                                       # the critical one on every request before the other one
+    cut = scan(offline(budget=3), [a, b, c], wanted=wanted)
+    assert cut.stopped and {(cid, "/" + w.endpoint.split("/", 3)[-1].split("?")[0]) for cid, w, m in cut.coverage.rows()} <= ran

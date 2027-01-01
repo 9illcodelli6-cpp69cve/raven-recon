@@ -343,7 +343,7 @@ page, ended session, no key set, key set outside the scope). Three routes per ho
 |---|---|
 | `crawl` | pages, scripts, sitemaps and source maps to endpoints, forms and parameters |
 | `discover` | files, directories and API routes, filtering the target's own "not found" answers |
-| `params` | hidden parameters, headers and cookies an endpoint reacts to; with a second account also [hidden identity parameters](ACCESS_CONTROL.md#hidden-user_id) |
+| `params` | hidden parameters, headers and cookies an endpoint reacts to (`--names likely` is a short look, `--names rest` the others); with a second account also [hidden identity parameters](ACCESS_CONTROL.md#hidden-user_id) |
 | `jsrecon` | the requests a page's JavaScript would send, routes, roles and secrets, including chunks the page does not load |
 | `history` | archived URLs of a domain, sorted by what is worth testing |
 | `subs` | live subdomains from passive sources, permutations and a word list; dangling CNAMEs |
@@ -528,13 +528,17 @@ hand. They work from the command line only, not in the app.
 - **Claude Code:** see [MCP_SERVER.md](MCP_SERVER.md).
 - **Autopilot:** the page, the API and `raven-active auto` are described in [AUTOPILOT.md](AUTOPILOT.md).
 
+The results of scans, tools and hunts on the page show for each finding whether it is `new`, `seen before`, `back` or `dismissed`, what its verdict does *not* cover, and the recorded exchange (excerpts, masked). Below
+them stand the signals by host, and what was tested with the reasons for the rest. Hidden and text-reordering characters in anything a target wrote are spelled out; *Copy* copies the command unchanged. Not on the page:
+parameters that name a path on this machine, `scan --coverage/--retest/--ledger FILE` (the workspace has its own ledger), `--identity-login`, `--identity-file`, and dismissing a finding.
+
 Findings are saved as unverified candidates marked `[Active]`. Session headers are neither
-stored nor returned. Emergency Stop ends a running job. `proxy` and tools that read a local folder are not available there.
+stored nor returned; the values of `-H` and `--identity` credentials, single cookies included, are masked in findings, also where a page prints them. Emergency Stop ends a running job. `proxy` and tools that read a local folder are not available there.
 
 ## Known limits
 
 - **Nothing here was tried on a live third-party target.** Checks and tools are tested against local servers made for the tests.
-<!-- benchmark: link the page with the measured results here -->
+  What was measured on them, and how to repeat it, is in [BENCHMARK.md](BENCHMARK.md).
 - The checks of a scan use no browser: `xss.dom_params` is static analysis. The `browser` tool proves DOM XSS,
   but needs Chrome, Chromium or Edge on your machine. It does not read shadow DOM, and does not test
   `postMessage` or storage as a source. It was not tested on Windows, and snap or flatpak browsers usually cannot be used.

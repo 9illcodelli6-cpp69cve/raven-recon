@@ -13,6 +13,10 @@ its impact, before you write a report.
 - [Manual and Auto](#manual-and-auto)
 - [Quick start in the app](#quick-start-in-the-app)
 - [Quick start on the command line](#quick-start-on-the-command-line)
+- [Going on after a crash, a stop or a pause](#going-on-after-a-crash-a-stop-or-a-pause)
+- [Stricter limits while it runs](#stricter-limits-while-it-runs)
+- [Several hunts of one target](#several-hunts-of-one-target)
+- [Messages to you](#messages-to-you)
 - [All options](#all-options)
 - [Engagement profile](#engagement-profile)
 - [What stands between Auto and the target](#what-stands-between-auto-and-the-target)
@@ -50,12 +54,12 @@ purpose, addresses, risk class and highest number of requests before anything is
    header of your own test account. Press **Start the hunt**.
 
 In Manual each step waits for **Approve**, **Skip** or **Stop the hunt**. A step that gets no answer for
-30 minutes ends the hunt. You can switch in both directions while a hunt
-runs; its limits stay as they were at the start. The switch also covers the
+30 minutes puts the hunt aside; it can be [resumed](#going-on-after-a-crash-a-stop-or-a-pause). You can switch in both directions while a hunt
+runs. Its limits stay as they were at the start, or [get stricter](#stricter-limits-while-it-runs). The switch also covers the
 AI agents, so Auto applies to them even when no hunt is running.
 
 The same over the local API: `GET /api/v7/autopilot/status`, and `POST` to `/api/v7/autopilot/mode`,
-`/start`, `/decide` and `/resume-host`.
+`/start`, `/decide`, `/tighten` and `/resume-host`.
 
 ## Quick start on the command line
 
@@ -88,10 +92,72 @@ run; its report is still written.
 A **dry run** shows the limits, what still keeps Auto off, and the steps that can be known without an
 answer from the target. The real run has more steps, because most of them depend on what is found.
 
-<!-- hunt resume and notifications: section goes here, and the options into the table below -->
-
 Exit code: `0` done, `1` a finding of medium severity or above was proven again, `2` wrong usage or
 Auto refused.
+
+## Going on after a crash, a stop or a pause
+
+```bash
+raven-active auto --resume hunt                                   # Manual: asks before every step
+raven-active auto --resume hunt --mode auto --rules-reviewed      # alone again, under the same conditions as the first time
+```
+
+With `--out DIR` the hunt is kept in `DIR/resume/` while it runs: findings and finished tests as they come, everything else before each step. Kill the process at any moment and nothing
+found is lost. `raven-active verify --content DIR/resume/findings.jsonl ...` reads the findings without resuming. Without `--out` nothing is kept.
+
+- What is done is not done again. A scan that was cut goes on after its last finished test; any other step that was cut (a tool, the crawl, a proof) is repeated as a whole. `robots.txt` is read
+  again every time, and a login is made again.
+- Requests and the time of Auto that were used stay used. Switching Auto off and on again inside one run gives no new time either.
+- The audit log goes on in the same file. A host that was paused stays paused; `--lift-pause HOST` tries it again. A step you answered with no, and what Auto held, is not offered again.
+- Limits may only get stricter: `--rate`, `--budget`, `--minutes`, `--deny-path`, `--exclude`, `--policy`, a narrower `--scope` or `--profile`. Anything looser is refused and named, and so are changed
+  rules in the folder, a changed or shortened audit log, and a second process on the same folder. A larger budget needs a new hunt.
+- **Sessions are never saved.** Give `-H`, `--identity`, `--login` again; the values may be new, the accounts must be the same. Files given with `--import` are read again from where they were; if one
+  is gone or changed, requests that carried a session of their own are left out, and the report says so.
+- `--max-pages`, `--rounds`, `--no-sweep`, `--no-browser` and `--nuclei-dir` are taken from the first start.
+
+The folder is readable by you only. It holds addresses, request bodies and object ids of the target as they are, so treat it like your notes. When a hunt has come to its end only the findings and the
+rules stay in it. A new hunt refuses a folder whose hunt did not end, so that it cannot wipe it out.
+
+**In the app** an unanswered question, closing the app, Cancel and Emergency Stop put a hunt aside. The page lists these under *Hunts you can resume*. Type the session headers of the same accounts into
+the fields above the list, then press **Resume**. It goes on in Manual, within its old limits and the present ones of the workspace, whichever is stricter. Over the API: `GET /api/v7/autopilot/status` has
+the list as `resumable`; `POST /api/v7/autopilot/start` with `{"resume": "<id>"}`, and `headers`, `identities` and `import_text` again. A hunt with an import or with more than one further account can be
+resumed over the API only, because the page has no field for them.
+
+## Stricter limits while it runs
+
+```bash
+raven-active auto --tighten hunt --deny-path /billing --rate 1 --budget 1500        # from another terminal
+```
+
+On the page: *Tighten the limits of this hunt*, shown while one runs. Over the API: `POST /api/v7/autopilot/tighten` with any of `rate`, `max_requests`, `max_minutes`, `exclude`, `deny_paths`. It counts from
+the next request (at most a second later on the command line), ends neither the hunt nor Auto, and is written to the audit log. A larger number is refused, and nothing can be taken off a list.
+
+## Several hunts of one target
+
+```bash
+raven-active auto --scope app.example.com --policy rules.txt --out hunt2 --coverage app.coverage.json --ledger ~/hunts/acme
+```
+
+`--coverage` is the same file as for [`scan`](ACTIVE_ENGINE.md): tests that were clean are not sent again. Crawling, tools and findings are. One file per account. At the end the hunt checks that your session
+still works; if it has ended, the file is left as it was and the report says why. `--ledger` is the list of `raven-active ledger`: new, seen before, back, no longer there. Findings you dismissed are not
+shown; the report says how many.
+
+`--app app.apk` adds the `GET` addresses that an APK, AAB or IPA names inside your scope. The package is read offline and never adds a host.
+
+## Messages to you
+
+Off by default.
+
+```bash
+raven-active auto --scope app.example.com --policy rules.txt --out hunt --notify           # desktop: notify-send, macOS or Windows
+printf 'https://ntfy.example/your-topic' > ~/.raven-hook; chmod 600 ~/.raven-hook
+raven-active auto --scope app.example.com --policy rules.txt --out hunt --notify-webhook ~/.raven-hook
+```
+
+One message when a step has waited 30 seconds for you, when Auto goes back to Manual, when a host is paused and when the hunt is over; the same kind at most once a minute. A message is a fixed sentence and
+counts: no target, no address, no finding. `--notify-hosts` adds the hosts of your scope. Outgoing only: nothing can be approved through it. The webhook must be `https` and may not be a host of the scope. It
+gets JSON with `text`, `content`, `event` and `counts`; Slack and Discord read one of these according to their documentation, neither was tried. In the app: `"notify": {"desktop": true, "webhook": "https://...",
+"hosts": false}` in `/autopilot/start`; the page has no control for it, and the address is kept in memory only.
 
 ## All options
 
@@ -112,7 +178,12 @@ Auto refused.
 | `--no-sweep` | only what skills select, no final pass with every allowed check |
 | `--no-browser` | do not use the installed browser |
 | `--nuclei-dir DIR` | your local copy of nuclei templates |
-| `--out DIR` | folder for `report.md`, `result.json`, `capsules.json`, `audit-<time>.jsonl` and `next/` ([requests to test yourself](#next-steps-for-you)) |
+| `--out DIR` | folder for `report.md`, `result.json`, `capsules.json`, `audit-<time>.jsonl`, `next/` ([requests to test yourself](#next-steps-for-you)) and `resume/` |
+| `--resume DIR`, `--lift-pause HOST` | [go on](#going-on-after-a-crash-a-stop-or-a-pause) with the hunt in this folder; try a paused host again |
+| `--tighten DIR` | hand [stricter limits](#stricter-limits-while-it-runs) to the hunt in this folder, and nothing else |
+| `--coverage FILE`, `--ledger DIR` | [several hunts](#several-hunts-of-one-target): do not repeat clean tests; say what is new, back or gone |
+| `--app FILE` | add the `GET` addresses an APK, AAB or IPA names inside your scope |
+| `--notify`, `--notify-webhook FILE`, `--notify-hosts` | [messages to you](#messages-to-you), off by default |
 | `--scope HOST[:PORT]` | host or quoted wildcard in scope; repeat for more; required unless the profile names the scope |
 | `--exclude HOST` | host to leave out |
 | `--allow-private` | allow private and loopback addresses, for your own lab only |
@@ -223,10 +294,12 @@ raven-active race https://app.example.com/cart/coupon --request hunt/next/01-pos
   --scope app.example.com --rate 3 --allow state-changing -H 'Cookie: <session of account A>'
 ```
 
-- With `--out` each request stands in a file under `next/`, readable by you only. Without `--out` the request is in `next_steps` and you save it yourself.
+- With `--out` each request stands in a file under `next/`, readable by you only. Without `--out`, and in the app, the request is in `next_steps` and you save it yourself.
 - **No session value is in any of it.** Put your own where the command says `<session of account A>` or `<session of account B>`, and in the file where it says `PUT-YOUR-...-HERE`.
 - The commands keep your scope, rate and program headers. They write to the target: read the file first, and use objects that belong to your test accounts.
-- "Could show" is a guess from names, not a finding. Prices and amounts are listed by hand only, RAVEN has no check for them.
+- "Could show" is a guess from names, not a finding. Prices, amounts and one-time codes are for your hands only: RAVEN has no check for them. What the shape of a held request raises (`logic.*`) stands under
+  *By hand*, and all of it under **Business logic to try by hand** in the report. A sound endpoint has the same shape.
+- On the Autopilot page the same list stands below the findings, with a **Copy** button for each request and command.
 
 ## GraphQL queries in Auto
 
@@ -244,7 +317,7 @@ Auto then reviews GraphQL endpoints and replays GraphQL queries as your second a
 - it is small: at most 16 levels, 400 fields and 20,000 characters, 100 objects per page, 10 look-ups by id
 
 Everything else stays held, a mutation always. The audit log has a `graphql query` line with the address and the field names of each one, and the report says how many were sent.
-**What is left to you:** a server whose *query* changes data cannot be told from outside when its name does not say so. The switch is not on the Autopilot page; the API takes `"graphql_read": true` with the other limits.
+**What is left to you:** a server whose *query* changes data cannot be told from outside when its name does not say so. On the Autopilot page it is a tick in the limits, off by default; the API takes `"graphql_read": true` with the other limits.
 
 MCP and gRPC stay yours:
 
@@ -271,7 +344,10 @@ raven-active grpc https://api.example.com --scope api.example.com
 - **Names such as `user_id`.** On a read that answers each account with its own data, account A asks with the id of account B (query, and header on a few), with a random id as control.
 - **A look without your session.** Up to 20 pages are read as a visitor, because login, sign-up and reset pages often show only then. Forms found there are held like all others.
 - **Order of the checks.** Requests with signals, errors or your own data are tested first, those that were refused or not found last.
-  The final pass begins with what is sent once per request, then the worst classes, then the rest, so that a short budget goes where it counts.
+  The final pass (*Sweep*) is one scan over all requests: each gets the quick checks, then each the tests for the worst classes, so that a budget that ends leaves no request untouched. What is of low severity or
+  looks for something rare comes in a pass of its own after that. In Manual these are two questions (three when some requests were refused or gone, more when you allowed other risk classes), and each names the kinds of checks.
+- **Hidden parameters.** An endpoint first gets a short look (about 10 requests where nothing is found: the page's own names, the names met most often, every debug switch). The long list of names follows after the
+  sweep, if the budget lasts.
 - **API descriptions.** OpenAPI and Swagger documents in JSON and YAML are read, also the one that a Swagger UI, Redoc, RapiDoc or Scalar page is set up with. Requests go to the server the
   document names. When all of its servers are outside your scope (`localhost`, production), the same path is tried on the host that served the document, and the report says so.
 - **Whole requests.** The two-account replay gets the request as it was captured, with headers such as `X-Tenant-Id`. Account A's session, CSRF token and keys are taken out before it is sent as account B.

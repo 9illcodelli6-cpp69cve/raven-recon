@@ -42,6 +42,7 @@ A certificate of the target that is not valid ends the request. There is no swit
 
 ## What is stored
 
+- The folder must be yours and not writable by others (`chmod go-w DIR`), else the proxy does not start.
 - `DIR/traffic.db`, readable by you only. Cookies, tokens, passwords and keys of your session become placeholders such as `RAVEN.masked.sid.1a2b3c4d`; the same value has the same placeholder during
   one run. The real values stay in memory and end with the run.
 - **Everything else is stored as received, other people's data included.** Treat the folder as confidential and delete it when the program is done.

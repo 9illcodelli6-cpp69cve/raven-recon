@@ -66,6 +66,9 @@ internal/metadata); the integrity of stored evidence; the researcher's own crede
 | Overloading a host | one total rate, `Crawl-delay`, request and time limits, pause after repeated refusals |
 | A permission that outlives its reason | Auto ends with its time limit, a changed scope or workspace, Emergency Stop, a restart, or a log that cannot be written |
 | No record of what was sent | audit log with a hash chain, credentials masked; not a signature |
+| Session values in a saved hunt | taken out of everything that is written, also where a page repeats them (as they are, in a cookie, URL-encoded). A session the target returns in another encoding (base64, split up) is not recognised. The folder is readable by you only |
+| Somebody who can write to that folder | runs as you, and can change what a resumed hunt believes it has tested. The rules are compared with the audit log, which is a checksum and no signature. A `tighten-*.json` there can only make a running hunt stricter |
+| The webhook of `--notify-webhook` | its operator learns when you work and how many findings there are: fixed sentences and counts, no target unless you add `--notify-hosts` |
 
 Open: the program's text is read with patterns and can be misread; only a subset of public suffixes is known;
 an address that changes something on a plain `GET` without saying so cannot be recognised; the login of `--login`
@@ -74,11 +77,11 @@ is not held back by `robots.txt`.
 ## AI agents and target text
 | Threat | Mitigation |
 |---|---|
-| Target text that gives an agent orders | it is framed with a number drawn for each run. That helps the model; it is no barrier. The barriers are in code: scope, read-only rules, the value watch, approval, the sandbox without a network |
-| A value of one host sent to another | the value watch holds such a request in Auto and marks it in Manual; also percent-encoded, base64, hex or reversed. Not seen: pieces under 12 characters, a description in words, short ids |
+| Target text that gives an agent orders | it is framed with a number drawn for each run. That helps the model; it is no barrier. The barriers are in code: scope, read-only rules, the value watch, approval, the sandbox without a network. An error that quotes the target (a broken status line) is framed as target text too, never told in RAVEN's name |
+| A value of one host sent to another | the value watch holds such a request in Auto and marks it in Manual; also percent-encoded, base64 or hex (from any border of the groups), or reversed. Not seen: other encodings such as base32, pieces under 12 characters, a description in words, short ids |
 | An approval card that hides what is sent | the card shows the request as it will be sent, says how much of a long body is missing and names weighty fields in that part; hidden and direction characters are spelled out |
-| A command that uses up the machine | 2 GB memory per process and 4 GB for all, 256 processes, 256 MB per file, 512 MB and 50,000 new files in `/work`, 256 MB `/tmp`, 64 MB output, 120 s. Memory of all processes, disk and output are measured a few times a second, so a command can pass them for a moment. There is no system-call filter while the sandbox is offline |
-| Keys of the operator in child processes | collectors, terminal, browser and helpers get an allow-list of environment variables. `RAVEN_TOOL_ENV=SHODAN_API_KEY raven ...` adds names for tools that need a key; keys of model providers and RAVEN's own never go along |
+| A command that uses up the machine | 2 GB memory per process and 4 GB for all, 256 processes, 256 MB per file, 512 MB and 50,000 new files in `/work`, 256 MB `/tmp`, 64 MB output, 120 s. All commands of a run together get 2 GB and 200,000 files in `/work`. Memory of all processes, disk and output are measured a few times a second, so a command can pass them for a moment. There is no system-call filter while the sandbox is offline |
+| Keys of the operator in child processes | collectors, terminal, browser, the desktop notifier and helpers get an allow-list of environment variables. `RAVEN_TOOL_ENV=SHODAN_API_KEY raven ...` adds names for tools that need a key; keys of model providers and RAVEN's own never go along |
 | An agent's finding without proof | `record_finding` compares the quote with answers RAVEN received and with a control. It compares text: a page that prints the quoted text for another reason passes, and a badly chosen control weakens it |
 | A lost or repeated request after a crash | a call that was running is never sent again by itself |
 
@@ -91,10 +94,10 @@ folder.
 ## Recording proxy (`raven/proxy/`)
 | Threat | Mitigation |
 |---|---|
-| Used by a web page or another user of the machine | listens on 127.0.0.1 only, password per run. The port of the `--browser` window has none but accepts only your own user (checked on Linux only). Web pages reach nothing but a read-only status page that wants a key |
+| Used by a web page or another user of the machine | listens on 127.0.0.1 only, password per run. The port of the `--browser` window has none but accepts only your own user (checked on Linux only). Web pages reach nothing but a read-only status page that wants a key, and it answers only your own user as well (Linux), because the key stands in the browser's command line. A folder that others can write to is refused: `chmod go-w DIR`. Connections that ask for nothing hold at most 64 places, the oldest goes first, so they cannot stop your browsing |
 | Stolen CA key | readable by the owner only, one per folder, 7 days, critical name constraints for the scope; never in a trust store. The browser window trusts an in-memory key, not the CA |
-| A target that hides from the record | the decision is taken from scope and options before the connection; nothing a target does turns recording off. What is not kept is noted in the row or counted |
-| Credentials in the record | masked before the first write; a value recognised only later is then replaced in earlier rows of the run too. Until then, and if it is never used as a credential or the process is killed first, it can be in the file |
+| A target that hides from the record | the decision is taken from scope and options before the connection; nothing a target does turns recording off. What is not kept is noted in the row or counted. An answer with thousands of tokens, empty gzip streams or 64 KiB heads costs bounded time and memory |
+| Credentials in the record | masked before the first write, recognised by name in URLs, headers, cookies, forms, multipart, JSON, HTML inputs and XML elements. Not recognised: a list of name/value pairs (`{"name":"password","value":"..."}`), positional parameters (XML-RPC, JSON arrays), text/plain forms with spaces. A value recognised only later is then replaced in earlier rows of the run too. Until then, and if it is never used as a credential or the process is killed first, it can be in the file |
 | An agent that reads or starts the proxy | no agent tool names it, and its folder is a command-line-only parameter, so the local API refuses it |
 
 Other people's data in the recorded answers is **not** masked. The folder is confidential.

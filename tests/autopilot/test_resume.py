@@ -120,13 +120,13 @@ def test_signals_of_a_scan_that_was_cut_are_kept(tmp_path):
     leak = "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEA7" * 20 + "\n-----END RSA PRIVATE KEY-----"
     lab.routes["/hello"] = lambda r: page(leak)
     with part(lab, tmp_path, options=small) as (h, run):
-        send = h.client._send
+        write = h.saved.signal
 
-        def until(wire):
-            if file.exists() and "secrets." in file.read_text():
+        def until(row):
+            write(row)
+            if row["kind"].startswith("secrets."):
                 raise Killed
-            return send(wire)
-        h.client._send = until
+        h.saved.signal = until
         with pytest.raises(Killed):
             run()
     state = json.loads((tmp_path / "resume" / "state.json").read_text())

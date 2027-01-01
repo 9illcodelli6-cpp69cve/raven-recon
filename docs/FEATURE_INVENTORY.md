@@ -49,12 +49,16 @@ incomplete.
 | **Claude agent: resume, steering, loop guard** | **REAL** | `POST /api/v7/claude/agent/<id>/resume`, `/say` | `raven/claude/agent.py`, `history.py`, `guards.py`; `tests/test_claude_agent_run.py`, with a scripted client, not the real API. See `docs/CLAUDE_AGENT.md`. |
 | **Claude agent: notebook, observations** | **REAL** | none (shown in the run) | `notebook.py`, `observations.py`, `history.py`. |
 | **Claude agent: proof check of findings** | **REAL** | none (`record_finding`) | `claims.py`; `tests/test_claude_claims.py`. |
-| **Claude cost record and daily limit** | **REAL** | `GET /api/v7/claude/status`, `POST /api/v7/claude/settings` | `raven/claude/ledger.py`. No control for the limit in the page yet. |
+| **Claude cost record and daily limit** | **REAL** | `GET /api/v7/claude/status`, `POST /api/v7/claude/settings` | `raven/claude/ledger.py`; on the page under Settings, Claude. |
+| **Agent page: approval card in parts, steering, resume, notebook, costs** | **PARTIAL / UNTESTED by hand** | the agent routes above | `web/index.html`; `tests/test_ui_agent_page.py` in Node and against the running local server. Not yet opened in a real browser. |
+| **Evidence, ledger, coverage, grouped signals in results** | **PARTIAL / UNTESTED by hand** | the active and autopilot routes | `web/index.html` (result parts); `tests/test_ui_agent_page.py`, `tests/autopilot/test_ui.py`. Not yet opened in a real browser. |
 | **Skill library** | **REAL** | none (`raven-active skills`, agent tools `find_skill`, `load_skill`) | 419 playbooks in `raven/skills/`, 95 of them followed by the autopilot; format, ids and command lines checked in `tests/autopilot/test_skill_library.py`. |
 | **Autopilot, command line** | **REAL** | none (`raven-active auto`) | Manual by default, Auto behind the guard of `raven/autopilot/`; tested against local servers in `tests/autopilot`. Not run against a live third-party target. See `docs/AUTOPILOT.md`. |
-| **Autopilot in the app** | **REAL** | `GET /api/v7/autopilot/status`, `POST /api/v7/autopilot/mode`, `/start`, `/decide`, `/resume-host` | `raven/autopilot/app.py`. The switch is kept in memory and is bound to the workspace and its scope; the Claude agent and the local agent follow it. Tested in `tests/autopilot/test_app.py` and `test_agents.py`. |
-<!-- new rows for the web page, hunt resume, notifications and the benchmark go here -->
-| **Autopilot view (web UI)** | **PARTIAL / UNTESTED by hand** | the autopilot routes above | Switch, limits, step approval, held steps, result. Not yet opened in a real browser or the desktop window. |
+| **Autopilot in the app** | **REAL** | `GET /api/v7/autopilot/status`, `POST /api/v7/autopilot/mode`, `/start`, `/decide`, `/tighten`, `/resume-host` | `raven/autopilot/app.py`. The switch is kept in memory and is bound to the workspace and its scope; the Claude agent and the local agent follow it. Tested in `tests/autopilot/test_app.py` and `test_agents.py`. |
+| **Hunt: resume, tighten, several runs** | **REAL** | `--resume`, `--tighten`, `--coverage`, `--ledger`; `/start {"resume": id}`, `/tighten` | `raven/autopilot/saved.py`; `tests/autopilot/test_resume.py`, `test_live_limits.py`, `test_across_runs.py`, `test_app_resume.py`. |
+| **Hunt: messages to the operator** | **REAL**, off by default | `--notify`, `--notify-webhook`; `notify` in `/start` | `raven/notify.py`. Slack and Discord were not tried; no control on the page. |
+| **Benchmark** | **REAL** | none (`python3 -m benchmarks.run`) | Loopback labs with planted weaknesses and sound sisters; `benchmarks/`, `tests/benchmark`. See `docs/BENCHMARK.md`. |
+| **Autopilot view (web UI)** | **PARTIAL / UNTESTED by hand** | the autopilot routes above | Switch, limits with the GraphQL switch, step approval, held steps, tightening, resume, result with next steps to copy. Not yet opened in a real browser or the desktop window. |
 
 ## Planned (V4, not yet started)
 Execution remains quarantined pending separate containment review. SSE progress streaming (Task Center currently

@@ -261,3 +261,29 @@ def test_a_one_time_code_in_the_redirect_is_no_answer_to_the_parameter():
     out, lab = run(authorize)
     assert rows(out) == {"debug": {"location"}}
     assert rows(run(lambda r: (302, {"Location": f"/done/{secrets.token_urlsafe(18)}"}, ""))[0]) == {}
+
+
+def test_the_short_look_is_cheap_and_the_rest_completes_it():
+    def go(names, handler=lambda r: (200, HTML, PAGE.format("guest", '<a href="/y?colour=1">y</a>')), **kw):
+        lab = Lab({"/x": handler})
+        with lab.session() as s:
+            res = tool.run(s, coerce_params(tool, {"url": lab.url("/x"), "names": names, **kw}))
+        assert res.data["requests"] == len(lab.hits)
+        return res.data, len(lab.hits), lab
+    (every, full, _), (likely, short, lab), (rest, last, _) = go("all"), go("likely"), go("rest")
+    assert short <= 10 < full <= 17 and every["params"] == likely["params"] == rest["params"] == []
+    assert likely["tested"] + rest["tested"] >= every["tested"] > 3 * likely["tested"]
+    sent = {k for h in lab.hits for k in h.query}
+    assert {"id", "debug", "redirect", "colour"} <= sent                    # what is met most often, each switch, the page's own names
+    both = [set(candidate_words("query", names=n)) for n in ("likely", "rest")]
+    assert both[0] | both[1] == set(candidate_words("query")) and len(both[0] & both[1]) < 40
+    assert set(rows(go("likely", app)[0])) == {"q", "next", "debug"}
+    with pytest.raises(ValueError):
+        go("some")
+
+
+def test_typed_numbers_and_switches_share_their_requests():
+    def handler(r):
+        return 200, HTML, PAGE.format("guest", "<i>more</i>" * (r.query.get("limit") == "2") + "<b>trace</b>" * (r.query.get("debug") == "1"))
+    out, _ = run(handler)
+    assert {p["name"]: p["value"] for p in out["params"]} == {"limit": "2", "debug": "1"}

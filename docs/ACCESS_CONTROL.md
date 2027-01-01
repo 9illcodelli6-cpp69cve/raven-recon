@@ -44,6 +44,8 @@ One of three ways per label. They work with every command that sends requests, o
 | column `nested` | ids of both accounts in one request |
 
 A finding needs values that are A's: in both of A's answers, not in B's own answers, not in B's answer for a random id, and seen again in a repeat.
+Whose an object is can also show from a list: A's own `/orders` names it, as a JSON entry or as a link in HTML, and B's does not. Lists that overlap prove nothing, nor does an
+HTML link when any other answer named the object to B.
 Public answers, empty lists, reduced profiles and objects that merely mention A are not findings.
 
 ## CSRF tokens
@@ -59,7 +61,7 @@ Ids in JSON lists, links and `Location` headers are noted per account. What only
 routes), then replayed. **No id is guessed or counted up.** Each finding says where its id came from.
 
 For nested addresses such as `/projects/A/invoices/A1` that are refused to B, RAVEN also asks as B for A's invoice under B's own project, and for B's own
-invoice under A's project, with a random child as control.
+invoice under A's project, with a random child as control. Where no answer gave B such an id, one you name with `--other-ids` is used, the closest of the same shape.
 
 ## Writes, and proof that they took effect
 
@@ -70,7 +72,8 @@ raven-active authz --scope app.example.com --requests a.har -H 'Cookie: sid=ACCO
   --include-writes --allow state-changing --prove-writes --effect-field note
 ```
 
-`--include-writes` replays captured POST, PUT and PATCH requests. DELETE, payments, messages, logins and log-outs are never replayed. With `--prove-writes` B
+`--include-writes` replays captured POST, PUT and PATCH requests. DELETE, payments, messages, logins and log-outs are never replayed, nor are
+forgotten-password, account-recovery, newsletter and subscribe requests, which send mail or lock somebody out. With `--prove-writes` B
 writes a marker (`raven-1a2b3c4d`) into one free-text field of A's object, A reads it back, A writes the old text again and reads that back as well. Never into role, status, price,
 address, e-mail or URL fields, whoever names them. JSON objects with a GET on the same address only. If the old text could not be put back, the first line
 says `NOT RESTORED` with the field and the old text.
