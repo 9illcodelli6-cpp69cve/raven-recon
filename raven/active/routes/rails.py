@@ -5,7 +5,8 @@ import posixpath
 import re
 from dataclasses import dataclass, field, replace
 
-from .model import ANY, MAX_ROUTES, METHODS, Guard, Result, Route, body_guards, join, kind_of, template
+from .behaviour import Body, Judge, guard
+from .model import ANY, MAX_ROUTES, METHODS, Guard, Result, Route, join, kind_of, template
 
 _VERBS = {m.lower(): m for m in METHODS}
 _ACTIONS = (("index", "GET", False, ""), ("create", "POST", False, ""), ("new", "GET", False, "new"), ("edit", "GET", True, "edit"),
@@ -48,6 +49,7 @@ class Rails:
         self.active: set = set()                    # concerns and route files being read
         self.controllers: dict = {}
         self.visits = 0
+        self.judge = Judge(lambda body, i, first: self._body(body.ref, body.src.t[i]) if body.src.t[i - 1] != "." else None)
         self.by_path = {}
         for name in tree.texts:
             if name.endswith("_controller.rb"):
@@ -301,6 +303,10 @@ class Rails:
                 continue
             self.emit(s, i, methods, ctx, path, *self.target(ctx, to, path or ""), s.raw(*rng))
 
+    def _body(self, methods: dict, name: str):
+        row = (methods or {}).get(name)
+        return Body(*row, mode="falls", ref=methods, name=name) if row else None
+
     def emit(self, s, i, methods, ctx: Ctx, tail, shown: str, controller: str, action: str, text: str = "") -> None:
         if tail is None or ctx.path is None:
             self.res.skip("rails", s, i, f"{'/'.join(methods)} {text or tail}", "the path is computed at run time")
@@ -315,11 +321,12 @@ class Rails:
             guards += self.applied(found, action)
             body = found["actions"].get(action)
             if body:
-                guards += body_guards(body[0], body[1], body[2])
+                guards += self.judge.handler(Body(*body, mode="falls", ref=found.get("methods")))
                 reads = self.reads(*body, methods[0])
         for method in methods:
             known = {p["name"] for p in params}
-            self.res.add(Route("rails", method, path, shown, s.name, s.line(i), [dict(p) for p in params] + [p for p in reads if p["name"] not in known], list(guards), group, blind=blind))
+            self.res.add(Route("rails", method, path, shown, s.name, s.line(i), [dict(p) for p in params] + [p for p in reads if p["name"] not in known], list(guards), group, blind=blind,
+                               body=found["actions"].get(action) if controller else None))
 
     # ── controllers ──────────────────────────────────────────────────────────
 
@@ -372,7 +379,7 @@ class Rails:
                 names = [w for rng in plain for w in self.words(s, rng)]
                 only = self.words(s, opts["only"]) if "only" in opts else None
                 if block and not names:
-                    kind = "auth" if body_guards(s, *block) else "other"
+                    kind = guard(self.res, "block", "class", "block", self.judge.judge(Body(s, *block, mode="falls", ref=out.setdefault("methods", {})))).kind
                     out["rows"].append(("add", f"block at line {s.line(i)}", kind, only, self.words(s, opts.get("except")), ""))
                     continue
                 cond = next((f"{w}: {s.raw(*opts[w], 40)}" for w in ("if", "unless") if w in opts), "")
@@ -394,12 +401,12 @@ class Rails:
                 if not cond:
                     live.pop(name, None)
                 continue
-            if not kind:
-                kind = kind_of(name)
-                body = found.get("methods", {}).get(name)
-                if kind == "other" and body and body_guards(*body):
-                    kind = "auth"
-            live[name] = Guard(f"before_action {name}" + (f" ({cond})" if cond else ""), "class", kind)
+            shown = f"before_action {name}" + (f" ({cond})" if cond else "")
+            if kind:
+                live[name] = Guard(shown, "class", kind, "body")
+                continue
+            body = self._body(found.get("methods"), name)
+            live[name] = guard(self.res, shown, "class", name, self.judge.judge(body) if body else None)
         return list(live.values())
 
     def reads(self, s, a: int, b: int, method: str) -> list:

@@ -5,6 +5,7 @@ import posixpath
 import re
 from dataclasses import dataclass, replace
 
+from .behaviour import Body, Judge, guard
 from .model import ANY, MAX_ROUTES, METHODS, Guard, Result, Route, body_guards, join, kind_of, template, type_name
 from .rails import _singular
 
@@ -28,6 +29,8 @@ class Php:
         self.loaded: set = set()
         self.classes: dict = {}                     # short class name -> [file]
         self.info: dict = {}
+        self._aliases: dict = None                  # middleware alias -> class name
+        self.judge = Judge(self.resolve)
         for name in tree.texts:
             if name.endswith(".php"):
                 self.classes.setdefault(posixpath.basename(name)[:-4], []).append(name)
@@ -87,16 +90,38 @@ class Php:
     def _strings(self, s, rng):
         return [s.t[x] for x in range(*rng) if s.k[x] == "s"] if rng else None
 
+    def resolve(self, body: Body, i: int, first: int):
+        """``$this->check()`` inside a class that was read."""
+        t = body.src.t
+        row = (body.ref or {}).get(t[i]) if t[i - 1] == "->" and t[i - 2] == "$this" else None
+        return Body(row[0], row[1], row[2], self.names(row[0], row[3]), "falls", body.ref, t[i]) if row else None
+
+    @staticmethod
+    def names(s, paren: int) -> tuple:
+        return tuple(next((s.t[x] for x in range(a, b) if s.t[x].startswith("$")), "") for a, b in s.args(paren))
+
+    def handles(self, s, name: str):
+        """Verdict about the ``handle`` method of a middleware, named by alias or class; None when it is not in the tree."""
+        if self._aliases is None:
+            self._aliases = {}
+            for src in self.tree.find("php", r"(?i)middleware(?:Aliases|Groups)?\s{0,9}=|->alias\("):
+                for i in range(src.n):
+                    if src.k[i] == "s" and src.t[i + 1] == "=>" and src.k[i + 2] == "i" and src.t[i + 3] == "::" and src.t[i + 4] == "class":
+                        self._aliases.setdefault(src.t[i], (src, src.t[i + 2]))
+        where, cls = self._aliases.get(name.partition(":")[0], (s, name))
+        row = self.controller(where, cls)["methods"].get("handle") if re.fullmatch(r"[\w\\]+", cls) else None
+        return self.judge.judge(Body(row[0], row[1], row[2], self.names(row[0], row[3]), "next", self.controller(where, cls)["methods"], cls)) if row else None
+
     def middleware(self, s, args: list, level: str) -> list:
         out = []
         for a, b in args:
             if s.t[a] == "[":
                 out += self.middleware(s, s.args(a), level)
             elif s.k[a] == "s":
-                out.append(Guard.of(s.t[a], level, kind_of(s.t[a].partition(":")[0].replace("auth.", "auth ") or s.t[a])))
+                out.append(guard(self.res, s.t[a], level, s.t[a], self.handles(s, s.t[a]), kind_of(s.t[a].partition(":")[0].replace("auth.", "auth ") or s.t[a])))
             elif s.k[a] == "i" and s.t[a + 1] == "::":
                 name = s.t[a].rpartition("\\")[2]
-                out.append(Guard.of(name, level))
+                out.append(guard(self.res, name, level, name, self.handles(s, s.t[a])))
         return out
 
     # ── Laravel ──────────────────────────────────────────────────────────────
@@ -272,13 +297,13 @@ class Php:
         guards = [g for g in guards if g.name not in drop]
         reads = []
         if body:
-            guards += body_guards(*body)
+            guards += self.judge.handler(Body(*body, mode="falls", ref=self.controller(s, cls)["methods"] if cls else None))
             reads = self.reads(*body, methods[0])
         known = {p["name"] for p in params}
         short = cls.rpartition("\\")[2]
         for method in methods:
             self.res.add(Route("laravel", method, path, f"{short}@{action}" if cls else action, s.name, s.line(at),
-                               [dict(p) for p in params] + [p for p in reads if p["name"] not in known], list(guards), group, ctx.mounted, blind=blind))
+                               [dict(p) for p in params] + [p for p in reads if p["name"] not in known], list(guards), group, ctx.mounted, blind=blind, body=body))
 
     def reads(self, s, a: int, b: int, method: str) -> list:
         """Names in ``$request->input("x")``, ``$request->x`` and ``$request->validate([...])``."""
@@ -394,7 +419,7 @@ class Php:
                                     p["type"] = types.get(p["name"]) or p["type"]
                                 for m in methods or own or (ANY,):
                                     self.res.add(Route("symfony", m, full, f"{cls}::{s.t[j + 1]}", s.name, s.line(attr[2]), [dict(p) for p in params],
-                                                       guards + [g for rx, g in rules if rx(full)][:1], f"{s.name}:{cls}"))
+                                                       guards + [g for rx, g in rules if rx(full)][:1], f"{s.name}:{cls}", body=body))
         old = [n for n, t in self.tree.texts.items() if n.endswith(".php") and re.search(r"\*[ \t]*@Route\(", t)]
         if old:
             self.res.note(f"symfony: {len(old)} files declare routes in doc comments (@Route), which are not read: {', '.join(sorted(old)[:5])}")

@@ -4,7 +4,8 @@ from __future__ import annotations
 import posixpath
 import re
 
-from .js import JsFile
+from .behaviour import Body, guard
+from .js import Function, JsFile, Program
 from .model import ANY, METHODS, Endpoint, Guard, Node, Result, body_guards
 
 _PAGES = re.compile(r"^(?:(.*?)/)?(?:src/)?pages/(api(?:/.+)?)\.[mc]?[jt]sx?$")
@@ -79,6 +80,7 @@ def _matcher(tree, s):
 def extract(tree, res: Result) -> list:
     nodes: dict = {}
     apps: set = set()
+    prog = Program(tree, res)
 
     def node(root: str, src) -> Node:
         if root not in nodes:
@@ -99,29 +101,29 @@ def extract(tree, res: Result) -> list:
         src = tree.src(name)
         if path is None or src is None:
             continue
-        f = JsFile(src)
+        f = prog.file(name)
         group = f"{posixpath.dirname(posixpath.dirname(name)) or '.'}/"
         if is_app:
             for method in METHODS:
                 row = f.exports.get(method)
                 if not row:
                     continue
-                at, guards = 0, []
+                at, guards, body = 0, [], None
                 if row[0] != "from":
                     at = row[0]
-                    guards = _wrapped(f, method, row)
-                node(root, src).ends.append(Endpoint((method,), path, method, src, at, guards, _query(f), group=group))
+                    guards, body = _wrapped(prog, f, method, row)
+                node(root, src).ends.append(Endpoint((method,), path, method, src, at, guards, _query(f), group=group, body=body))
         elif "default" in f.exports:
             row = f.exports["default"]
-            guards = _wrapped(f, "default", row) if row[0] != "from" else []
-            node(root, src).ends.append(Endpoint(_methods(f), path, "default", src, row[0] if row[0] != "from" else 0, guards, _query(f), group=group))
+            guards, body = _wrapped(prog, f, "default", row) if row[0] != "from" else ([], None)
+            node(root, src).ends.append(Endpoint(_methods(f), path, "default", src, row[0] if row[0] != "from" else 0, guards, _query(f), group=group, body=body))
         apps.add(root)
     for src in tree.find("js", r"""["']use server["']"""):
-        f = JsFile(src)
+        f = prog.file(src.name)
         root = next((r for r in sorted(apps, key=len, reverse=True) if src.name.startswith(r)), "")
         for name, a, b in _actions(f):
             label = f"{src.name}:actions"
-            guards = body_guards(src, a, b)
+            guards = prog.judge.handler(Body(src, a, b, mode="falls", ref=f))
             res.add(_action(src, name, a, guards, label))
         node(root, src)
     for root, n in nodes.items():
@@ -159,36 +161,40 @@ def _middleware(tree, res, n: Node, name: str) -> None:
     res.note(f"{name}: routes matched by it count as guarded, because it calls {guard.name.split(': ')[1]}; read it, it may let some paths through")
 
 
-def _wrapped(f: JsFile, name: str, row: tuple) -> list:
-    """Guards of an exported handler: wrappers such as withAuth(handler) and what its body does."""
-    s = f.src
+def _wrapped(prog: Program, f: JsFile, name: str, row: tuple) -> tuple:
+    """``(guards, body)`` of an exported handler: wrappers such as withAuth(handler) and what its body does."""
+    s, out = f.src, []
     a, b = row
     if b - a == 1 and s.k[a] == "i":
         name = s.t[a]
         if name in f.functions:
-            fn = f.functions[name]
-            return body_guards(s, fn.a, fn.b)
+            return _done(prog, f.functions[name], out)
         if name not in f.values:
-            return []
+            return [], None
         a, b = f.values[name]
     fn = f.function_at(a)
     if fn:
-        return body_guards(s, fn.a, fn.b)
-    out = []
+        return _done(prog, fn, out)
     for _ in range(5):
         word, j = s.dotted(a)
         if not word or s.t[j] != "(":
             break
-        out.append(Guard.of(word, "route", "other" if word in ("NextAuth", "betterAuth", "toNextJsHandler") else ""))
+        made = prog.value(f, a, j)
+        verdict = prog.judge.judge(prog.body(made)) if isinstance(made, Function) else None
+        out.append(guard(prog.res, word, "route", word, verdict, "other" if word in ("NextAuth", "betterAuth", "toNextJsHandler") else ""))
         args = s.args(j)
         inner = next((r for r in args if f.function_at(r[0])), args[0] if args else None)
         if inner is None:
             break
         fn = f.function_at(inner[0]) or (f.functions.get(s.t[inner[0]]) if inner[1] - inner[0] == 1 else None)
         if fn:
-            return out + body_guards(s, fn.a, fn.b)
+            return _done(prog, fn, out)
         a, b = inner
-    return out
+    return out, None
+
+
+def _done(prog: Program, fn: Function, out: list) -> tuple:
+    return out + prog.judge.handler(prog.body(fn, "falls")), (fn.file.src, fn.a, fn.b)
 
 
 def _query(f: JsFile) -> list:

@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import posixpath
 import re
+from dataclasses import replace
 
-from .model import ANY, METHODS, Endpoint, Guard, Node, Result, Scopes, body_guards, kind_of
+from ...analyzers.base import clip
+from .behaviour import Body, Judge, guard
+from .model import ANY, METHODS, Endpoint, Guard, Node, Result, Scopes, kind_of
 
 _VERBS = {m.lower(): (m,) for m in METHODS} | {"all": (ANY,), "del": ("DELETE",)}
 _LIBS = {"express": "express", "express-promise-router": "express", "koa": "koa", "koa-router": "koa", "@koa/router": "koa", "fastify": "fastify"}
@@ -268,6 +271,41 @@ class Program:
         self.tree, self.res = tree, res
         self.files: dict = {}
         self.nodes: list = []
+        self.judge = Judge(self.resolve)
+
+    def body(self, fn, mode: str = "next") -> Body:
+        return Body(fn.file.src, fn.a, fn.b, tuple(p[0] for p in fn.params), mode, fn.file, fn.name)
+
+    def resolve(self, body: Body, i: int, first: int):
+        fn = self.value(body.ref, first, i + 1) if body.ref else None
+        return self.body(fn) if isinstance(fn, Function) else None
+
+    def function_of(self, f: JsFile, a: int, b: int, depth: int = 0):
+        """Function behind a middleware expression: a name, a factory call, or a function inside a wrapper call."""
+        s = f.src
+        if depth > 6 or a >= b:
+            return None
+        got = self.value(f, a, b)
+        if isinstance(got, Function):
+            return got
+        name, j = s.dotted(a)
+        if not name:
+            return None
+        if s.t[j] == "(":
+            got, args = self.value(f, a, j), s.args(j)
+            if isinstance(got, Function):
+                return got
+            return f.function_at(args[-1][0]) if args and got is None else None
+        if "." in name or j < b:
+            return None
+        if name in f.values:
+            return self.function_of(f, *f.values[name], depth + 1) if f.values[name][0] != a else None
+        if name in f.imports:
+            target = resolve_import(self.tree, s.name, f.imports[name][0])
+            got = self.exported(target, f.imports[name][1]) if target else None
+            if got and got[1] >= 0 and (got[0] is not f or got[1] != a):
+                return self.function_of(*got, depth + 1)
+        return None
 
     def file(self, name: str):
         if name not in self.files:
@@ -495,7 +533,7 @@ class Program:
 
     # ── middleware and handlers ──────────────────────────────────────────────
 
-    def middleware(self, f: JsFile, a: int, b: int, level: str, depth: int = 0) -> list:
+    def middleware(self, f: JsFile, a: int, b: int, level: str, depth: int = 0, fw: str = "") -> list:
         s = f.src
         t, k = s.t, s.k
         if a >= b or depth > 4:
@@ -503,11 +541,12 @@ class Program:
         if t[a] == "...":
             a += 1
         if t[a] == "[":
-            return [g for x, y in s.args(a)[:30] for g in self.middleware(f, x, y, level, depth + 1)]
+            return [g for x, y in s.args(a)[:30] for g in self.middleware(f, x, y, level, depth + 1, fw)]
         fn = f.function_at(a)
         if fn:
-            inner = [g for g in body_guards(s, fn.a, fn.b)]
-            return [Guard(f"inline function ({inner[0].name})", level, "auth")] if inner else [Guard("inline function", level, "other")]
+            verdict = self.judge.judge(self.body(fn, self.mode(fn, fw)))
+            shown = f"inline function ({verdict.why})" if verdict.protects else "inline function"
+            return [guard(self.res, shown, level, "inline", verdict)]
         name, j = s.dotted(a)
         if not name:
             return []
@@ -515,18 +554,20 @@ class Program:
         if t[j] == "(":
             words = [t[x] for x, y in s.args(j)[:4] if y - x == 1 and k[x] == "s"]
             shown = f"{name}({', '.join(words)})"
-        kind = kind_of(name)
-        if kind == "other" and "." not in name and t[j] != "(":
+        fn = self.function_of(f, a, b)
+        if fn:
+            return [guard(self.res, shown, level, name, self.judge.judge(self.body(fn, self.mode(fn, fw))))]
+        if "." not in name and t[j] != "(" and (kind_of(name) in ("other", "unknown") or name in f.values and t[f.values[name][0]] == "["):
             row = f.values.get(name)
-            if row and row[0] != a and not f.function_at(row[0]):
-                inner = self.middleware(f, *row, level, depth + 1)
+            if row and row[0] != a:
+                inner = self.middleware(f, *row, level, depth + 1, fw)
                 if any(g.kind != "other" for g in inner):
-                    return [Guard(f"{name} = {g.name}", level, g.kind) for g in inner if g.kind != "other"]
-            if row and f.function_at(row[0]) or name in f.functions:
-                fn = f.function_at(row[0]) if row and f.function_at(row[0]) else f.functions[name]
-                if body_guards(s, fn.a, fn.b):
-                    return [Guard(shown, level, "auth")]
-        return [Guard.of(shown, level, kind)]
+                    return [replace(g, name=clip(f"{name} = {g.name}", 120)) for g in inner if g.kind != "other"]
+        return [guard(self.res, shown, level, name, None)]
+
+    def mode(self, fn, fw: str) -> str:
+        """A Fastify hook without ``done`` lets the request go on by returning."""
+        return "falls" if fw == "fastify" and len(fn.params) < 3 else "next"
 
     def handler(self, f: JsFile, a: int, b: int, depth: int = 0) -> tuple:
         """``(name, file, body range or None)`` of a handler expression; wrappers such as asyncHandler(fn) are opened."""
@@ -588,11 +629,11 @@ class Program:
                     guards += self.middleware(f, x, y, "route")
             name, where, body = self.handler(f, a, b)
             if body:
-                guards += body_guards(where.src, *body)
+                guards += self.judge.handler(Body(where.src, *body, ref=where))
                 params = self.body_params(where, body)
         for rng in paths[:50]:
             path = None if s.k[rng[0]] == "r" else self.tree.string(s, *rng)
-            node.ends.append(Endpoint(methods, path, name, s, at, guards, params, text or s.raw(*rng)))
+            node.ends.append(Endpoint(methods, path, name, s, at, guards, params, text or s.raw(*rng), body=(where.src, *body) if body else None))
 
     # ── calls ────────────────────────────────────────────────────────────────
 
@@ -706,7 +747,7 @@ class Program:
         elif x == "route" and args:
             chain[close] = (node, args[0], [])
         elif x == "addHook" and len(args) == 2 and t[args[0][0]] in _HOOKS:
-            node.use(i, self.middleware(f, *args[1], "app" if node.root else "router"), "all")
+            node.use(i, self.middleware(f, *args[1], "app" if node.root else "router", fw=node.fw), "all")
         elif x in ("use", "register"):
             self._use(f, node, args, i)
 
@@ -718,7 +759,7 @@ class Program:
         for hook in sorted(_HOOKS):
             got = self.option(f, rng, hook)
             if got:
-                guards += self.middleware(f, *got, "route")
+                guards += self.middleware(f, *got, "route", fw="fastify")
         return guards, self.option(f, rng, "handler")
 
     def _fastify_route(self, f: JsFile, node: Node, rng: tuple, i: int) -> None:

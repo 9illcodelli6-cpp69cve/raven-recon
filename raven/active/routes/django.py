@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import re
 
-from .model import ANY, Guard, Node, Result, Endpoint, body_guards, kind_of
+from .behaviour import guard
+from .model import ANY, Guard, Node, Result, Endpoint, kind_of
 from .python import PyProgram, statement_end
 
 _PATHS = frozenset(("path", "re_path", "url"))
@@ -71,18 +72,25 @@ class Django:
     def settings(self) -> str:
         """ROOT_URLCONF's file; reads the default permissions and login middleware on the way."""
         root = ""
-        for s in self.tree.find("py", r"\b(?:ROOT_URLCONF|DEFAULT_PERMISSION_CLASSES|LoginRequiredMiddleware)\b"):
+        for s in self.tree.find("py", r"\b(?:ROOT_URLCONF|DEFAULT_PERMISSION_CLASSES|MIDDLEWARE)\b"):
             for i in range(s.n):
                 if s.t[i] == "ROOT_URLCONF" and s.t[i + 1] == "=" and s.k[i + 2] == "s":
                     root = self.tree.python_module(s.t[i + 2], s.name) or root
                 elif s.t[i] == "DEFAULT_PERMISSION_CLASSES" and s.k[i] == "s":
                     j = i + 2 if s.t[i + 2] in ("[", "(") else -1
-                    self.defaults = [Guard.of(s.t[x].rpartition(".")[2], "app") for x in range(j, s.end(j)) if s.k[x] == "s"] if j > 0 else []
-                elif s.k[i] == "s" and s.t[i].endswith("LoginRequiredMiddleware"):
-                    self.login = [Guard("LoginRequiredMiddleware", "app", "auth")]
+                    self.defaults = [self.named(s.t[x], "bool") for x in range(j, s.end(j)) if s.k[x] == "s"] if j > 0 else []
+                elif s.t[i] == "MIDDLEWARE" and s.t[i + 1] in ("=", "+=") and s.t[i + 2] in ("[", "("):
+                    got = [self.named(s.t[x], "middleware") for x in range(i + 2, s.end(i + 2)) if s.k[x] == "s" and not s.t[x].startswith("django.") or s.t[x].endswith("LoginRequiredMiddleware")]
+                    self.login = self.login + [g for g in got if g.protects]
         return root
 
     login: list = []
+
+    def named(self, dotted: str, mode: str) -> Guard:
+        """Guard of a class that the settings name by its path."""
+        module, _, last = dotted.rpartition(".")
+        file = self.tree.python_module(module)
+        return guard(self.res, last, "app", last, self.prog.verdict(self.prog.file(file), last, mode) if file else None)
 
     def run(self) -> list:
         root = self.settings()
@@ -159,7 +167,7 @@ class Django:
             return
         guards = []
         while name and s.t[j] == "(" and not name.endswith(".as_view"):      # login_required(view)
-            guards.append(Guard.of(name + "()", "route", kind_of(name)))
+            guards.append(guard(self.res, name + "()", "route", name, self.prog.verdict(f, name)))
             inner = s.args(j)
             if not inner:
                 break
@@ -207,11 +215,10 @@ class Django:
         s = d.src
         methods, generic, mixins = {}, (), []
         got = d.attr("permission_classes")
-        perms = [Guard.of(s.raw(a, b), "class") for a, b in s.args(got[0])] if got and s.t[got[0]] in ("[", "(") else [] if got else None
+        perms = self.allowed(f, s, s.args(got[0]), "class") if got and s.t[got[0]] in ("[", "(") else [] if got else None
         for base in d.bases[:12] if depth < 8 else ():
             generic += _generic(base)
-            if kind_of(base) in ("auth", "role") and not base.endswith("APIView"):
-                mixins.append(Guard.of(base, "class"))
+            mixins += self.prog.mixin(f, base)
             up = self.prog.definition(f, base)
             if up and up.is_class and up is not d:
                 m, g, more, has = self.class_info(up, depth + 1)
@@ -223,6 +230,16 @@ class Django:
         if "get_permissions" in d.members():
             perms = [Guard("get_permissions() decides per action", "class", "auth")]
         return methods, self.prog.decorator_guards(f, d.decos, "class") + mixins, tuple(dict.fromkeys(generic)), perms
+
+    def allowed(self, f, s, rows: list, level: str) -> list:
+        """Permission classes, also combined as ``IsAdmin | IsOwner``."""
+        out = []
+        for a, b in rows:
+            names = [n for n in (s.dotted(x)[0] for x, _ in s.split(a, b, "|")) if n]
+            got = [guard(self.res, s.raw(a, b), level, n, self.prog.verdict(f, n, "bool")) for n in names]
+            # one open side of an "or" opens the whole
+            out += [next((g for g in got if not g.protects), got[0])] if got else []
+        return out
 
     def rest(self, d, depth: int = 0) -> bool:
         """Whether a class is a DRF view, so the default permissions apply."""
@@ -254,8 +271,9 @@ class Django:
             rows = [(v, methods.get(n)) for v, n in mapping] or [(_VERBS[n], m) for n, m in methods.items() if n in _VERBS]
             rows += [(v, None) for v in generic if v not in {r[0] for r in rows}] if not mapping else []
             for verb, m in rows or [(ANY, None)]:
-                extra = self.prog.decorator_guards(self.prog.file(m.src.name), m.decos) + body_guards(m.src, m.a, m.b) if m else []
-                node.ends.append(Endpoint((verb,), path, f"{d.name}.{m.name}" if m else d.name, s, at, guards + extra, self.prog._reads(m) if m else [], text, group))
+                extra = self.prog.decorator_guards(self.prog.file(m.src.name), m.decos) + self.prog.judge.handler(self.prog.body(m)) if m else []
+                node.ends.append(Endpoint((verb,), path, f"{d.name}.{m.name}" if m else d.name, s, at, guards + extra, self.prog._reads(m) if m else [], text, group,
+                                          body=(m.src, m.a, m.b) if m else None))
             return
         verbs: tuple = ()
         decos = []
@@ -263,7 +281,7 @@ class Django:
             last, paren = deco[0].rpartition(".")[2], deco[1]
             if last == "permission_classes" and paren >= 0:
                 a = paren + 1
-                guards = guards + [Guard.of(src.raw(x, y), "route") for x, y in (src.args(a) if src.t[a] in ("[", "(") else src.args(paren))]
+                guards = guards + self.allowed(file, src, src.args(a) if src.t[a] in ("[", "(") else src.args(paren), "route")
             elif last in ("api_view", "require_http_methods") and paren >= 0:
                 verbs = tuple(dict.fromkeys(src.t[x].upper() for x in range(paren, src.end(paren)) if src.k[x] == "s")) or ("GET",)
             elif last in ("require_POST", "require_GET", "require_safe"):
@@ -272,8 +290,8 @@ class Django:
                 decos.append(deco)
         if any(x[0].rpartition(".")[2] == "api_view" for x in d.decos) and not any(x[0].rpartition(".")[2] == "permission_classes" for x in d.decos):
             guards = guards + self.defaults
-        guards = guards + self.prog.decorator_guards(file, decos) + body_guards(src, d.a, d.b)
-        node.ends.append(Endpoint(verbs or self._compared(d), path, d.name, s, at, guards, self.prog._reads(d), text))
+        guards = guards + self.prog.decorator_guards(file, decos) + self.prog.judge.handler(self.prog.body(d))
+        node.ends.append(Endpoint(verbs or self._compared(d), path, d.name, s, at, guards, self.prog._reads(d), text, body=(src, d.a, d.b)))
 
     def _compared(self, d) -> tuple:
         """Methods a function view compares ``request.method`` with."""
@@ -352,10 +370,11 @@ class Django:
                 for deco in m.decos:
                     got = m.src.named_arg(deco[1], ("permission_classes",))
                     if got:
-                        override = fixed + [Guard.of(m.src.raw(a, b), "route") for a, b in m.src.args(got[0])]
-                extra = self.prog.decorator_guards(file, [x for x in m.decos if not x[0].endswith("action")]) + body_guards(m.src, m.a, m.b)
+                        override = fixed + self.allowed(file, m.src, m.src.args(got[0]), "route")
+                extra = self.prog.decorator_guards(file, [x for x in m.decos if not x[0].endswith("action")]) + self.prog.judge.handler(self.prog.body(m))
             src, line = (m.src, m.at) if m else (s, at)
-            node.ends.append(Endpoint((verb,), None if base is None else base + tail + slash, f"{d.name}.{name}", src, line, override + extra, self.prog._reads(m) if m else [], str(prefix), group, order=at))
+            node.ends.append(Endpoint((verb,), None if base is None else base + tail + slash, f"{d.name}.{name}", src, line, override + extra, self.prog._reads(m) if m else [], str(prefix), group, order=at,
+                                      body=(m.src, m.a, m.b) if m else None))
 
         for a in _VIEWSET:
             if a in actions:

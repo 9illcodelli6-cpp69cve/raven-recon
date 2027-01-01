@@ -1,7 +1,9 @@
 """NestJS controllers: decorators of the class and the method, global prefix and global guards."""
 from __future__ import annotations
 
-from .model import ANY, METHODS, Endpoint, Guard, Node, Result, body_guards, kind_of, type_name
+from .behaviour import Body, guard
+from .js import Function, Program
+from .model import ANY, METHODS, Endpoint, Guard, Node, Result, kind_of, type_name
 
 _VERBS = {m.capitalize(): (m,) for m in METHODS} | {"All": (ANY,), "Sse": ("GET",)}
 _IN = {"Param": "path", "Query": "query", "Body": "body", "Headers": "header"}
@@ -10,13 +12,59 @@ _SKIP = frozenset("export default abstract public private protected async static
 _QUIET = ("Api", "Http", "Use", "Header", "Render", "Redirect", "Version", "Is", "Cache")
 
 
-def guards_of(src, decos: list, level: str) -> list:
+def guard_class(prog: Program, src, a: int, b: int, level: str, depth: int = 0) -> Guard:
+    """A guard given to ``UseGuards``: what its ``canActivate`` returns decides, then its name."""
+    f = prog.file(src.name)
+    a += src.t[a] == "new"
+    name, j = src.dotted(a)
+    shown = src.raw(a, b)
+    got = prog.value(f, a, j) if name else None
+    if isinstance(got, tuple) and got[0] == "class" and got[1]:
+        file, cls = got[1], got[2]
+        fn = file.functions.get(f"{cls}.canActivate")
+        if fn:
+            return guard(prog.res, shown, level, name, prog.judge.judge(prog.body(fn, "bool")))
+        s = file.src
+        brace = next((x for x, n in file.classes.items() if n == cls), -1)
+        up = next((x + 1 for x in range(max(brace - 30, 0), brace) if s.t[x] == "extends"), -1)
+        if up > 0 and depth < 6:                     # class JwtAuthGuard extends AuthGuard("jwt") {}
+            base = guard_class(prog, s, up, brace, level, depth + 1)
+            return Guard(shown, level, base.kind, base.by, f"extends {base.name}", base.at)
+    return guard(prog.res, shown, level, name, None)
+
+
+def decorator(prog: Program, src, at: int, name: str, level: str, depth: int = 0):
+    """Guards behind a decorator of the project, or None when its code is not in the tree: ``Auth = () =>
+    applyDecorators(UseGuards(X))``. One that only stores metadata guards nothing by itself."""
+    fn = prog.value(prog.file(src.name), at, src.dotted(at)[1])
+    if not isinstance(fn, Function) or depth > 3:
+        return None
+    s, out, known = fn.file.src, [], False
+    for i in range(fn.a, min(fn.b, fn.a + 1000)):
+        if s.t[i] == "UseGuards" and s.t[i + 1] == "(":
+            out += [guard_class(prog, s, a, b, level) for a, b in s.args(i + 1)]
+            known = True
+        elif s.t[i] == "SetMetadata":
+            known = True
+    if known and not out and kind_of(name) in ("auth", "role"):
+        out.append(Guard("@" + name, level, "other", "metadata", "it only stores metadata; a guard has to read it", f"{s.name}:{s.line(fn.a)}"))
+    elif known and not out:
+        return None
+    return out if known else None
+
+
+def guards_of(prog: Program, src, decos: list, level: str) -> list:
     out = []
-    for name, paren, _ in decos:
+    for name, paren, at in decos:
         if name == "UseGuards" and paren >= 0:
-            out += [Guard.of(src.raw(a, b), level, kind_of(src.raw(a, b).split("(")[0].removeprefix("new "))) for a, b in src.args(paren)]
+            out += [guard_class(prog, src, a, b, level) for a, b in src.args(paren)]
         elif not name.startswith(_QUIET) and name not in _VERBS:
             kind = kind_of(name)
+            inside = decorator(prog, src, at + 1, name, level) if paren >= 0 else None
+            if inside is not None:
+                shown = f"@{name}({', '.join(src.raw(a, b, 40) for a, b in src.args(paren)[:4])})"
+                out += [Guard(shown if g.by == "metadata" else f"@{name}: {g.name}", g.level, g.kind, g.by, g.why, g.at) for g in inside]
+                continue
             if kind != "other":
                 shown = f"@{name}({', '.join(src.raw(a, b, 40) for a, b in src.args(paren)[:4])})" if paren >= 0 else "@" + name
                 out.append(Guard.of(shown, level, kind))
@@ -77,8 +125,19 @@ def _params(tree, s, paren: int, cache: dict) -> list:
     return out
 
 
+def _model(s, paren: int) -> str:
+    """Type of the ``@Body()`` parameter."""
+    for a, b in s.args(paren)[:40]:
+        decos, j = s.decorators(a)
+        if any(d[0] == "Body" for d in decos):
+            colon = next((x for x in range(j, b) if s.t[x] == ":"), -1)
+            return s.t[colon + 1] if colon > 0 else ""
+    return ""
+
+
 def extract(tree, res: Result) -> list:
     root = None
+    prog = Program(tree, res)
     cache: dict = {}
     nodes: list = []
     for s in tree.find("js", r"\b(?:APP_GUARD|useGlobalGuards|setGlobalPrefix|enableVersioning)\b"):
@@ -89,11 +148,11 @@ def extract(tree, res: Result) -> list:
                 if len(s.args(i + 1)) > 1:
                     res.note("nestjs: setGlobalPrefix excludes some routes; those are listed with the prefix")
             elif s.t[i] == "useGlobalGuards" and s.t[i + 1] == "(":
-                root.use(0, [Guard.of(s.raw(a + (s.t[a] == "new"), b), "app") for a, b in s.args(i + 1)], "all")
+                root.use(0, [guard_class(prog, s, a, b, "app") for a, b in s.args(i + 1)], "all")
             elif s.t[i] == "APP_GUARD" and s.up[i] >= 0 and s.t[s.up[i]] == "{":
                 for a, b in s.args(s.up[i]):
                     if s.t[a] in ("useClass", "useExisting", "useFactory") and s.t[a + 1] == ":":
-                        root.use(0, [Guard.of(s.raw(a + 2, b), "app")], "all")
+                        root.use(0, [guard_class(prog, s, a + 2, b, "app")], "all")
             elif s.t[i] == "enableVersioning":
                 res.note("nestjs: versioning is on; a version set on a controller is added as /v<version>, which is right for URI versioning only")
     versioned = any("versioning is on" in n for n in res.notes)
@@ -116,7 +175,7 @@ def extract(tree, res: Result) -> list:
             brace = j + 1
             while brace < j + 80 and s.t[brace] not in ("{", ""):
                 brace += 1
-            _controller(tree, res, s, ctrl, decos, s.t[j + 1], brace, root, nodes, cache, versioned)
+            _controller(tree, prog, s, ctrl, decos, s.t[j + 1], brace, root, nodes, cache, versioned)
             i = brace + 1 if s.t[brace] != "{" else s.end(brace)
     return ([root] if root and nodes else []) + nodes
 
@@ -129,7 +188,7 @@ def _paths(tree, s, rng) -> list:
     return [tree.string(s, *r) for r in s.args(rng[0])] if s.t[rng[0]] == "[" else [tree.string(s, *rng)]
 
 
-def _controller(tree, res, s, ctrl, decos, name, brace, root, nodes, cache, versioned) -> None:
+def _controller(tree, prog, s, ctrl, decos, name, brace, root, nodes, cache, versioned) -> None:
     args = s.args(ctrl[1]) if ctrl[1] >= 0 else []
     prefixes, version = [""], ""
     if args and s.t[args[0][0]] == "{":
@@ -138,7 +197,8 @@ def _controller(tree, res, s, ctrl, decos, name, brace, root, nodes, cache, vers
         version = tree.string(s, *ver) if ver else ""
     elif args:
         prefixes = _paths(tree, s, args[0])
-    own = guards_of(s, decos, "class")
+    own = guards_of(prog, s, decos, "class")
+    roots = [g for _, _, _, gs in root.uses for g in gs] if root else []
     made = []
     for prefix in prefixes[:20]:
         if version and versioned:
@@ -161,13 +221,18 @@ def _controller(tree, res, s, ctrl, decos, name, brace, root, nodes, cache, vers
         body = s.end(j + 1) + 1
         while body < end and s.t[body] not in ("{", ";", "@"):
             body = s.skip_generic(body) if s.t[body] == "<" and s.skip_generic(body) > body else body + 1
-        inner = body_guards(s, body + 1, s.end(body)) if s.t[body] == "{" else []
+        inner = prog.judge.handler(Body(s, body + 1, s.end(body), mode="falls", ref=prog.file(s.name))) if s.t[body] == "{" else []
+        route = guards_of(prog, s, decos, "route")
+        mine = own + route
+        if any(g.protects for g in roots + mine):    # a guard is there that can read @Roles(...)
+            mine = [Guard(g.name, g.level, "role", "name", "metadata, read by a guard") if g.by == "metadata" else g for g in mine]
         for deco, paren, at in decos:
             if deco not in _VERBS:
                 continue
             rows = s.args(paren) if paren >= 0 else []
             for path in _paths(tree, s, rows[0]) if rows else [""]:
                 for node in made:
-                    node.ends.append(Endpoint(_VERBS[deco], path, f"{name}.{s.t[j]}", s, at, own + guards_of(s, decos, "route") + inner,
-                                              _params(tree, s, j + 1, cache), s.raw(*rows[0]) if rows else "", f"{s.name}:{name}"))
+                    node.ends.append(Endpoint(_VERBS[deco], path, f"{name}.{s.t[j]}", s, at, mine + inner,
+                                              _params(tree, s, j + 1, cache), s.raw(*rows[0]) if rows else "", f"{s.name}:{name}",
+                                              body=(s, body + 1, s.end(body)) if s.t[body] == "{" else None, model=_model(s, j + 1)))
         i = s.end(body) + 1 if s.t[body] == "{" else i

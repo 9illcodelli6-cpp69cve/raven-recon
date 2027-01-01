@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, lru_cache
 
 from ...analyzers.base import clip
 
@@ -24,10 +24,16 @@ _AUTH = frozenset("""auth authn authz authenticate authenticated authentication 
     protected secured admin superuser can policy policies sanctum loggedin logged signedin signed principal claims credentials granted
     authority authorities gate pundit cancan doorkeeper""".split())
 _ROLE = frozenset("admin role roles permission permissions perm perms superuser staff acl rbac abac can policy policies authority authorities "
-                  "granted scope scopes owner gate".split())
+                  "granted scope scopes owner ownership gate".split())
 _ASK = frozenset("require required requires ensure check verify verified validate must is has need needs only assert valid current enforce".split())
-_WHO = frozenset("user session token member owner scope scopes login account tenant access signature staff identity logged key".split())
-_NOT = frozenset("""optional csrf xsrf forgery cors rate limit limiter limits throttle throttler throttling captcha recaptcha redirect already not no
+_WHO = frozenset("user session token member owner ownership scope scopes login account access signature staff identity logged key".split())
+# "validateUser" may check a login or the fields of a form: only its body can tell.
+_VAGUE = (frozenset("check verify verified validate valid assert".split()), frozenset("user member account identity".split()))
+_FIELDS = frozenset("input body payload schema params form data field fields format dto query id ids name profile".split())
+_CSRF = frozenset("csrf xsrf forgery nonce".split())
+_TENANT = frozenset("tenant tenancy org organization organisation workspace".split())
+_BINDS = frozenset("with scope scoped set ensure require check verify resolve current same belongs identify initialize guard middleware by".split())
+_NOT = frozenset("""optional exempt disable disabled cors rate limit limiter limits throttle throttler throttling captcha recaptcha redirect already not no
     helmet log logs logger logging cache cached headers content sign generate create issue encode register registration compress attempts
     routes router unauthorized unauthenticated exists email password""".split())
 _PUBLIC = re.compile(r"allow_?any|allow_?anonymous|permit_?all|anonymous_?allowed|is_?public|^public|skip_?auth|no_?auth|unauthenticated|login_?exempt|^anon", re.I)
@@ -40,18 +46,28 @@ _DENIALS = frozenset("Unauthorized Forbidden UnauthorizedError ForbiddenError Un
                      "HTTP_401_UNAUTHORIZED HTTP_403_FORBIDDEN Forbid denyAccessUnlessGranted is_authenticated isAuthenticated".split())
 
 
+@lru_cache(maxsize=8192)
+def words_of(name: str) -> frozenset:
+    """Lower-case words of a camelCase or snake_case name."""
+    return frozenset(w.lower() for w in _WORDS.findall(name[:200]))
+
+
 def kind_of(name: str) -> str:
-    """What a middleware, decorator or type called ``name`` does: ``role``, ``auth``, ``public`` or ``other``."""
+    """What a middleware, decorator or type called ``name`` seems to do: ``role``, ``auth``, ``public``, ``csrf``, ``tenant``,
+    ``unknown`` (the name fits a login check as well as a form check) or ``other``. Its body decides, when it can be read."""
     name = name[:200]
-    words = [w.lower() for w in _WORDS.findall(name)]
-    have = set(words)
+    have = words_of(name)
     if _PUBLIC.search(name.rpartition(".")[2]):
         return "public"
     if have & _NOT or "api" in have and have <= {"api", "view", "controller"}:
         return "other"
+    if have & _CSRF:
+        return "csrf"
     pair = have & _ASK and have & _WHO or {"api", "key"} <= have or {"server", "session"} <= have or {"log", "in"} <= have or {"signed", "in"} <= have
     if not (have & _AUTH or pair):
-        return "other"
+        return "tenant" if have & _TENANT and have & _BINDS else "other"
+    if not have & _AUTH and have & _ASK <= _VAGUE[0] and have & _WHO and have & _WHO <= _VAGUE[1]:
+        return "other" if have & _FIELDS else "unknown"
     return "role" if have & _ROLE else "auth"
 
 
@@ -61,7 +77,10 @@ class Guard:
 
     name: str
     level: str = "route"            # route | handler | router | class | app
-    kind: str = ""                  # auth | role | public | denial | other
+    kind: str = ""                  # auth | role | public | denial | csrf | tenant | unknown | other
+    by: str = ""                    # "body" when its code was read, "name" when only its name speaks for it
+    why: str = ""
+    at: str = ""                    # "file:line" of its body
 
     @staticmethod
     def of(name: str, level: str = "route", kind: str = "") -> "Guard":
@@ -72,10 +91,17 @@ class Guard:
     def protects(self) -> bool:
         return self.kind in ("auth", "role", "denial")
 
+    def to_dict(self) -> dict:
+        row = {"name": self.name, "level": self.level, "kind": self.kind}
+        row.update({k: clip(v, 300) for k, v in (("by", self.by), ("why", self.why), ("at", self.at)) if v})
+        return row
 
-def body_guards(src, a: int, b: int) -> list:
-    """Authentication or authorisation that a handler body (tokens ``a`` to ``b``) does itself."""
+
+def body_guards(src, a: int, b: int, look=None) -> list:
+    """Authentication or authorisation that a handler body (tokens ``a`` to ``b``) does itself. ``look(token index)``
+    gives the verdict about a helper of the project that is called there, or None: it outweighs the helper's name."""
     found: dict = {}
+    looks = 60
     t, k = src.t, src.k
     for i in range(a, min(b, a + 6000)):
         x = t[i]
@@ -87,6 +113,13 @@ def body_guards(src, a: int, b: int) -> list:
                 found.setdefault("denial", Guard(x, "handler", "denial"))
             elif (t[i + 1] == "(" or src.lang == "rb" and (src.first[i] or x[-1] == "?")) and len(x) < 80:
                 name = src.before(i)[0]
+                verdict = look(i) if look and looks > 0 else None
+                if verdict is not None:
+                    looks -= 1
+                    if verdict.protects:
+                        found.setdefault(name, Guard(clip(name, 80) + "()", "handler", verdict.kind, verdict.by, verdict.why, verdict.at))
+                    if verdict.kind != "unknown":
+                        continue
                 words = {w.lower() for w in _WORDS.findall(name)}
                 kind = "auth" if src.lang == "js" and x in _JS_SESSION else kind_of(name)
                 if kind != "other" and x != name and x not in _JS_SESSION and kind_of(x) == "other" and not {w.lower() for w in _WORDS.findall(x)} & _BODY_ASK:
@@ -209,6 +242,9 @@ class Route:
     mounted: bool = True            # False: where the router is mounted was not found, so the prefix is unknown
     action: bool = False            # a Next.js server action: no address of its own
     blind: str = ""                 # why a missing guard says nothing, e.g. the controller is not in the tree
+    body: tuple = None              # (src, first token, end) of the handler
+    model: str = ""                 # name of the type the request body is read into
+    binds: dict = None              # mass-assignment hint, see ``schemas``
 
     @property
     def public(self) -> bool:
@@ -219,6 +255,15 @@ class Route:
     def protected(self) -> bool:
         return bool(self.effective)
 
+    @property
+    def state(self) -> str:
+        """``guarded``, ``public`` (declared so), ``open``, or ``unknown`` when something that may be a guard could not be judged."""
+        if self.protected:
+            return "guarded"
+        if self.public:
+            return "public"
+        return "unknown" if self.blind or any(g.kind == "unknown" for g in self.guards) else "open"
+
     @cached_property
     def effective(self) -> list:
         """Guards that apply: an "allow anonymous" marker lifts those of its own and of wider levels."""
@@ -228,8 +273,10 @@ class Route:
 
     def to_dict(self) -> dict:
         row = {"framework": self.framework, "method": self.method, "path": self.path, "handler": self.handler, "file": self.file,
-               "line": self.line, "params": self.params, "guards": [{"name": g.name, "level": g.level, "kind": g.kind} for g in self.guards if g.kind != "other"],
-               "middleware": [g.name for g in self.guards if g.kind == "other"], "guarded": self.protected, "group": self.group}
+               "line": self.line, "params": self.params, "guards": [g.to_dict() for g in self.guards if g.kind != "other"],
+               "middleware": [g.name for g in self.guards if g.kind == "other"], "guarded": self.protected, "state": self.state, "group": self.group}
+        if self.binds:
+            row["mass_assignment"] = self.binds
         row.update({"mounted": False} if not self.mounted else {}, **({"guards_unknown": self.blind} if self.blind else {}))
         return row
 
@@ -242,6 +289,9 @@ class Result:
     unresolved: list = field(default_factory=list)      # {framework, file, line, text, reason}
     notes: list = field(default_factory=list)
     hints: list = field(default_factory=list)           # extra leads found while reading: (kind, route or None, text, file, line)
+    found: list = field(default_factory=list)           # leads of the extractors: (kind, severity, title, evidence, file, line, label)
+    flaws: dict = field(default_factory=dict)           # "file:line" of a guard body -> (name, why, flaw): named like a guard, but none
+    missed: list = field(default_factory=list)          # {file, line, text}: looks like a registration, was not understood
     dropped: int = 0
     _seen: set = field(default_factory=set)
 
@@ -267,6 +317,11 @@ class Result:
         else:
             self.dropped += 1
 
+    def lead(self, kind: str, severity: str, title: str, evidence: str, src, i: int, label: str) -> None:
+        row = (kind, severity, title, evidence, src.name, src.line(i), label)
+        if row not in self.found and len(self.found) < 2000:
+            self.found.append(row)
+
     def note(self, text: str) -> None:
         if text not in self.notes and len(self.notes) < 200:
             self.notes.append(text)
@@ -285,6 +340,8 @@ class Endpoint:
     group: str = ""
     order: int = -1                 # position in the router; the token index unless set
     blind: str = ""
+    body: tuple = None
+    model: str = ""
 
 
 class Node:
@@ -384,7 +441,7 @@ def compose(nodes: list, res: Result) -> None:
                 cover = guards + node.cover(order, join("/", e.path)) + e.guards
                 for method in e.methods:
                     res.add(Route(node.fw, method, path, e.handler, e.src.name, e.src.line(e.at), [dict(p) for p in params], list(cover),
-                                  e.group or f"{node.src.name}:{node.label}", mounted, blind=e.blind))
+                                  e.group or f"{node.src.name}:{node.label}", mounted, blind=e.blind, body=e.body, model=e.model))
             if depth >= MAX_DEPTH:
                 continue
             for order, child, at, extra, replace in reversed(node.mounts):

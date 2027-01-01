@@ -111,7 +111,7 @@ module.exports = function (app) {
   app.get("/old/:name", function (req, res) { res.send(req.params.name); });
 };
 ''',
-    "src/middleware/auth.ts": "export function requireAuth(req, res, next) { next(); }\nexport const loginLimiter = rateLimit({});\n",
+    "src/middleware/auth.ts": "export function requireAuth(req, res, next) { if (!req.user) return res.status(401).end(); next(); }\nexport const loginLimiter = rateLimit({});\n",
     "src/app.test.ts": 'import app from "./app"; app.get("/only-in-test", h);',
     "node_modules/x/index.js": 'const app = require("express")(); app.get("/dependency", h);',
 }
@@ -1295,7 +1295,7 @@ def test_lexer_strings_comments_and_lines():
 @pytest.mark.parametrize("name,kind", [
     ("requireAuth", "auth"), ("isAdmin", "role"), ("JWTMiddleware", "auth"), ("passport.authenticate", "auth"), ("get_current_user", "auth"), ("ensureLoggedIn", "auth"),
     ("login_required", "auth"), ("check_permissions", "role"), ("verifyToken", "auth"), ("apiKeyAuth", "auth"), ("authenticate_user!", "auth"), ("AllowAny", "public"),
-    ("PermitAll", "public"), ("csrfProtection", "other"), ("authLimiter", "other"), ("validateBody", "other"), ("optionalAuth", "other"), ("verifyCsrfToken", "other"),
+    ("PermitAll", "public"), ("csrfProtection", "csrf"), ("authLimiter", "other"), ("validateBody", "other"), ("optionalAuth", "other"), ("verifyCsrfToken", "csrf"),
     ("get_db", "other"), ("author", "other"), ("loadUser", "other"), ("bodyParser.json", "other"), ("AuthorsController", "other"), ("redirectIfAuthenticated", "other")])
 def test_guard_names(name, kind):
     assert kind_of(name) == kind

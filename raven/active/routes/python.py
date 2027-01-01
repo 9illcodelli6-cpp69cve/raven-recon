@@ -5,13 +5,17 @@ import posixpath
 import re
 from bisect import bisect_right
 
-from .model import METHODS, Endpoint, Guard, Node, Result, Scopes, body_guards, kind_of
+from ...analyzers.base import clip
+from .behaviour import Body, Judge, guard
+from .model import METHODS, Endpoint, Guard, Node, Result, Scopes, kind_of
 
 _ASSIGNED = re.compile(r"^(\w{1,100})[ \t]*(?::[^=\n]{1,100})?=", re.M)
 _VERBS = {m.lower(): (m,) for m in METHODS}
 _MAKERS = {"Flask": ("flask", True), "Blueprint": ("flask", False), "APIBlueprint": ("flask", False), "FastAPI": ("fastapi", True), "APIRouter": ("fastapi", False),
            "Api": ("restful", False), "Namespace": ("restful", False), "APIFlask": ("flask", True), "Quart": ("flask", True)}
 _PARAMS = {"app": "", "api": "", "bp": "flask", "blueprint": "flask", "router": "fastapi"}
+# The method of a class that decides, per use: a permission class, a view's base class, a middleware.
+_METHODS_OF = {"bool": ("has_permission", "has_object_permission"), "mixin": ("test_func", "dispatch"), "middleware": ("process_request", "process_view", "__call__")}
 _WHERE = {"Path": "path", "Query": "query", "Body": "body", "Header": "header", "Form": "body", "Cookie": "cookie", "File": "body"}
 _SIMPLE = {"int": "integer", "float": "number", "bool": "boolean", "str": "string", "UUID": "uuid", "date": "date", "datetime": "string", "Decimal": "number"}
 
@@ -182,6 +186,41 @@ class PyProgram:
         self.tree, self.res = tree, res
         self.files: dict = {}
         self.nodes: list = []
+        self.judge = Judge(self.resolve)
+
+    def body(self, d: Def, mode: str = "next") -> Body:
+        return Body(d.src, d.a, d.b, tuple(p[0] for p in d.params()), mode, self.file(d.src.name), d.name)
+
+    def resolve(self, body: Body, i: int, first: int):
+        name, _ = body.src.before(i)
+        if body.ref is None or not name:
+            return None
+        if name.startswith("self."):
+            owner = next((c for c in body.ref.defs.values() if c.is_class and c.a <= body.a < c.b), None)
+            d = self.member(owner, name[5:]) if owner else None
+        else:
+            d = self.definition(body.ref, name)
+        return self.body(d, "falls") if d and not d.is_class else None
+
+    def member(self, d: Def, name: str, depth: int = 0):
+        """A method of a class or of its parents in the tree."""
+        if name in d.members():
+            return d.members()[name]
+        f = self.file(d.src.name)
+        for base in d.bases[:12] if depth < 8 else ():
+            up = self.definition(f, base)
+            got = self.member(up, name, depth + 1) if up and up.is_class and up is not d else None
+            if got:
+                return got
+        return None
+
+    def verdict(self, f: PyFile, name: str, mode: str = "next"):
+        """What a decorator (``next``), a dependency (``falls``) or a permission class (``bool``) does; None when it is not in the tree."""
+        d = self.definition(f, name) if name else None
+        if d and d.is_class:
+            d = next((m for n in _METHODS_OF.get(mode, ("__call__",)) for m in [self.member(d, n)] if m), None)
+            mode = {"test_func": "bool", "dispatch": "next", "__call__": "falls" if mode == "falls" else "next", "process_request": "falls", "process_view": "falls"}.get(d.name, mode) if d else mode
+        return self.judge.judge(self.body(d, mode)) if d else None
 
     def file(self, name: str):
         if not name:
@@ -319,18 +358,16 @@ class PyProgram:
                 name, j = s.dotted(x)
                 if not name:
                     continue
-                kind = kind_of(name)
-                if kind == "other" and depth < 4:
-                    d = self.definition(f, name)
-                    if d and not d.is_class and self._checks(d, depth + 1):
-                        kind = "auth"
-                out.append(Guard.of(s.raw(x, y), level, kind))
+                verdict = self.verdict(f, name, "falls")
+                if verdict is not None and not verdict.protects and depth < 4:
+                    d = self.definition(f, name)     # get_service(user = Depends(get_current_user))
+                    d = self.member(d, "__call__") or self.member(d, "__init__") if d and d.is_class else d
+                    inner = [g for g in self.depends(self.file(d.src.name), d.paren, d.src.end(d.paren), level, depth + 1) if g.protects] if d and d.paren >= 0 else []
+                    if inner:
+                        out.append(Guard(clip(s.raw(x, y), 120), level, inner[0].kind, inner[0].by, f"depends on {inner[0].name}", inner[0].at))
+                        continue
+                out.append(guard(self.res, s.raw(x, y), level, name, verdict))
         return out
-
-    def _checks(self, d: Def, depth: int) -> bool:
-        f = self.file(d.src.name)
-        return any(g.protects for g in body_guards(d.src, d.a, d.b)) or d.paren >= 0 and any(
-            g.protects for g in self.depends(f, d.paren, d.src.end(d.paren), depth=depth))
 
     def decorator_guards(self, f: PyFile, decos: list, level: str = "route") -> list:
         s = f.src
@@ -340,7 +377,8 @@ class PyProgram:
             judge = name
             if name.endswith("method_decorator") and words:
                 judge = words[0]
-            out.append(Guard.of(f"@{name}({', '.join(words)})" if paren >= 0 else "@" + name, level, kind_of(judge.split("(")[0].strip("[]"))))
+            judge = judge.split("(")[0].strip("[]")
+            out.append(guard(self.res, f"@{name}({', '.join(words)})" if paren >= 0 else "@" + name, level, judge, self.verdict(f, judge)))
         return out
 
     # ── Flask and FastAPI ────────────────────────────────────────────────────
@@ -406,25 +444,40 @@ class PyProgram:
         """``(guards, parameters)`` of a view function below its route decorator."""
         guards = self.decorator_guards(f, decos)
         params, more = self.signature(f, d)
-        return guards + more + body_guards(d.src, d.a, d.b), params
+        return guards + more + self.judge.handler(self.body(d)), params
 
     def view_class(self, f: PyFile, node: Node, d: Def, path, text: str, at: int, src, methods=()) -> None:
         """One endpoint per HTTP method of a MethodView or Resource."""
         file = self.file(d.src.name)
         shared = self.decorator_guards(file, d.decos, "class")
-        for attr in ("decorators", "method_decorators"):
-            got = d.attr(attr)
+        chain, todo = [], [d]
+        while todo and len(chain) < 12:
+            c = todo.pop(0)
+            if c not in chain:
+                chain.append(c)
+                todo += [u for u in (self.definition(self.file(c.src.name), b) for b in c.bases) if u and u.is_class]
+        for c, attr in ((c, attr) for c in chain for attr in ("decorators", "method_decorators")):
+            got = c.attr(attr)
             if got:
-                s = d.src
-                shared += [Guard.of(s.raw(a, b), "class") for a, b in (s.args(got[0]) if s.t[got[0]] == "[" else [])]
+                s, file = c.src, self.file(c.src.name)
+                shared += [guard(self.res, s.raw(a, b), "class", s.dotted(a)[0], self.verdict(file, s.dotted(a)[0])) for a, b in (s.args(got[0]) if s.t[got[0]] == "[" else [])]
         names = [n for n in d.members() if n in _VERBS and (not methods or n.upper() in methods)]
-        for base in d.bases:
-            if kind_of(base) in ("auth", "role"):
-                shared.append(Guard.of(base, "class"))
+        for c in chain:
+            for base in c.bases:
+                shared += self.mixin(self.file(c.src.name), base)
+        file = self.file(d.src.name)
         for n in names:
             m = d.members()[n]
-            guards = shared + self.decorator_guards(file, m.decos) + body_guards(m.src, m.a, m.b)
-            node.ends.append(Endpoint(_VERBS[n], path, f"{d.name}.{n}", src, at, guards, self._reads(m), text, f"{d.src.name}:{d.name}"))
+            guards = shared + self.decorator_guards(file, m.decos) + self.judge.handler(self.body(m))
+            node.ends.append(Endpoint(_VERBS[n], path, f"{d.name}.{n}", src, at, guards, self._reads(m), text, f"{d.src.name}:{d.name}", body=(m.src, m.a, m.b)))
+
+    def mixin(self, f: PyFile, base: str) -> list:
+        """Guard of a base class: one with a name like LoginRequiredMixin, or whose ``dispatch`` refuses."""
+        verdict = self.verdict(f, base, "mixin")
+        if verdict is None and (self.definition(f, base) or kind_of(base) not in ("auth", "role")) or base.endswith("APIView"):
+            return []
+        g = guard(self.res, base, "class", base, verdict)
+        return [g] if g.kind != "other" else []
 
     def _reads(self, d: Def) -> list:
         """Names read from request.args, request.form, request.json and request.get_json()."""
@@ -462,9 +515,9 @@ class PyProgram:
                 if verb.startswith("before"):
                     node = self.node(f, owner, at)
                     if node:
-                        kinds = [g for g in body_guards(s, d.a, d.b)]
-                        kind = "auth" if kinds or kind_of(d.name) in ("auth", "role") or any(g.protects for g in self.decorator_guards(f, d.decos[n + 1:])) else "other"
-                        node.use(0, [Guard.of(f"before_request {d.name}", "app" if node.root else "router", kind)], "all")
+                        level = "app" if node.root else "router"
+                        mine = guard(self.res, f"before_request {d.name}", level, d.name, self.judge.judge(self.body(d, "falls")))
+                        node.use(0, [mine, *(g for g in self.decorator_guards(f, d.decos[n + 1:], level) if g.protects)], "all")
                     continue
                 if paren < 0:
                     continue
@@ -491,7 +544,7 @@ class PyProgram:
                 if late and not members.get(id(d)):
                     self.res.hints.append(("guard_not_applied", f"{'/'.join(methods)} {path or text}", late[0].name, s.name, s.line(at), d.name))
                 group = f"{s.name}:{node.label}" if node.src is s else ""
-                node.ends.append(Endpoint(methods, path, d.name, s, at, guards, params, text, group))
+                node.ends.append(Endpoint(methods, path, d.name, s, at, guards, params, text, group, body=(d.src, d.a, d.b)))
 
     def calls(self, f: PyFile) -> None:
         s = f.src
@@ -550,7 +603,7 @@ class PyProgram:
         wraps, a, b = [], *view
         while s.dotted(a)[0] and s.t[s.dotted(a)[1]] == "(" and not s.dotted(a)[0].endswith(".as_view"):
             name, j = s.dotted(a)
-            wraps.append(Guard.of(name))
+            wraps.append(guard(self.res, name, "route", name, self.verdict(f, name)))
             if not s.args(j):
                 break
             a, b = s.args(j)[-1]
@@ -561,7 +614,7 @@ class PyProgram:
         else:
             guards, params = self.handler(self.file(d.src.name), d, d.decos) if d else ([], [])
             node.ends.append(Endpoint(methods or ("GET",), path, name, s, i, wraps + guards, params if node.fw == "fastapi" or not d else self._reads(d), text,
-                                      blind="" if d else "the view was not found in the tree"))
+                                      blind="" if d else "the view was not found in the tree", body=(d.src, d.a, d.b) if d else None))
 
 
 def extract(tree, res: Result) -> list:

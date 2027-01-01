@@ -4,7 +4,8 @@ from __future__ import annotations
 import posixpath
 import re
 
-from .model import ANY, METHODS, Guard, Result, Route, body_guards, join, kind_of, template, type_name
+from .behaviour import Body, Judge
+from .model import ANY, METHODS, Guard, Result, Route, join, kind_of, template, type_name
 
 _MAPPINGS = {f"{m.capitalize()}Mapping": (m,) for m in ("GET", "POST", "PUT", "PATCH", "DELETE")} | {"RequestMapping": ()}
 _MODS = frozenset("public private protected static final abstract open override suspend default synchronized data sealed inline internal".split())
@@ -72,6 +73,25 @@ class Spring:
         self.types: dict = {}
         self.rules: list = []
         self.fields_of: dict = {}
+        self.judge = Judge(self.resolve)
+
+    def resolve(self, body: Body, i: int, first: int):
+        """A method of the same class, called by its bare name or on ``this``."""
+        s = body.src
+        if s.t[i - 1] in (".", "::") and s.t[i - 2] != "this" or not body.ref:
+            return None
+        return self.method_body(s, body.ref, s.t[i])
+
+    def method_body(self, s, brace: int, name: str, mode: str = "falls"):
+        """Body of the method ``name`` of the class whose ``{`` is at ``brace``."""
+        for i in range(brace + 1, s.end(brace)):
+            if s.t[i] == name and s.up[i] == brace and s.t[i + 1] == "(" and s.k[i - 1] in "ip" and s.t[i - 1] not in (".", "=", "("):
+                j = s.end(i + 1) + 1
+                while j < i + 400 and s.t[j] not in ("{", ";", "=", "}", ""):
+                    j += 1
+                if s.t[j] == "{":
+                    return Body(s, j + 1, s.end(j), tuple(s.t[b - 1] for _, b in s.args(i + 1)), mode, brace, name)
+        return None
 
     # ── reading ──────────────────────────────────────────────────────────────
 
@@ -243,7 +263,7 @@ class Spring:
     def method(self, row, c, name, annos, paren, body, prefixes, guards, context) -> None:
         s = c.s
         own = granted(s, annos, "route")
-        inner = body_guards(s, *body) if body else []
+        inner = self.judge.handler(Body(s, *body, mode="falls", ref=c.brace)) if body else []
         for anno, at_paren, at in annos:
             verbs = _MAPPINGS.get(anno.rpartition(".")[2])
             if verbs is None:
@@ -268,7 +288,19 @@ class Spring:
                         # A method annotation replaces the one of the class.
                         mine = (own or guards) + inner
                         self.res.add(Route("spring", verb, full, f"{row.name}.{name}", s.name, s.line(at), [dict(p) for p in rows],
-                                           mine + self.rule(verb, plain), f"{row.s.name}:{row.name}"))
+                                           mine + self.rule(verb, plain), f"{row.s.name}:{row.name}", body=(s, *body) if body else None,
+                                           model=next((typ for _, typ in self.bodies(s, paren)), "")))
+
+    def bodies(self, s, paren: int) -> list:
+        """``(name, type)`` of the parameters a request body is read into."""
+        out = []
+        for a, b in s.args(paren)[:40]:
+            annos, j = s.decorators(a)
+            while s.t[j] in _MODS:
+                j += 1
+            if any(x[0].rpartition(".")[2] in ("RequestBody", "ModelAttribute") for x in annos):
+                out.append((s.t[j], s.t[j + 2]) if s.t[j + 1] == ":" else (s.t[b - 1], s.t[j]))
+        return out
 
     def params(self, s, paren: int) -> list:
         out = []
