@@ -332,7 +332,7 @@ class ToolBox:
             self._auto = None                # Auto's yes is for one call, with exactly this input
             return "not run: Auto let another call through", True
         shown, self._shown = self._shown, None
-        if not self._auto and shown and shown != (name, _digest(inp)):
+        if not self._auto and shown and name in APPROVAL_TOOLS and shown != (name, _digest(inp)):      # a denied card is no reason to refuse a free tool
             return "not run: this is not the call the operator approved", True
         try:
             fn = getattr(self, "_t_" + name, None)

@@ -330,6 +330,16 @@ def test_a_denied_call_is_not_asked_twice_until_the_operator_writes(tmp_path):
     until(lambda: run.state == "DONE")
 
 
+def test_a_denied_card_does_not_refuse_the_free_tool_after_it(tmp_path):
+    client = Client(resp(call("a", "http_request", url="http://127.0.0.1/a", **GET)), resp(call("b", "write_file", name="x", content="all")), resp(text("done")))
+    run = start(tmp_path, client, go=False)
+    threading.Thread(target=run.run, daemon=True).start()
+    until(lambda: run.pending)
+    run.decide(False, action_id=run.pending["id"])
+    until(lambda: run.state == "DONE")
+    assert (run.workdir / "x").read_text() == "all" and not client.sent(2)[0].get("is_error")
+
+
 # ── shorter history, steering ────────────────────────────────────────────────
 
 def long_run(tmp_path, **kw):

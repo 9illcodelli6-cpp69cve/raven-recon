@@ -891,7 +891,7 @@ svg    { display:block; flex-shrink:0 }
 .pv-form-lbl{font-size:12px;font-weight:500;color:var(--txt2);margin-bottom:6px;display:block}
 .pv-form-input,.pv-form-select{width:100%;max-width:420px;background:rgba(255,255,255,.05);border:1px solid var(--border);border-radius:6px;padding:8px 12px;color:var(--txt);font-size:13px;font-family:var(--f-ui)}
 .pv-form-input:focus,.pv-form-select:focus{outline:none;border-color:var(--red)}
-.pv-form-hint{font-size:11px;color:var(--txt3);margin-top:4px}
+.pv-form-hint{font-size:11px;color:var(--txt2);margin-top:4px}
 .pv-form-input.mono{font-family:var(--f-mono);font-size:12px}
 .term-output{font-family:var(--f-mono);font-size:12px;background:rgba(0,0,0,.55);border:1px solid var(--border);border-radius:8px;padding:12px 14px;height:340px;overflow-y:auto;color:#d0ffd0;white-space:pre-wrap;word-break:break-all;margin-bottom:10px}
 .term-output::-webkit-scrollbar{width:4px}
@@ -1023,7 +1023,7 @@ svg    { display:block; flex-shrink:0 }
 #view-toolkit textarea{display:block;max-width:640px;resize:vertical;margin-bottom:6px}
 #view-toolkit .pv-table td,.tk-leaf{word-break:break-word}
 .tk-req{color:var(--red)}
-.tk-type{color:var(--txt3);font-weight:400}
+.tk-type{color:var(--txt2);font-weight:400}
 .tk-sum{color:var(--txt2);font-size:12px;margin:2px 0 16px;max-width:640px}
 .tk-note{color:var(--amber);font-size:11px;margin-top:6px}
 .tk-err{color:var(--red);font-size:12px;margin:6px 0;word-break:break-word}
@@ -1037,6 +1037,46 @@ svg    { display:block; flex-shrink:0 }
 th[aria-sort=ascending] .tk-th::after{content:' \25B2'}
 th[aria-sort=descending] .tk-th::after{content:' \25BC'}
 /* toolkit view: end */
+/* result parts: start */
+.res-fold{margin:8px 0;font-size:12px}
+.res-fold summary{cursor:pointer;color:var(--txt2)}
+.res-list{margin:4px 0 8px 20px;font-size:12px;overflow-wrap:anywhere}
+.res-gap{color:var(--amber);font-size:12px;margin-top:6px}
+.res-hash{font-family:var(--f-mono);overflow-wrap:anywhere}
+.res-sig{display:flex;gap:10px;align-items:baseline;font-size:12px;padding:6px 0;border-bottom:1px solid var(--border)}
+.res-sig>div{min-width:0;overflow-wrap:anywhere}
+.res-sig .pv-badge{flex:none;min-width:56px;text-align:center}
+.res-cov{font-size:12px;margin-top:10px}
+.res-table{margin:6px 0;overflow-wrap:anywhere}
+.res-table caption{text-align:left;color:var(--txt2);font-size:11px;padding:4px 0}
+/* result parts: end */
+/* agent page: start */
+#view-ravensec :focus-visible{outline:2px solid var(--orange);outline-offset:1px}
+#rsTimeline{border-left:2px solid var(--border);padding-left:12px}
+#rsTimeline:empty{display:none}
+#rsState{font-size:12px;color:var(--txt)}
+#rsFiles{font-size:12px;color:var(--txt2);margin:4px 0;overflow-wrap:anywhere}
+.rs-link{color:var(--cyan)}
+.rs-step{margin:10px 0}
+.rs-step summary{cursor:pointer;font-size:12px;color:var(--txt2)}
+.rs-pre{font-size:11.5px;padding:8px;margin-top:6px;max-height:300px}
+.rs-dec{font-size:12px;margin:4px 0;color:var(--txt2);overflow-wrap:anywhere}
+.rs-dec.yes{color:var(--green)}
+.rs-dec.no{color:var(--red)}
+.rs-dec.held{color:var(--amber)}
+#rsPending{border:1px solid var(--amber);border-radius:8px;padding:12px;margin:12px 0;font-size:12px;overflow-wrap:anywhere}
+.rs-who{color:var(--txt2);font-size:11px;margin-top:8px}
+.rs-says{border-left:3px solid var(--blue);padding:2px 0 2px 10px;margin:8px 0;font-style:italic}
+.rs-says .rs-who{margin-top:0;font-style:normal}
+.rs-notes{color:var(--amber)}
+.rs-hidden{border:2px solid var(--amber);border-radius:6px;padding:10px;margin-top:10px;color:var(--amber)}
+.rs-hidden .res-list{max-height:220px;overflow:auto}
+.rs-weighty{font-weight:700;color:var(--txt)}
+.rs-acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px}
+.rs-acts input{flex:1 1 160px}
+#rsSayBox{border-top:1px solid var(--border);margin-top:14px;padding-top:12px}
+#rsSay{max-width:none;resize:vertical}
+/* agent page: end */
 /* active view: start */
 #view-active :focus-visible,#navActive:focus-visible{outline:2px solid var(--orange);outline-offset:1px}
 #view-active textarea{display:block;max-width:760px;resize:vertical;margin-bottom:6px}
@@ -1046,7 +1086,7 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
 .ac-set legend{font-size:12px;color:var(--txt2);padding:0 6px}
 .ac-checks{max-height:230px;overflow:auto;margin-top:8px}
 .ac-check{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:3px 0;color:var(--txt)}
-.ac-check small{color:var(--txt3);font-family:var(--f-mono)}
+.ac-check small{color:var(--txt2);font-family:var(--f-mono)}
 .ac-find{border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin:10px 0;max-width:960px;font-size:12px;word-break:break-word}
 .ac-find .tk-pre{max-height:220px;margin:6px 0}
 .ac-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -1068,7 +1108,7 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
 .ap-step{display:flex;gap:10px;align-items:baseline;font-size:12px;padding:5px 0;border-bottom:1px solid var(--border)}
 .ap-step .pv-badge{flex:none;min-width:64px;text-align:center}
 .ap-step span,.ap-mode{min-width:0;overflow-wrap:anywhere}
-.ap-step small{color:var(--txt3)}
+.ap-step small{color:var(--txt2)}
 #view-autopilot fieldset{min-width:0}
 #ap-state,#ap-use,#ap-msg,#ap-blockers,#ap-pending{max-width:760px;overflow-wrap:anywhere}
 #ap-steps summary{cursor:pointer;color:var(--txt2);font-size:12px;margin:8px 0}
@@ -1576,26 +1616,44 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
         <div><div class="pv-title">AI Agent</div>
           <div class="pv-sub" id="rsModel">Loading model status…</div>
           <div class="pv-sub" id="rsTrain" style="margin-top:2px"></div></div>
-        <button class="pv-btn ghost" id="rsRefresh">Refresh</button>
+        <button type="button" class="pv-btn ghost" id="rsRefresh">Refresh</button>
       </div>
       <div class="pv-body" style="display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:18px">
         <div style="min-width:0">
-          <textarea id="rsObjective" rows="3" placeholder="Objective — e.g. Explain how to test the login of app.target.com for SQL injection and send one safe probe; or: What is CVE-2024-3400 and how do I check for it?" style="width:100%;padding:10px;resize:vertical"></textarea>
+          <textarea id="rsObjective" rows="3" aria-label="Objective of the agent" placeholder="Objective — e.g. Explain how to test the login of app.target.com for SQL injection and send one safe probe; or: What is CVE-2024-3400 and how do I check for it?" style="width:100%;padding:10px;resize:vertical"></textarea>
           <div style="display:flex;gap:8px;align-items:center;margin:8px 0 14px">
-            <select id="rsEngine" title="Which model runs the agent"><option value="claude">Claude Opus 5.5 (API)</option><option value="ravensec">RAVEN-Sec 0.5B (local)</option></select>
-            <button class="pv-btn primary" id="rsStart">Start agent</button>
-            <button class="pv-btn ghost" id="rsCancel" style="display:none">Cancel run</button>
-            <select id="rsRuns" style="margin-left:auto;max-width:55%"><option value="">Previous runs…</option></select>
+            <select id="rsEngine" aria-label="Which model runs the agent" title="Which model runs the agent"><option value="claude">Claude Opus 5.5 (API)</option><option value="ravensec">RAVEN-Sec 0.5B (local)</option></select>
+            <button type="button" class="pv-btn primary" id="rsStart">Start agent</button>
+            <button type="button" class="pv-btn ghost" id="rsCancel" style="display:none">Cancel run</button>
+            <select id="rsRuns" aria-label="Open a previous run" style="margin-left:auto;max-width:55%"><option value="">Previous runs…</option></select>
           </div>
           <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin-bottom:8px"><span id="rsMode" role="status">Reading the mode…</span><button type="button" class="pv-btn ghost" id="rsModeGo">Open Autopilot</button></div>
           <div style="font-size:11px;color:var(--txt2);margin-bottom:10px">Search, read and file writes run automatically on trusted sources. In Manual every <b>http</b> request to a target and every <b>shell</b> command waits for your Approve. In Auto those inside the scope and the limits run without it, the rest is held for you and not sent. Out-of-scope requests are blocked in both. Output is advisory.</div>
-          <div id="rsTimeline"></div>
+          <div id="rsCost" class="pv-form-hint"></div>
+          <div id="rsMsg" class="tk-note" role="alert"></div>
+          <div id="rsState" role="status"></div>
+          <div id="rsUse" class="pv-form-hint"></div>
+          <div id="rsFiles"></div>
+          <div id="rsNotes"></div>
+          <div id="rsTimeline" tabindex="-1" role="region" aria-label="Steps of the run"></div>
+          <div id="rsError" class="tk-err" role="alert"></div>
+          <div id="rsPending" role="group" aria-labelledby="rsAsk" tabindex="-1" hidden><strong id="rsAsk" role="alert"></strong><div id="rsAskMore"></div></div>
+          <div id="rsSayBox" hidden>
+            <label class="pv-form-lbl" for="rsSay">Message to the agent</label>
+            <textarea id="rsSay" class="pv-form-input" rows="2" maxlength="4000" dir="auto" aria-describedby="rsSayHint"></textarea>
+            <div id="rsSayHint" class="pv-form-hint"></div>
+            <div class="rs-acts">
+              <button type="button" class="pv-btn ghost" id="rsSaySend">Send message</button>
+              <button type="button" class="pv-btn primary" id="rsResume" hidden>Resume the run</button>
+              <span id="rsSayMsg" class="pv-form-hint" role="status"></span>
+            </div>
+          </div>
         </div>
         <div style="min-width:0;border-left:1px solid var(--border);padding-left:18px">
           <div style="font-size:12px;font-weight:600;color:var(--txt2);margin-bottom:6px">Research browser — trusted sources only</div>
-          <div style="display:flex;gap:6px;margin-bottom:8px"><input id="rsUrl" placeholder="https://cheatsheetseries.owasp.org/…" style="flex:1;padding:6px 10px"/><button class="pv-btn" id="rsRead">Open</button></div>
-          <div style="display:flex;gap:6px;margin-bottom:10px"><input id="rsQuery" placeholder="Search CWE / CAPEC / ATT&amp;CK / OWASP / payloads / CVE…" style="flex:1;padding:6px 10px"/><button class="pv-btn" id="rsSearch">Search</button></div>
-          <div id="rsPage" style="font-size:12px;color:var(--txt2)">Pages the agent reads also open here.</div>
+          <div style="display:flex;gap:6px;margin-bottom:8px"><input id="rsUrl" aria-label="Address of a trusted source" placeholder="https://cheatsheetseries.owasp.org/…" style="flex:1;padding:6px 10px"/><button type="button" class="pv-btn" id="rsRead">Open</button></div>
+          <div style="display:flex;gap:6px;margin-bottom:10px"><input id="rsQuery" aria-label="Search the trusted sources" placeholder="Search CWE / CAPEC / ATT&amp;CK / OWASP / payloads / CVE…" style="flex:1;padding:6px 10px"/><button type="button" class="pv-btn" id="rsSearch">Search</button></div>
+          <div id="rsPage" tabindex="-1" role="region" aria-label="Reading pane" style="font-size:12px;color:var(--txt2)">Pages the agent reads also open here.</div>
         </div>
       </div>
     </div>
@@ -1720,7 +1778,7 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
           <div class="pv-form-hint" style="margin-bottom:10px">With a key saved, <b>Claude Opus 5.5</b> answers AI Chat and runs the Agent page. The key is stored <b>encrypted</b> in RAVEN's data folder and is never shown again; usage is billed to your Anthropic account. Target requests and commands the agent proposes wait for your Approve, unless you switch to Auto on the Autopilot page.</div>
           <div id="claude-status" class="pv-form-hint" style="margin-bottom:10px">Loading…</div>
           <div class="pv-form-row">
-            <label class="pv-form-lbl">Anthropic API key</label>
+            <label class="pv-form-lbl" for="claude-key">Anthropic API key</label>
             <input id="claude-key" type="password" class="pv-form-input" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"/>
           </div>
           <div style="display:flex;gap:8px;margin-bottom:12px;flex-wrap:wrap">
@@ -1732,14 +1790,17 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
             <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="claude-enabled"/> Use Claude</label>
             <label style="display:flex;align-items:center;gap:6px">Budget per agent run $ <input id="claude-budget" type="number" min="0.1" max="50" step="0.5" class="pv-form-input" style="width:80px"/></label>
             <label style="display:flex;align-items:center;gap:6px">Max turns <input id="claude-turns" type="number" min="1" max="200" step="1" class="pv-form-input" style="width:70px"/></label>
+            <label style="display:flex;align-items:center;gap:6px">Daily limit $ <input id="claude-cap" type="number" min="0.1" max="1000" step="0.5" placeholder="none" class="pv-form-input" style="width:80px" aria-describedby="claude-cap-hint"/></label>
             <button class="pv-btn ghost" id="claude-opts">Save options</button>
           </div>
-          <div id="claude-msg" class="pv-form-hint" style="margin-bottom:22px"></div>
+          <div id="claude-cap-hint" class="pv-form-hint">The daily limit counts every Claude call of the app and the terminal. Leave it empty for no limit. Before a call its worst case is set aside, so RAVEN stops a little below the limit.</div>
+          <div id="claude-costs" style="margin-top:8px"></div>
+          <div id="claude-msg" class="pv-form-hint" role="status" style="margin-bottom:22px"></div>
           <div style="font-size:12px;font-weight:600;color:var(--txt2);margin:4px 0 10px">RAVEN Native (first-party)</div>
           <div class="pv-form-hint" style="margin-bottom:12px">RAVEN's <b>own</b> from-scratch generative model. Runs fully local — <b>no network, no Ollama</b>. The current checkpoint is an <b>experimental bootstrap</b>: it memorizes its small training curriculum and is <b>not a capable assistant yet</b>. Honest status only.</div>
           <div id="native-active" class="pv-form-hint" style="margin-bottom:10px"></div>
           <div class="pv-form-row">
-            <label class="pv-form-lbl">Native checkpoint</label>
+            <label class="pv-form-lbl" for="set-native-model">Native checkpoint</label>
             <select id="set-native-model" class="pv-form-select"><option value="">(none selected — native chat unavailable)</option></select>
             <div class="pv-form-hint">Selecting a checkpoint loads it locally and routes chat through RAVEN's own inference. Weak/degenerate output is expected at this maturity — it is labeled honestly, never presented as capable.</div>
           </div>
@@ -1757,17 +1818,17 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
             <div class="pv-form-hint">When off, RAVEN makes no connection to Ollama and chat reports "native generative model not available" honestly.</div>
           </div>
           <div class="pv-form-row">
-            <label class="pv-form-lbl">External model name (Ollama)</label>
+            <label class="pv-form-lbl" for="set-model">External model name (Ollama)</label>
             <input id="set-model" class="pv-form-input" placeholder="auto — first available in Ollama"/>
             <div class="pv-form-hint">Only used when the optional provider is enabled. Leave empty to auto-select the first available Ollama model, or pin one (e.g. llama3.2:latest). Not a RAVEN model.</div>
           </div>
           <div class="pv-form-row">
-            <label class="pv-form-lbl">Ollama URL (third-party endpoint)</label>
+            <label class="pv-form-lbl" for="set-ollama-url">Ollama URL (third-party endpoint)</label>
             <input id="set-ollama-url" class="pv-form-input" placeholder="http://localhost:11434"/>
             <div class="pv-form-hint">Endpoint of the external Ollama inference server. Only contacted when the optional provider is enabled.</div>
           </div>
           <div class="pv-form-row">
-            <label class="pv-form-lbl">Preferred Language</label>
+            <label class="pv-form-lbl" for="set-lang">Preferred Language</label>
             <select id="set-lang" class="pv-form-select">
               <option value="">Auto-detect</option>
               <option value="en">English</option>
@@ -1855,7 +1916,7 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
             <input id="ac-second" type="password" class="pv-form-input mono" autocomplete="new-password" placeholder="Cookie: session=..."/>
           </div>
         </div>
-        <div class="pv-form-hint">Sent only to the hosts you name here and to scope entries without a wildcard. Never saved, and hidden in results. The second account is for access-control checks: use your own accounts.</div>
+        <div class="pv-form-hint">Sent only to the hosts you name here and to scope entries without a wildcard. Never saved, and hidden in results. The second account is for access-control checks: use your own accounts. Where a field asks for its label, it is called <b>second</b>.</div>
         <fieldset class="ac-set">
           <legend>Risk</legend>
           <label class="ac-check"><input type="checkbox" id="ac-allhosts"/><span>Send session headers to every in-scope host, also ones a crawl finds. Anyone who controls such a host can use them.</span></label>
@@ -2640,66 +2701,367 @@ function loadLearning(){
     _setPage('learning-loading','learning-content','learning-body',_renderLearning(d));
   }).catch(function(){_setPage('learning-loading','learning-content','learning-body','<div class="pv-empty"><p>Could not load learning state.</p></div>');});
 }
-/* RAVEN-Sec Agent — local cybersecurity + coding model with tools.
-   Everything the model, the sources or a target return is rendered as escaped text;
-   links are only made clickable for http(s) and open in the research browser (trusted)
-   or as plain text. Approve/Deny carries the pending action id so a click can only
-   decide the exact action shown. */
+/* result parts: start */
+/* What the scan page, the hunt and the agent page show alike. Everything here quotes a target or a model:
+   it reaches the DOM only through textContent, and characters that hide or reorder text are spelled out. */
+var _Parts=(function(){
+var ROLE={__proto__:null,baseline:'Comparison: the original request',control:'Comparison: a control that must not show it',reference:"Comparison: the owner's own view, which does show it"},
+  LEDGER={__proto__:null,'new':['green','Not seen in an earlier run.'],'seen before':['gray',''],back:['amber','It was gone in an earlier run and is there again: the fix did not hold.'],
+    dismissed:['gray','You dismissed it.'],'not stored':['amber','It could not be saved in this workspace.']},
+  MEANS={__proto__:null,found:'the check reported something',clean:'the check ran and every probe was answered normally; not a proof of safety',refused:'the target refused the probes or the request itself',
+    no_answer:'a request or a probe got no answer',error:'the check failed or could not decide',cut:'not finished or not started',held:'may change data and was not allowed',
+    not_run:'not allowed, no callback server, or nothing to send here'},
+  TONE={__proto__:null,critical:'red',high:'red',medium:'amber',low:'blue'},RANK={__proto__:null,critical:4,high:3,medium:2,low:1},
+  HIDES=/[^\P{C}\n\t]|[\u2028\u2029\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\uffa0]|[\u{e0100}-\u{e01ef}]/gu;
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
+function list(v){return Array.isArray(v)?v:[];}
+function obj(v){return v&&typeof v==='object'&&!Array.isArray(v)?v:null;}
+function num(v){return Number(v)||0;}
+function plain(v){return(v==null?'':String(v)).replace(/\r\n/g,'\n').replace(HIDES,function(c){return '\u27e8U+'+c.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')+'\u27e9';});}
+/* A closed <details> whose content is made when it is first opened, or again after `redo`. */
+function fold(title,fill){
+  var d=el('details','res-fold'),box=el('div'),made=false;
+  d.appendChild(el('summary','',title));d.appendChild(box);
+  d.addEventListener('toggle',function(){if(d.open&&!made){made=true;fill(box,function(){made=false;});}});
+  return d;
+}
+function rows(items){var u=el('ul','res-list');items.forEach(function(t){u.appendChild(el('li','',plain(t)));});return u;}
+function heads(v){return list(v).map(function(h){return list(h)[0]+': '+list(h)[1];});}
+function pair(box,title,who,req,ans){
+  var a=obj(ans),r=obj(req)||{};
+  box.appendChild(el('strong','',title+(who?', sent as '+plain(who):'')));
+  box.appendChild(el('pre','tk-pre',plain([r.method+' '+r.url].concat(heads(r.headers)).join('\n')+(r.body?'\n\n'+r.body:''))));
+  if(!a){box.appendChild(el('div','pv-form-hint','Its answer was not recorded.'));return;}
+  box.appendChild(el('pre','tk-pre',plain(['HTTP '+a.status].concat(heads(a.headers)).join('\n')+'\n\n'+(num(a.offset)?'[from character '+a.offset+'] ':'')+(a.excerpt||''))));
+  box.appendChild(el('div','pv-form-hint res-hash','Whole answer: '+num(a.length)+' bytes'+(a.cut?' (cut off while reading)':'')+', SHA-256 '+a.sha256));
+}
+function record(box,x){
+  x=obj(x);
+  if(!x||x.error||!obj(x.request)){box.appendChild(el('div','pv-form-hint',plain(x&&x.error||'The record could not be read.')));return;}
+  box.appendChild(el('div','pv-form-hint',plain('Recorded '+(x.at||'')+'. Only part of each answer is kept. Words of the page are masked with *, and session values are never stored'+
+    (Object.keys(obj(x.accounts)||{}).length?': '+Object.keys(x.accounts).map(function(w){return w+' used '+list(x.accounts[w]).join(', ');}).join('; '):'')+'.')));
+  pair(box,'Proof',x.who,x.request,x.response);
+  list(x.compare).forEach(function(c){c=obj(c)||{};pair(box,ROLE[c.role]||'Comparison',c.who,c.request,c.response);});
+  if(x.no_replay)box.appendChild(el('div','tk-note',plain('It cannot be repeated from this record: '+x.no_replay+'.')));
+}
+/* `full`: reads the whole record elsewhere, when the finding at hand is a shortened one. */
+function extras(box,f,full){
+  var d=obj(f.detail)||{},s=obj(d.source),x=obj(d.exchange),gaps=list(d.not_tested),led=LEDGER[f.ledger],seen=String(f.last_seen||'').slice(0,10);
+  if(s&&s.at)box.appendChild(el('div','ac-url',plain('Source: '+s.at+(s.handler?' '+s.handler:'')+' ['+(list(s.guards).join(', ')||'no guard seen')+']'+(s.note?' ('+s.note+')':''))));
+  if(led&&(led[1]||seen))box.appendChild(el('div','pv-form-hint',plain(led[1]+(seen&&f.ledger!=='new'?(led[1]?' ':'')+'Last seen '+seen+'.':''))));
+  if(gaps.length){box.appendChild(el('div','res-gap','Not tested:'));box.appendChild(rows(gaps));}
+  if(x)box.appendChild(fold('The recorded exchange',function(b,redo){
+    if(!full){record(b,x);return;}
+    b.textContent='Reading\u2026';full(function(got,failed){b.textContent='';record(b,got);if(failed)redo();});}));
+}
+function ledger(f){var l=LEDGER[f.ledger];return l?el('span','pv-badge '+l[0],f.ledger):null;}
+/* Dismissed findings stay out of the way: [the others, the dismissed ones, one line about all]. */
+function sort(fs,gone){
+  var n={__proto__:null},keep=[],off=[];
+  fs.forEach(function(f){if(LEDGER[f.ledger])n[f.ledger]=(n[f.ledger]||0)+1;(f.ledger==='dismissed'?off:keep).push(f);});
+  var words=Object.keys(LEDGER).filter(function(k){return n[k];}).map(function(k){return n[k]+' '+k;});
+  if(num(gone))words.push(num(gone)+' of earlier runs no longer there');
+  return [keep,off,words.length?'Compared with earlier runs: '+words.join(', ')+'.':''];
+}
+/* One row per signal and host. `pages` counts all pages that gave it, `urls` names some of them. */
+function signals(all,title){
+  all=list(all).filter(function(s){return obj(s)&&!s.finding;}).sort(function(a,b){return(RANK[b.severity]||0)-(RANK[a.severity]||0);});
+  return all.length?fold(title+' ('+all.length+')',function(box){
+    box.appendChild(el('div','pv-form-hint','Seen in answers in passing. To look at, not findings.'));
+    all.forEach(function(s){
+      var row=el('div','res-sig'),what=el('div'),urls=list(s.urls).length?list(s.urls):[s.url],pages=Math.max(num(s.pages),urls.length);
+      row.appendChild(el('span','pv-badge '+(TONE[s.severity]||'gray'),s.severity||'info'));
+      what.appendChild(el('strong','',plain(s.title)));
+      if(s.evidence)what.appendChild(el('div','',plain(s.evidence)));
+      if(s.again)what.appendChild(el('div','pv-form-hint',plain(s.again)));
+      if(s.location&&s.location!==s.url)what.appendChild(el('div','pv-form-hint',plain('Where: '+s.location)));
+      if(pages<2)what.appendChild(el('div','ac-url',plain(urls[0])));
+      else what.appendChild(fold('On '+pages+' pages'+(urls.length<pages?', '+urls.length+' are listed':''),function(b){b.appendChild(el('pre','tk-pre',plain(urls.join('\n'))));}));
+      row.appendChild(what);box.appendChild(row);});
+  }):null;
+}
+function table(box,names,lines,caption){
+  var t=el('table','pv-table res-table'),h=el('tr'),b=el('tbody');
+  t.appendChild(el('caption','',caption));
+  names.forEach(function(n){var c=el('th','',n);c.setAttribute('scope','col');h.appendChild(c);});
+  lines.forEach(function(r){var tr=el('tr');r.forEach(function(v){tr.appendChild(el('td','',plain(v)));});b.appendChild(tr);});
+  t.appendChild(el('thead')).appendChild(h);t.appendChild(b);box.appendChild(t);
+}
+/* The table a scan keeps of its own work (raven/active/coverage.py), or the one of a hunt around it. */
+function coverage(out,c){
+  c=obj(c);if(!c)return;
+  var o=obj(c.outcomes)||{},idle=num(c.endpoints)-num(c.endpoints_tested)-num(c.endpoints_untested),by=obj(c.by_check)||{},un=list(c.untested),gaps=list(c.gaps);
+  if(c.pairs){
+    out.appendChild(el('div','res-cov',num(c.tested)+' of '+c.pairs+' tests really ran ('+c.requests+' requests, '+c.checks+' checks each). About the rest this hunt can say nothing.'));
+    if(gaps.length)out.appendChild(fold('Why the others did not run ('+gaps.length+')',function(b){
+      b.appendChild(rows(gaps.map(function(g){return g.requests+' requests, up to '+g.checks+' checks each: '+g.why+(list(g.examples).length?' (such as '+g.examples.slice(0,3).join(', ')+')':'');})));}));
+    coverage(out,c.engine);return;
+  }
+  if(!c.cells)return;
+  out.appendChild(el('div','res-cov',num(c.endpoints_tested)+' of '+num(c.endpoints)+' endpoints have at least one finished test'+(idle>0?', '+idle+' gave the checks nothing to test':'')+
+    (num(c.reused)?'. '+c.reused+' results were taken over from an earlier run':'')+(num(c.not_recorded)?'. About '+c.not_recorded+' tests are not in this table':'')+'.'));
+  out.appendChild(fold('What was tested ('+c.cells+' tests)',function(b){
+    table(b,['Outcome','Tests','Meaning'],Object.keys(MEANS).filter(function(k){return o[k];}).map(function(k){return[k.replace(/_/g,' '),o[k],MEANS[k]];}),'One test is one check on one input');
+    b.appendChild(fold('By check ('+Object.keys(by).length+')',function(x){table(x,['Check','Outcomes'],Object.keys(by).map(function(k){
+      return[k,Object.keys(MEANS).filter(function(m){return by[k][m];}).map(function(m){return by[k][m]+' '+m.replace(/_/g,' ');}).join(', ')];}),'Outcomes of each check');}));}));
+  if(num(c.endpoints_untested))out.appendChild(un.length?fold('Endpoints without a finished test ('+c.endpoints_untested+(un.length<c.endpoints_untested?', '+un.length+' are listed':'')+')',function(b){
+      table(b,['Endpoint','Outcome','Reason'],un.map(function(u){return[u.method+' '+u.endpoint,String(u.outcome).replace(/_/g,' '),u.reason];}),'No check came to a result here');}):
+    el('div','tk-note','Without a finished test: '+c.endpoints_untested+(num(c.endpoints_untested)===1?' endpoint.':' endpoints.')));
+}
+return{plain:plain,fold:fold,rows:rows,extras:extras,ledger:ledger,sort:sort,signals:signals,coverage:coverage};
+})();
+/* result parts: end */
+/* agent page: start */
+/* The agent page: Claude or the local RAVEN-Sec model with tools. What the model, the sources or a target wrote reaches
+   the DOM as text only. Steps are added to the timeline and never redrawn, so what you opened stays open and the focus
+   stays. The approval card keeps the agent's words apart from RAVEN's notes, and a click decides exactly the shown action. */
 var _rsRun=null,_rsTimer=null,_rsBound=false,_rsEng='claude';
 function _rsBase(){return _rsEng==='claude'?'/api/v7/claude/agent':'/api/v7/ravensec/agent';}
 function _rsLinkify(t){return _cellText(t).replace(/https?:\/\/[^\s<>"')\]]+/g,function(u){return '<a href="#" data-rs-read="'+u+'" style="color:var(--cyan,#22d3ee)">'+u+'</a>';});}
 function _rsPre(t,max){return '<pre style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;font-size:11.5px;max-height:'+(max||260)+'px;overflow:auto;background:rgba(255,255,255,.03);padding:8px;border-radius:6px">'+_rsLinkify(t)+'</pre>';}
-var _rsSig=null;
-function _rsRenderRun(r){
-  var tl=document.getElementById('rsTimeline');if(!tl)return;
-  // _rsPoll re-renders every 1.5 s while WAITING_APPROVAL. Rebuilding the timeline
-  // each tick wiped the typed deny reason, stole focus and re-enabled a clicked
-  // button. Steps are append-only, so (run, state, step count, pending id, error,
-  // files) identifies what is on screen: skip the rebuild when none of it changed.
-  var sig=JSON.stringify([r.id,r.state,(r.steps||[]).length,r.pending?r.pending.id:null,r.error||null,r.files||[]]);
-  if(sig===_rsSig)return;
-  _rsSig=sig;
-  // If it does rebuild while the SAME action still awaits a decision, carry the
-  // reason the user is typing (value, focus, caret) over to the new input.
-  var oldIn=document.getElementById('rsDenyReason'),keep=null;
-  if(oldIn&&r.pending&&oldIn.getAttribute('data-rs-id')===String(r.pending.id))
-    keep={v:oldIn.value,f:document.activeElement===oldIn,s:oldIn.selectionStart,e:oldIn.selectionEnd};
-  var h='<div style="font-size:12px;color:var(--txt2);margin-bottom:8px">Run '+_cellText(r.id)+' · <b>'+_cellText(r.state)+'</b>'+(r.files&&r.files.length?' · files: '+r.files.map(function(f){return '<a href="#" data-rs-file="'+_cellText(f)+'">'+_cellText(f)+'</a>';}).join(', '):'')+'</div>';
-  h+='<div style="border-left:2px solid var(--border);padding-left:12px">';
-  h+='<div style="margin-bottom:10px"><span class="pv-badge amber">objective</span>'+_rsPre(r.objective,120)+'</div>';
-  (r.steps||[]).forEach(function(s){
-    if(s.type==='action')h+='<div style="margin:10px 0"><span class="pv-badge green">'+_cellText(s.tool)+'</span> <span style="font-size:11px;color:var(--txt2)">'+(s.seconds?_cellText(s.seconds)+' s':'')+'</span>'+_rsPre(s.input,140)+'</div>';
-    else if(s.type==='observation')h+='<details style="margin:4px 0 10px"><summary style="cursor:pointer;font-size:11px;color:var(--txt2)">observation · '+_cellText(s.tool)+'</summary>'+_rsPre(s.text,320)+'</details>';
-    else if(s.type==='decision')h+='<div style="font-size:11px;margin:4px 0;color:'+(s.approved?'var(--green)':'var(--red)')+'">'+(s.approved?'✔ approved':'✖ denied')+(s.reason?' — '+_cellText(s.reason):'')+'</div>';
-    else if(s.type==='answer')h+='<div style="margin:12px 0"><span class="pv-badge green">answer</span>'+_rsPre(s.text,600)+'</div>';
-    // Agent notes (unusable / repeated action skipped) — plain escaped text, no links.
-    else if(s.type==='note'&&s.role==='claude')h+='<div style="margin:10px 0"><span class="pv-badge amber">Claude</span>'+_rsPre(s.text,320)+'</div>';
-    else if(s.type==='note')h+='<div style="font-size:11px;margin:4px 0;color:var(--txt2)">note — '+_cellText(s.text==null?'':s.text)+'</div>';
-  });
-  if(r.pending){var p=r.pending;
-    h+='<div style="margin:12px 0;padding:12px;border:1px solid var(--amber,#f59e0b);border-radius:8px;background:rgba(245,158,11,.06)">'
-      +'<div style="font-weight:600;font-size:12px">Approval needed — '+_cellText(p.tool)+'</div>'+_rsPre(p.input,200)
-      +((p.notes||[]).map(function(n){return '<div style="font-size:11px;color:var(--amber,#f59e0b);margin-top:6px">⚠ '+_cellText(n)+'</div>';}).join(''))
-      +'<div style="display:flex;gap:8px;margin-top:10px"><button class="pv-btn primary" data-rs-act="approve" data-rs-id="'+_cellText(p.id)+'">Approve &amp; run</button>'
-      +'<input id="rsDenyReason" data-rs-id="'+_cellText(p.id)+'" placeholder="reason (optional)" style="flex:1;padding:6px 8px"/><button class="pv-btn danger" data-rs-act="deny" data-rs-id="'+_cellText(p.id)+'">Deny</button></div></div>';}
-  if(r.state==='RUNNING')h+='<div style="font-size:11px;color:var(--txt2);margin-top:8px">'+(r.engine==='claude'?'Claude is working…':'thinking… (CPU model — a step can take 30–90 s)')+'</div>';
-  if(r.usage){var u=r.usage;h+='<div style="font-size:11px;color:var(--txt2);margin-top:8px">'+_cellText(r.model||'Claude')+' · ≈$'+_cellText(u.cost_usd)+' of $'+_cellText(u.budget_usd)+' budget · '+_cellText(u.requests)+' requests · '+_cellText(u.input_tokens)+' in / '+_cellText(u.output_tokens)+' out tokens'+(u.cache_read_tokens?' · '+_cellText(u.cache_read_tokens)+' cached':'')+'</div>';}
-  if(r.error)h+='<div style="font-size:12px;color:var(--red);margin-top:8px">'+_cellText(r.error)+'</div>';
-  tl.innerHTML=h+'</div>';
-  if(keep){var newIn=document.getElementById('rsDenyReason');
-    if(newIn){newIn.value=keep.v;if(keep.f){newIn.focus();try{newIn.setSelectionRange(keep.s,keep.e);}catch(_e){}}}}
-  var live=(r.state==='RUNNING'||r.state==='WAITING_APPROVAL');
-  document.getElementById('rsCancel').style.display=live?'':'none';
-  document.getElementById('rsStart').disabled=live;
-  var last=null;(r.steps||[]).forEach(function(s,i){if(s.type==='action'&&s.tool==='read')last=s.input;});
-  if(last&&last!==_rsLastRead){_rsLastRead=last;rsRead(last.split(/\s+/)[0]);}
+var _rsView=(function(){
+var drawn={id:null,n:0},seen={__proto__:null},look=0,card='',cardAt=0,after=false,notes='',files='',last=null,was='',sending=false,resuming=false,
+  LIVE=['RUNNING','WAITING_APPROVAL'],LOST='Could not reach the local API.';
+function $(id){return document.getElementById(id);}
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
+function clear(n){n.textContent='';return n;}
+function list(v){return Array.isArray(v)?v:[];}
+function put(id,text){if($(id).textContent!==text)$(id).textContent=text;}
+function btn(text,cls,fn){var b=el('button','pv-btn '+cls,text);b.type='button';b.addEventListener('click',fn);return b;}
+function plain(v){return _Parts.plain(v);}
+function live(r){return LIVE.indexOf(r.state)>=0;}
+function usd(v){return '$'+(Number(v)||0).toFixed(2);}
+function say(text){put('rsMsg',text||'');}
+function link(text,fn,label){
+  var a=el('a','rs-link',text);a.setAttribute('href','#');if(label)a.setAttribute('aria-label',label);
+  a.addEventListener('click',function(e){e.preventDefault();fn();});return a;
 }
-var _rsLastRead=null;
-function _rsPoll(){clearTimeout(_rsTimer);if(!_rsRun)return;
-  _RAV.get(_rsBase()+'/'+_rsRun).then(function(r){if(r.error)return;_rsRenderRun(r);
-    if(r.state==='RUNNING'||r.state==='WAITING_APPROVAL')_rsTimer=setTimeout(_rsPoll,1500);else _rsLoadRuns();}).catch(function(){_rsTimer=setTimeout(_rsPoll,4000);});}
-function _rsLoadRuns(){_RAV.get(_rsBase()).then(function(d){var sel=document.getElementById('rsRuns');if(!sel)return;
-  sel.innerHTML='<option value="">Previous runs…</option>'+(d.runs||[]).map(function(x){return '<option value="'+_cellText(x.id)+'">'+_cellText(x.state+' · '+x.objective.slice(0,60))+'</option>';}).join('');}).catch(function(){});}
+/* Addresses in a text open in the reading pane, which takes trusted sources only. */
+function linked(box,text){
+  var rx=/https?:\/\/[^\s<>"')\]]+/g,at=0,m;text=plain(text);
+  while((m=rx.exec(text))){box.appendChild(el('span','',text.slice(at,m.index)));box.appendChild(link(m[0],rsRead.bind(null,m[0])));at=m.index+m[0].length;}
+  box.appendChild(el('span','',text.slice(at)));return box;
+}
+function pre(text){return linked(el('pre','tk-pre rs-pre'),text);}
+function block(tone,name,text){var d=el('div','rs-step');d.appendChild(el('span','pv-badge '+tone,name));d.appendChild(pre(text));return d;}
+
+/* ── timeline ── */
+function step(s){
+  var d,held;
+  if(s.type==='action'){d=block('green',s.tool,s.input);if(s.seconds)d.children[0].textContent=s.tool+' · '+s.seconds+' s';return d;}
+  if(s.type==='observation'){
+    d=el('details','rs-step');d.appendChild(el('summary','','Result · '+s.tool+(s.obs?' · '+s.obs:'')+(s.is_error?' · error':'')));d.appendChild(pre(s.text));
+    if(s.obs)seen[s.obs]=d;
+    return d;
+  }
+  if(s.type==='decision'){
+    held=/^Auto held it for you/.test(s.reason||'');
+    return el('div','rs-dec '+(s.approved?'yes':held?'held':'no'),plain((s.approved?'✔ approved':held?'◷ held':'✖ denied')+(s.reason?' — '+s.reason:'')));
+  }
+  if(s.type==='answer')return block('green','answer',s.text);
+  if(s.type==='note'&&s.role==='claude')return block('amber','Claude',s.text);
+  if(s.type==='note'&&s.role==='operator')return block('blue','You',s.text);
+  if(s.type==='note')return el('div','rs-dec','note — '+plain(s.text));
+  return null;
+}
+function timeline(r){
+  var box=$('rsTimeline'),steps=list(r.steps);
+  if(drawn.id!==r.id||steps.length<drawn.n){
+    clear(box);seen={__proto__:null};drawn={id:r.id,n:0};
+    box.appendChild(block('amber','objective',r.objective));
+  }
+  steps.slice(drawn.n).forEach(function(s){var d=step(s);if(d)box.appendChild(d);if(s.type==='action'&&s.tool==='read')last=s.input;});
+  drawn.n=steps.length;
+}
+function jump(id){var d=seen[id];if(!d)return;d.open=true;d.children[0].tabIndex=0;d.children[0].focus();d.scrollIntoView({block:'nearest'});}
+
+/* ── approval card ── */
+function kind(p){return p.tool==='run_command'?'Command':p.tool==='http_request'&&/\n\n/.test(p.input)?'Body':'Text above';}
+/* RAVEN's notes repeat what the card shows by itself: those go, every other one stays. */
+function remarks(p){
+  var h=p.hidden||{},skip=[p.says&&'The agent says, not checked by RAVEN:',p.sha256&&'Body: '+p.size+' bytes, sha256 '+p.sha256,
+    p.hidden&&list(h.fields).length&&'Fields you would not see above',h.file&&'The whole body is in the file '+h.file];
+  return list(p.notes).filter(function(n){return !skip.some(function(s){return s&&String(n).indexOf(s)===0;});});
+}
+function unseen(h){
+  var box=el('div','rs-hidden'),fields=list(h.fields),u=el('ul','res-list');
+  box.appendChild(el('strong','','⚠ '+h.chars+' characters of this body are not shown above'));
+  if(fields.length){
+    box.appendChild(el('div','',fields.length+' fields in the part you do not see, or that read differently than they look:'));
+    fields.forEach(function(f){var li=el('li',f.weighty?'rs-weighty':'',plain(f.name+' = '+f.value));
+      if(f.why&&f.why!=='not shown')li.appendChild(el('small','',' ('+plain(f.why)+')'));u.appendChild(li);});
+    box.appendChild(u);
+  }
+  box.appendChild(h.file?link('Read the whole body',function(){openFile(h.file);}):el('div','','The whole body could not be saved for you to read. Deny it if you need to see all of it.'));
+  return box;
+}
+function pending(r){
+  var box=$('rsPending'),more,row,why,code,p=r.pending,rest;
+  if(!p){if(card){card='';box.hidden=true;clear($('rsAsk'));clear($('rsAskMore'));}return;}
+  if(card===r.id+p.id)return;                          /* do not redraw under the operator's finger */
+  card=r.id+p.id;cardAt=Date.now();box.hidden=false;more=clear($('rsAskMore'));
+  $('rsAsk').textContent='Approval needed: '+p.tool;
+  if(p.says!=null){
+    row=el('div','rs-says');row.appendChild(el('div','rs-who','The agent says (its own words, not checked by RAVEN):'));
+    why=el('div','',p.says?plain(p.says):'It gave no reason.');why.setAttribute('dir','auto');row.appendChild(why);more.appendChild(row);
+  }
+  more.appendChild(el('div','rs-who','What runs if you approve:'));
+  code=el('pre','tk-pre rs-pre',plain(p.input));code.tabIndex=0;code.setAttribute('aria-label','What runs if you approve');more.appendChild(code);
+  if(p.sha256)more.appendChild(el('div','pv-form-hint res-hash',kind(p)+': '+p.size+' bytes, SHA-256 '+p.sha256));
+  rest=remarks(p);
+  if(rest.length){more.appendChild(el('div','rs-who','RAVEN notes:'));row=_Parts.rows(rest);row.className='res-list rs-notes';more.appendChild(row);}
+  if(p.hidden)more.appendChild(unseen(p.hidden));
+  row=el('div','rs-acts');why=el('input','pv-form-input');why.id='rsDenyReason';why.type='text';why.maxLength=300;why.placeholder='Reason for the agent (optional)';
+  why.setAttribute('aria-label','Reason for the agent, optional');
+  row.appendChild(btn('Approve & run','primary',function(){decide(r.id,p.id,'approve',why,row);}));
+  row.appendChild(why);row.appendChild(btn('Deny','danger',function(){decide(r.id,p.id,'deny',why,row);}));
+  more.appendChild(row);
+  if(after){after=false;if(nowhere()||document.activeElement===$('rsTimeline'))box.focus();}
+}
+function nowhere(){return !document.activeElement||document.activeElement===document.body;}
+function decide(run,id,act,why,row){
+  if(Date.now()-cardAt<600)return;                     /* the second click of a double click must not answer the next card */
+  var all=Array.prototype.slice.call(row.children),at=document.activeElement;
+  all.forEach(function(b){b.disabled=true;});say('');
+  function end(d){
+    if(d&&d.ok===true){after=true;if(nowhere()||all.indexOf(document.activeElement)>=0)$('rsTimeline').focus();}
+    else{
+      say(d&&d.error?'Not decided: '+plain(d.error):LOST+' It is not certain that your answer arrived.');
+      all.forEach(function(b){b.disabled=false;});if(nowhere()&&all.indexOf(at)>=0)at.focus();
+    }
+    poll();
+  }
+  _RAV.post(_rsBase()+'/'+run+'/'+act,{action_id:id,reason:why.value}).then(end,function(){end(null);});
+}
+
+/* ── notebook and unproven notes ── */
+function aside(r){
+  var nb=r.notebook||{},un=list(r.unproven),sig=JSON.stringify([r.id,nb,un]),box=$('rsNotes'),open=[].map.call(box.children,function(d){return !!d.open;}),d,
+    names=[['facts','Facts','fact'],['leads','Open leads','open lead'],['dead_ends','Dead ends','dead end']],all=names.filter(function(k){return list(nb[k[0]]).length;});
+  if(sig===notes)return;
+  notes=sig;clear(box);
+  if(r.engine!=='claude')return;
+  d=el('details','res-fold');d.open=!!open[0];
+  d.appendChild(el('summary','','Notebook ('+(all.map(function(k){var n=nb[k[0]].length;return n+' '+k[2]+(n===1?'':'s');}).join(', ')||'empty')+')'));
+  d.appendChild(el('div','pv-form-hint','Working notes in the agent\'s words. None of them is a finding.'));
+  all.forEach(function(k){
+    var u=el('ul','res-list');d.appendChild(el('div','rs-who',k[1]));
+    nb[k[0]].forEach(function(n){var li=el('li','',plain(n.text)+' ');li.setAttribute('dir','auto');
+      if(seen[n.observation])li.appendChild(link(n.observation,function(){jump(n.observation);},'Show the result '+n.observation));
+      else if(n.observation)li.appendChild(el('small','',plain(n.observation)));
+      u.appendChild(li);});
+    d.appendChild(u);});
+  box.appendChild(d);
+  if(!un.length)return;
+  d=el('details','res-fold');d.open=open.length>1?open[1]:true;
+  d.appendChild(el('summary','','Unproven notes ('+un.length+')'));
+  d.appendChild(el('div','pv-form-hint','The agent wanted to record these as findings, but the proof is not complete. They are not saved as findings.'));
+  un.forEach(function(n){
+    var c=el('div','ac-find'),h=el('div','ac-head');
+    h.appendChild(el('span','pv-badge gray',n.severity));h.appendChild(el('strong','',plain(n.title)));c.appendChild(h);
+    c.appendChild(el('div','ac-url',plain(n.url)));c.appendChild(el('div','',plain(n.description)));
+    c.appendChild(el('div','res-gap','Missing:'));c.appendChild(_Parts.rows(list(n.missing)));d.appendChild(c);});
+  box.appendChild(d);
+}
+
+/* ── files of the run, in the reading pane ── */
+function openFile(name){
+  var box=clear($('rsPage')),run=_rsRun,mine=box.appendChild(el('div','','Reading '+name+'…'));
+  _RAV.get(_rsBase()+'/'+run+'/file?name='+encodeURIComponent(name)).then(function(d){
+    if(box.children[0]!==mine)return;
+    clear(box);
+    if(!d||d.error){box.appendChild(el('div','tk-err',plain(d&&d.error||'The file could not be read.')));}
+    else{
+      box.appendChild(el('strong','',plain(d.name)));
+      if(d.truncated)box.appendChild(el('div','tk-note','Only the first 500,000 bytes are shown here. The whole file is in the folder of this run.'));
+      box.appendChild(el('pre','tk-pre',plain(d.content)));
+    }
+    box.focus();
+  },function(){if(box.children[0]===mine)clear(box).appendChild(el('div','tk-err',LOST));});
+}
+
+/* ── the line to the agent, costs ── */
+function foot(r){
+  var u=r.usage,l=live(r),claude=r.engine==='claude',n=r.unread||0;
+  put('rsState','Run '+r.id+' · '+r.state+(r.state==='RUNNING'?(claude?' · Claude is working':' · thinking, a step can take 30 to 90 s on a CPU'):''));
+  put('rsUse',u?(r.model||'Claude')+' · turn '+r.turns+' of '+r.max_turns+' · about '+usd(u.cost_usd)+' of '+usd(u.budget_usd)+' for this run'+
+    (u.unconfirmed_usd?', '+usd(u.unconfirmed_usd)+' of it for calls that got lost and may have been billed':'')+' · '+u.requests+' requests · '+u.input_tokens+' tokens in, '+u.output_tokens+' out'+
+    (u.cache_read_tokens?', '+u.cache_read_tokens+' cached':'')+(r.shortened?' · older results shortened '+r.shortened+'×':''):'');
+  put('rsError',r.error?plain(r.error):'');
+  $('rsSayBox').hidden=!(claude&&(l||r.resumable));
+  $('rsResume').hidden=!r.resumable;
+  put('rsSayHint',(l?'The agent reads it before its next turn. A message approves nothing and changes no limit.':
+    'This run can go on in the same conversation with the turns and the money that are left. It reads your message first. Earlier approvals do not count any more.')+
+    (n?' '+n+(n===1?' message':' messages')+' not read yet.':'')+' Ctrl+Enter sends.');
+  $('rsCancel').style.display=l?'':'none';$('rsStart').disabled=l;
+  var sig=JSON.stringify([r.id,r.files]),box=$('rsFiles');
+  if(sig!==files){files=sig;clear(box);if(list(r.files).length){box.appendChild(el('span','','Files: '));r.files.forEach(function(f,i){if(i)box.appendChild(el('span','',', '));box.appendChild(link(plain(f),function(){openFile(f);}));});}}
+}
+function costs(c){
+  var k=c&&c.costs;
+  put('rsCost',!k?'':k.error?'Costs: '+plain(k.error):'Claude today: '+usd(k.today_usd)+(k.daily_cap_usd!=null?' of '+usd(k.daily_cap_usd)+' a day. Calls that could pass the limit are not sent.':', no daily limit (Settings).'));
+}
+function readCosts(){_RAV.get('/api/v7/claude/status').then(costs,function(){});}
+function draw(r){
+  if(drawn.id!==r.id){put('rsSayMsg','');say('');last=null;}
+  timeline(r);foot(r);aside(r);pending(r);
+  if(r.id+r.state!==was){was=r.id+r.state;if(r.engine==='claude')readCosts();}
+  if(last){var u=String(last).split(/\s+/)[0];last=null;rsRead(u);}
+}
+/* One chain of reads. An answer for a run that is not open any more, or that was overtaken, is dropped. */
+function poll(){
+  clearTimeout(_rsTimer);if(!_rsRun)return;
+  var at=++look,run=_rsRun;
+  function again(ms){_rsTimer=setTimeout(poll,ms);}
+  _RAV.get(_rsBase()+'/'+run).then(function(r){
+    if(at!==look||run!==_rsRun)return;
+    if(!r||!r.id){$('rsStart').disabled=false;          /* a run has an `error` of its own */
+      say('This run cannot be read: '+plain(r&&r.error||'no answer'));return;}
+    draw(r);if(live(r))again(1500);else runs();
+  },function(){if(at===look&&run===_rsRun)again(4000);});
+}
+function runs(){
+  _RAV.get(_rsBase()).then(function(d){
+    var sel=clear($('rsRuns'));sel.appendChild(el('option','','Previous runs…')).value='';
+    list(d&&d.runs).forEach(function(x){sel.appendChild(el('option','',plain(x.state+(x.resumable?' (can be resumed)':'')+(x.cost_usd!=null?' · '+usd(x.cost_usd):'')+' · '+String(x.objective).slice(0,60)))).value=x.id;});
+    sel.value='';
+  },function(){});
+}
+function open(id){if(id!==_rsRun)$('rsSay').value='';_rsRun=id;drawn={id:null,n:0};card='';notes=files=was='';$('rsPending').hidden=true;say('');poll();}
+function reset(){
+  _rsRun=null;look++;clearTimeout(_rsTimer);drawn={id:null,n:0};card='';notes=files=was='';
+  ['rsTimeline','rsNotes','rsAsk','rsAskMore','rsState','rsUse','rsError','rsFiles','rsMsg'].forEach(function(i){clear($(i));});
+  $('rsPending').hidden=true;$('rsSayBox').hidden=true;$('rsSay').value='';$('rsStart').disabled=false;$('rsCancel').style.display='none';
+}
+function send(){
+  var box=$('rsSay'),text=box.value,run=_rsRun;
+  if(sending)return;
+  if(!text.trim()){put('rsSayMsg','Write a message first.');box.focus();return;}
+  sending=true;$('rsSaySend').disabled=true;put('rsSayMsg','Sending…');
+  function end(d){
+    sending=false;$('rsSaySend').disabled=false;
+    if(run!==_rsRun)return;
+    if(d&&d.ok===true){if(box.value===text)box.value='';put('rsSayMsg','Sent.');poll();}
+    else put('rsSayMsg',d&&d.error?'Not sent: '+plain(d.error):LOST+' It is not certain that the message arrived.');
+  }
+  _RAV.post(_rsBase()+'/'+run+'/say',{text:text}).then(end,function(){end(null);});
+}
+function resume(){
+  var run=_rsRun,b=$('rsResume');
+  if(resuming)return;
+  if($('rsSay').value.trim()){put('rsSayMsg','Your message is not sent yet: send it or clear it, then resume.');$('rsSay').focus();return;}
+  resuming=b.disabled=true;put('rsSayMsg','Resuming…');
+  function end(d){
+    resuming=b.disabled=false;
+    if(run!==_rsRun)return;
+    if(d&&d.id===run){put('rsSayMsg','');draw(d);if(nowhere())$('rsSay').focus();}
+    else put('rsSayMsg',d&&d.error?'Not resumed: '+plain(d.error):LOST+' It is not certain that the run goes on.');
+    poll();
+  }
+  _RAV.post(_rsBase()+'/'+run+'/resume',{}).then(end,function(){end(null);});
+}
+return{draw:draw,poll:poll,runs:runs,open:open,reset:reset,send:send,resume:resume,say:say,costs:costs};
+})();
 function rsRead(url){var box=document.getElementById('rsPage');if(!box||!url)return;document.getElementById('rsUrl').value=url;box.innerHTML='opening…';
   _RAV.post('/api/v7/ravensec/read',{url:url}).then(function(p){
     if(p.error){box.innerHTML='<span style="color:var(--red)">'+_cellText(p.error)+'</span>';return;}
@@ -2714,58 +3076,56 @@ function newAgentTask(){
   navigateTo('ravensec');
   setTimeout(function(){ var o=document.getElementById('rsObjective'); if(o){ o.focus(); } }, 60);
 }
-function _rsNotice(html){ var t=document.getElementById('rsTimeline'); if(t){ t.innerHTML=html; } }
 function loadRavenSec(){
   _RAV.get('/api/v7/claude/status').then(function(c){
     var sel=document.getElementById('rsEngine');if(!sel)return;
+    _rsView.costs(c);
     var opt=sel.querySelector('option[value="claude"]');
     var ok=!!(c.configured&&c.enabled);
     opt.disabled=!ok;opt.textContent='Claude Opus 5.5 (API)'+(ok?'':c.configured?' — turned off in Settings':' — add a key in Settings');
     // Default to Claude; pick the local model only when it is actually ready.
     var lo=sel.querySelector('option[value="ravensec"]'),lready=!!(lo&&!lo.disabled&&lo.dataset.ready==='1');
-    if(!_rsRun){var want=(ok||!lready)?'claude':'ravensec';if(_rsEng!==want){_rsEng=want;_rsLoadRuns();}sel.value=_rsEng;}
+    if(!_rsRun){var want=(ok||!lready)?'claude':'ravensec';if(_rsEng!==want){_rsEng=want;_rsView.runs();}sel.value=_rsEng;}
   }).catch(function(){});
   _RAV.get('/api/v7/ravensec/status').then(function(s){
     var m=document.getElementById('rsModel'),t=document.getElementById('rsTrain');
     var lsel=document.getElementById('rsEngine'),lopt=lsel&&lsel.querySelector('option[value="ravensec"]');
     if(lopt){var lok=!!(s.enabled&&s.model_installed);lopt.disabled=!lok;lopt.dataset.ready=lok?'1':'0';
-      if(!lok&&!_rsRun&&lsel.value==='ravensec'){_rsEng='claude';lsel.value='claude';_rsLoadRuns();}
+      if(!lok&&!_rsRun&&lsel.value==='ravensec'){_rsEng='claude';lsel.value='claude';_rsView.runs();}
       lopt.textContent='RAVEN-Sec 0.5B (local)'+(lok?'':' — off, see docs/LOCAL_AI.md');}
     if(m&&!s.enabled){m.textContent='Local model: off (optional — docs/LOCAL_AI.md). The agent runs on Claude once a key is saved in Settings.';}
     else if(m)m.textContent=!s.model_installed?'No model installed':(s.fine_tuned?'Model: RAVEN-Sec 0.5B (fine-tune of '+s.base_model+') · local CPU · advisory':'Model: '+s.base_model+' (base) — RAVEN-Sec fine-tune still training · local CPU');
     var kb=s.knowledge_base||{};var kbt=kb.available?' · knowledge base: '+Object.values(kb.documents||{}).reduce(function(a,b){return a+b;},0)+' docs':'';
     if(t)t.textContent=(s.training_log&&!s.fine_tuned?'Training: '+s.training_log:(s.manifest?'Trained on '+s.manifest.examples_trained+' examples, final loss '+s.manifest.final_loss:''))+kbt;
   }).catch(function(){});
-  _rsLoadRuns();
+  _rsView.runs();
   _apLook();
   if(_rsBound)return;_rsBound=true;
   document.getElementById('rsRefresh').addEventListener('click',loadRavenSec);
   document.getElementById('rsStart').addEventListener('click',function(){
     var o=(document.getElementById('rsObjective').value||'').trim();
-    if(!o){ _rsNotice('<span style="color:var(--amber)">Write an objective first — what should the agent test, and on which in-scope target?</span>'); document.getElementById('rsObjective').focus(); return; }
-    var es=document.getElementById('rsEngine'), eo=es&&es.selectedOptions[0];
-    if(!eo||eo.disabled){ _rsNotice('<span style="color:var(--amber)">No AI engine is ready. Add your Anthropic API key in <a href="#" data-nav-go="settings">Settings → Claude</a>, or turn on a local model (docs/LOCAL_AI.md).</span>'); return; }
-    _RAV.post(_rsBase(),{objective:o}).then(function(r){if(r.error){_rsSig=null;document.getElementById('rsTimeline').innerHTML='<span style="color:var(--red)">'+_cellText(r.error)+'</span>';return;}_rsRun=r.id;_rsRenderRun(r);_rsPoll();});});
-  document.getElementById('rsCancel').addEventListener('click',function(){if(_rsRun)_RAV.post(_rsBase()+'/'+_rsRun+'/cancel',{}).then(_rsPoll);});
-  document.getElementById('rsEngine').addEventListener('change',function(){
-    _rsEng=this.value;_rsRun=null;_rsSig=null;clearTimeout(_rsTimer);
-    document.getElementById('rsTimeline').innerHTML='';document.getElementById('rsStart').disabled=false;
-    document.getElementById('rsCancel').style.display='none';_rsLoadRuns();});
-  document.getElementById('rsRuns').addEventListener('change',function(){if(this.value){_rsRun=this.value;_rsSig=null;_rsPoll();}});
+    if(!o){ _rsView.say('Write an objective first — what should the agent test, and on which in-scope target?'); document.getElementById('rsObjective').focus(); return; }
+    var es=document.getElementById('rsEngine'), eo=es&&es.selectedOptions[0],b=document.getElementById('rsStart');
+    if(!eo||eo.disabled){ _rsView.say('No AI engine is ready. Add your Anthropic API key in Settings under Claude, or turn on a local model (docs/LOCAL_AI.md).'); return; }
+    b.disabled=true;
+    _RAV.post(_rsBase(),{objective:o}).then(function(r){
+      if(!r||!r.id){b.disabled=false;_rsView.say(_Parts.plain(r&&r.error||'The local API gave no valid answer'));return;}
+      _rsView.open(r.id);
+    },function(){b.disabled=false;_rsView.say('Could not reach the local API. It is not certain that the run started.');});});
+  document.getElementById('rsCancel').addEventListener('click',function(){if(_rsRun)_RAV.post(_rsBase()+'/'+_rsRun+'/cancel',{}).then(_rsView.poll,_rsView.poll);});
+  document.getElementById('rsSaySend').addEventListener('click',_rsView.send);
+  document.getElementById('rsSay').addEventListener('keydown',function(e){if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();_rsView.send();}});
+  document.getElementById('rsResume').addEventListener('click',_rsView.resume);
+  document.getElementById('rsEngine').addEventListener('change',function(){_rsEng=this.value;_rsView.reset();_rsView.runs();});
+  document.getElementById('rsRuns').addEventListener('change',function(){if(this.value)_rsView.open(this.value);});
   document.getElementById('rsRead').addEventListener('click',function(){rsRead((document.getElementById('rsUrl').value||'').trim());});
   document.getElementById('rsSearch').addEventListener('click',rsSearch);
   document.getElementById('rsQuery').addEventListener('keydown',function(e){if(e.key==='Enter')rsSearch();});
   document.getElementById('view-ravensec').addEventListener('click',function(e){
-    var g=e.target.closest('[data-nav-go]');if(g){e.preventDefault();navigateTo(g.getAttribute('data-nav-go'));return;}
-    var a=e.target.closest('[data-rs-read]');if(a){e.preventDefault();rsRead(a.getAttribute('data-rs-read'));return;}
-    var f=e.target.closest('[data-rs-file]');if(f&&_rsRun){e.preventDefault();_RAV.get(_rsBase()+'/'+_rsRun+'/file?name='+encodeURIComponent(f.getAttribute('data-rs-file'))).then(function(d){document.getElementById('rsPage').innerHTML='<div style="font-weight:600">'+_cellText(d.name||'')+'</div>'+_rsPre(d.content||d.error||'',600);});return;}
-    var b=e.target.closest('[data-rs-act]');if(b&&_rsRun){var act=b.getAttribute('data-rs-act');var reason=(document.getElementById('rsDenyReason')||{}).value||'';
-      // Force one fresh render afterwards: if the decision was refused (stale id,
-      // network error) the state is unchanged and the disabled button must come back.
-      var _rsAfter=function(){_rsSig=null;_rsPoll();};
-      b.disabled=true;_RAV.post(_rsBase()+'/'+_rsRun+'/'+act,{action_id:b.getAttribute('data-rs-id'),reason:reason}).then(_rsAfter,_rsAfter);}
+    var a=e.target.closest('[data-rs-read]');if(a){e.preventDefault();rsRead(a.getAttribute('data-rs-read'));}
   });
 }
+/* agent page: end */
 function runLearningAssessment(){
   var btn=document.getElementById('learn-assess-btn');
   if(btn){btn.disabled=true;btn.textContent='Assessing…';}
@@ -2866,7 +3226,17 @@ function loadPlugins(){
 /* Settings */
 /* Claude (Anthropic API) settings. The key field is write-only: it is cleared after every
    save attempt and the server only ever returns a short hint (sk-ant-…abcd). */
-var _clBound=false;
+var _clBound=false,_clCap=false;
+function _clCosts(k){
+  var box=document.getElementById('claude-costs'),cap=document.getElementById('claude-cap'),days=k&&Array.isArray(k.days)?k.days:[];
+  _clCap=!!k&&!k.error;box.textContent='';
+  if(document.activeElement!==cap)cap.value=_clCap&&k.daily_cap_usd!=null?k.daily_cap_usd:'';
+  if(!k)return;
+  box.appendChild(_Parts.rows([k.error?'The costs cannot be read: '+k.error:'Used today: $'+Number(k.today_usd).toFixed(2)+(k.daily_cap_usd!=null?' of $'+Number(k.daily_cap_usd).toFixed(2):'')]));
+  if(days.length)box.appendChild(_Parts.fold('Costs by day ('+days.length+')',function(b){
+    b.appendChild(_Parts.rows(days.map(function(d){return d.day+': $'+Number(d.usd).toFixed(2)+', '+d.calls+' calls ('+
+      Object.keys(d.kinds||{}).map(function(n){return n+' $'+Number(d.kinds[n]).toFixed(2);}).join(', ')+')';})));}));
+}
 function _clMsg(t,c){var m=document.getElementById('claude-msg');if(m){m.textContent=t||'';m.style.color=c||'var(--txt2)';}}
 function loadClaude(){
   _RAV.get('/api/v7/claude/status').then(function(s){
@@ -2878,6 +3248,7 @@ function loadClaude(){
     var en=document.getElementById('claude-enabled');if(en)en.checked=!!s.enabled;
     var b=document.getElementById('claude-budget');if(b)b.value=s.budget_usd;
     var t=document.getElementById('claude-turns');if(t)t.value=s.max_turns;
+    _clCosts(s.costs);
   }).catch(function(){});
   if(_clBound)return;_clBound=true;
   document.getElementById('claude-save').addEventListener('click',function(){
@@ -2903,7 +3274,9 @@ function loadClaude(){
   document.getElementById('claude-opts').addEventListener('click',function(){
     var body={enabled:!!document.getElementById('claude-enabled').checked,
       budget_usd:parseFloat(document.getElementById('claude-budget').value),
-      max_turns:parseInt(document.getElementById('claude-turns').value,10)};
+      max_turns:parseInt(document.getElementById('claude-turns').value,10)},cap=document.getElementById('claude-cap');
+    if(cap.validity&&cap.validity.badInput){_clMsg('The daily limit must be a number, or empty for no limit.','var(--red)');cap.focus();return;}
+    if(_clCap)body.daily_cap_usd=cap.value.trim()===''?null:parseFloat(cap.value);      /* not when it could not be read: an empty field would remove it */
     _RAV.post('/api/v7/claude/settings',body).then(function(r){
       if(r.error)_clMsg('✖ '+r.error,'var(--red)');else{_clMsg('✔ Options saved.','var(--green)');loadClaude();loadSettings();}
     });
@@ -3437,7 +3810,7 @@ function $(id){return document.getElementById(id);}
 function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
 function clear(n){n.textContent='';return n;}
 function btn(text,fn){var b=el('button','pv-btn ghost',text);b.type='button';b.addEventListener('click',fn);return b;}
-function cut(v){v=v==null?'':String(v);return v.length>CUT?v.slice(0,CUT)+'… ['+(v.length-CUT)+' more characters]':v;}
+function cut(v){v=_Parts.plain(v);return v.length>CUT?v.slice(0,CUT)+'… ['+(v.length-CUT)+' more characters]':v;}
 function list(v){return Array.isArray(v)?v:[];}
 function say(text){$('ac-msg').textContent=text||'';}
 function tool(){var m=$('ac-mode').value;return cat.tools.filter(function(t){return t.name===m;})[0];}
@@ -3496,7 +3869,8 @@ function field(p){
   var k=p.kind,id='ac-p'+(++uid),row=el('div','pv-form-row'),lab=el('label','pv-form-lbl',p.name),inp,note;
   lab.htmlFor=id;if(p.required)lab.appendChild(el('span','tk-req',' * required'));
   if(k==='bool'){inp=el('input');inp.type='checkbox';inp.checked=p['default']===true;}
-  else if(k==='choice'){inp=el('select','pv-form-select');list(p.choices).forEach(function(c){inp.appendChild(el('option','',c)).value=c;});}
+  else if(k==='choice'){inp=el('select','pv-form-select');if(!p.required&&p['default']==null)inp.appendChild(el('option','','(not set)')).value='';
+    list(p.choices).forEach(function(c){inp.appendChild(el('option','',c)).value=c;});}
   else if(!p.binary&&(k==='text'||k==='list')){inp=el('textarea','pv-form-input mono');inp.rows=4;inp.spellcheck=false;if(k==='list')inp.placeholder='One per line';}
   else{inp=el('input','pv-form-input');inp.type=k==='int'||k==='float'?'number':'text';if(k==='float')inp.step='any';}
   if(k!=='bool'&&p['default']!=null)inp.value=Array.isArray(p['default'])?p['default'].join('\n'):String(p['default']);
@@ -3593,32 +3967,37 @@ function copyBtn(text){
   b.setAttribute('aria-label','Copy the command');return b;
 }
 function badge(v){return el('span','pv-badge '+(TONE[v]||'gray'),v);}
-function more(title,text){var d=el('details');d.appendChild(el('summary','',title));d.appendChild(el('pre','tk-pre',text));return d;}
+function more(title,text){var d=el('details');d.appendChild(el('summary','',title));d.appendChild(el('pre','tk-pre',_Parts.plain(text)));return d;}
 function finding(f){
-  var box=el('div','ac-find'),head=el('div','ac-head'),cmd=list(f.reproduce).join('\n');
-  head.appendChild(badge(f.severity));head.appendChild(badge(f.confidence));head.appendChild(el('strong','',cut(f.title)));
+  var box=el('div','ac-find'),head=el('div','ac-head'),state=_Parts.ledger(f),cmd=list(f.reproduce).join('\n');
+  head.appendChild(badge(f.severity));head.appendChild(badge(f.confidence));if(state)head.appendChild(state);head.appendChild(el('strong','',cut(f.title)));
   box.appendChild(head);
   box.appendChild(el('div','ac-url',cut((f.method||'')+' '+f.url+(f.param?'  ['+f.point+' '+f.param+']':''))));
   box.appendChild(el('div','','Evidence: '+cut(f.evidence)));
   if(f.description)box.appendChild(el('div','pv-form-hint',cut(f.description)));
+  _Parts.extras(box,f);
   if(cmd){box.appendChild(el('pre','tk-pre',cut(cmd)));box.appendChild(copyBtn(cmd));}
   if(f.remediation)box.appendChild(el('div','pv-form-hint','Fix: '+cut(f.remediation)));
   box.appendChild(el('div','pv-form-hint',[f.check_id,f.cwe,f.saved_id?'saved as a candidate':''].filter(Boolean).join(' · ')));
   return box;
 }
 function show(d){
-  var out=clear($('ac-out')),r=d.result,fs,gaps,data;
+  var out=clear($('ac-out')),r=d.result,fs,gaps,data,sorted,box;
   if(!r)return;
   fs=list(r.findings);gaps=list(r.skipped).concat(list(r.errors));
   out.appendChild(el('strong','','Findings: '+fs.length));
   out.appendChild(el('div','pv-form-hint',fs.length?'Candidates. Confirm each one by hand before you report it.':'These checks found nothing at these targets. That is not proof that nothing is there.'));
   if(r.stats&&r.stats.stopped)out.appendChild(el('div','tk-note','Stopped early: '+cut(r.stats.stopped)));
-  fs.forEach(function(f){out.appendChild(finding(f));});
-  if(list(r.lines).length)out.appendChild(el('pre','tk-pre',r.lines.join('\n')));
-  if(gaps.length)out.appendChild(more('Not tested ('+gaps.length+')',gaps.join('\n')));
-  if(list(r.signals).length)out.appendChild(more('Passive review signals ('+r.signals.length+')',
-    r.signals.map(function(s){return s.severity+'  '+s.title+'  '+s.url;}).join('\n')));
-  if(r.data!=null){data=JSON.stringify(r.data,null,2);out.appendChild(more('Full data',data.length>200000?data.slice(0,200000)+'…':data));}
+  sorted=_Parts.sort(fs,r.gone);
+  if(sorted[2])out.appendChild(el('div','pv-form-hint',sorted[2]));
+  sorted[0].forEach(function(f){out.appendChild(finding(f));});
+  if(sorted[1].length)out.appendChild(_Parts.fold('Dismissed by you ('+sorted[1].length+')',function(b){sorted[1].forEach(function(f){b.appendChild(finding(f));});}));
+  if(list(r.lines).length)out.appendChild(el('pre','tk-pre',_Parts.plain(r.lines.join('\n'))));
+  _Parts.coverage(out,r.coverage);
+  if(gaps.length){box=more('Not tested ('+gaps.length+')',gaps.join('\n'));box.open=gaps.length<=12;out.appendChild(box);}
+  if((box=_Parts.signals(r.signals,'Signals, grouped by host')))out.appendChild(box);
+  if(r.data!=null){data=JSON.stringify(r.data,null,2);
+    out.appendChild(more('Full data',data.length>200000?data.slice(0,200000)+'…':data));}
   out.appendChild(btn('Download JSON',function(){
     var url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'})),a=el('a');
     a.href=url;a.download='active-'+String(d.job_id).replace(/[^\w-]+/g,'')+'.json';
@@ -3653,12 +4032,12 @@ var CUT=3000,CAP=100,END=['DONE','FAILED','CANCELLED'],OWN=['Manual is the defau
   PROOF={__proto__:null,reproduced:'proven again',cannot_confirm:'not confirmed',not_reproduced:'not seen again',not_run:'not re-run'},
   LOST='Could not reach the local API. ';
 var st=null,timer=0,epoch=0,open=0,modeNo=0,lastMode='',asking=false,checkNo=0,starting=false,touched=false,scope='',shownJob='',
-  pendingId='',shownAt=0,answered=false,listed='',heldOpen=true;
+  pendingId='',shownAt=0,answered=false,listed='',heldOpen=true,saved=null;
 function $(id){return document.getElementById(id);}
 function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
 function clear(n){n.textContent='';return n;}
 function put(id,text){if($(id).textContent!==text)$(id).textContent=text;}
-function cut(v){v=v==null?'':String(v);return v.length>CUT?v.slice(0,CUT)+'…':v;}
+function cut(v){v=_Parts.plain(v);return v.length>CUT?v.slice(0,CUT)+'…':v;}
 function list(v){return Array.isArray(v)?v:[];}
 function keys(v){return v&&typeof v==='object'?Object.keys(v):[];}
 function btn(text,cls,fn){var b=el('button','pv-btn '+cls,text);b.type='button';b.addEventListener('click',fn);return b;}
@@ -3870,14 +4249,24 @@ function cancel(){
 }
 /* The status shortens long texts. Half a command would do something else, so it is left out. */
 function command(c){c=String(c);return c.length>1000&&/\.\.\.$/.test(c)?'(too long to show here, it is in the saved result)':c;}
-function finding(f){
-  var box=el('div','ac-find'),head=el('div','ac-head'),proof=f.proof||{};
+/* The status holds shortened findings; the saved result has the whole record, and is read only when one is opened. */
+function whole(job,f,i,done){
+  if(!saved||saved[0]!==job)saved=[job,_RAV.get('/api/v7/active/jobs/'+encodeURIComponent(job))];
+  saved[1].then(function(d){
+    var g=list(d&&d.result&&d.result.findings)[i],same=g&&g.check_id===f.check_id&&String(g.url).slice(0,900)===String(f.url).slice(0,900);
+    done(same?(g.detail||{}).exchange:{error:'The saved result does not hold this record.'});
+  },function(){saved=null;done({error:LOST+'Close this and open it again to retry.'},true);});
+}
+function finding(f,i,job){
+  var box=el('div','ac-find'),head=el('div','ac-head'),proof=f.proof||{},state=_Parts.ledger(f);
   head.appendChild(badge(f.severity));if(proof.verdict)head.appendChild(badge(proof.verdict,PROOF[proof.verdict]));
+  if(state)head.appendChild(state);
   head.appendChild(el('strong','',cut(f.title)));box.appendChild(head);
   box.appendChild(el('div','ac-url',cut((f.method||'')+' '+f.url+(f.param?'  ['+f.param+']':''))));
   box.appendChild(el('div','','Evidence: '+cut(f.evidence)));
   if(proof.reason)box.appendChild(el('div','pv-form-hint','Second look: '+cut(proof.reason)));
-  if(list(f.reproduce).length)box.appendChild(el('pre','tk-pre',f.reproduce.map(command).join('\n')));
+  _Parts.extras(box,f,function(done){whole(job,f,i,done);});
+  if(list(f.reproduce).length)box.appendChild(el('pre','tk-pre',_Parts.plain(f.reproduce.map(command).join('\n'))));
   if(f.remediation)box.appendChild(el('div','pv-form-hint','Fix: '+cut(f.remediation)));
   return box;
 }
@@ -3886,17 +4275,24 @@ function chain(c){
     list(c.links).map(function(l){return '\n  - '+l.title+', '+l.where;}).join('');
 }
 function result(run){
-  var out=clear($('ap-out')),r=run.result,fs;
+  var out=clear($('ap-out')),r=run.result,fs,sorted,box;
   if(run.error)out.appendChild(el('div','tk-note','The hunt ended with an error: '+cut(run.error)));
   if(!r)return;
   fs=list(r.findings);
   out.appendChild(el('strong','','Findings: '+fs.length+(fs.length>=CAP?', more may be in the saved result':'')));
   out.appendChild(el('div','pv-form-hint',fs.length?'Candidates, nothing was reported to anyone. Confirm each one by hand before you report it.':'Nothing was found. That is not proof that nothing is there.'));
   if(r.stopped)out.appendChild(el('div','tk-note','Stopped early: '+cut(r.stopped)));
-  fs.forEach(function(f){out.appendChild(finding(f));});
+  sorted=_Parts.sort(fs,r.gone);
+  function add(to){return function(f){to.appendChild(finding(f,fs.indexOf(f),run.job_id));};}
+  if(sorted[2])out.appendChild(el('div','pv-form-hint',sorted[2]));
+  sorted[0].forEach(add(out));
+  if(sorted[1].length)out.appendChild(_Parts.fold('Dismissed by you ('+sorted[1].length+')',function(b){sorted[1].forEach(add(b));}));
+  if((box=_Parts.signals(r.signals,'Signals worth a look'+(list(r.signals).length>=CAP?', more may be in the saved result':''))))out.appendChild(box);
+  more(out,'Hosts taken over from answers',list(r.named_hosts).map(function(h){return h.origin+': named by '+h.source;}));
   more(out,'Possible chains, not proven',list(r.chains).map(chain),'\n\n');
   more(out,'Skills worth a look by hand',list(r.skills).filter(function(s){var b=list(s.because);return !list(s.ran).length&&!(b.length===1&&b[0]==='always');})
     .map(function(s){return s.name+(list(s.because).length?' ('+s.because.join(', ')+')':'')+': '+s.description;}));
+  _Parts.coverage(out,r.coverage);
   more(out,'Not tested',list(r.not_tested));
   more(out,'Errors',list(r.errors));
 }

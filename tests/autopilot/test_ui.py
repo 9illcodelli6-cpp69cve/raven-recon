@@ -10,7 +10,7 @@ import pytest
 from raven.api import server
 from raven.autopilot import app
 from raven.autopilot.hunt import HuntResult, Step
-from tests.active.test_app_ui import FAKE, HTML, NODE, Parsed, between
+from tests.active.test_app_ui import FAKE, HTML, NODE, PARTS, Parsed, between
 from tests.autopilot.test_app import env, live  # noqa: F401  (fixtures)
 
 CODE = ("/* autopilot view: start */", "/* autopilot view: end */")
@@ -37,7 +37,7 @@ def test_segments_and_ids():
 
 def test_routes_exist_and_only_the_token_helper_is_used():
     routes = set(re.findall(r"/api/[\w/-]*", JS))
-    assert routes == {"/api/jobs/", *("/api/v7/autopilot/" + r for r in ("status", "mode", "start", "decide", "resume-host"))}
+    assert routes == {"/api/jobs/", "/api/v7/active/jobs/", *("/api/v7/autopilot/" + r for r in ("status", "mode", "start", "decide", "resume-host"))}
     for word in ("RAVEN_TOKEN", "fetch(", "XMLHttpRequest", "localStorage", "sessionStorage", "document.cookie", "window.", "sendBeacon",
                  "location.", "console."):
         assert word not in JS, word
@@ -140,7 +140,7 @@ def run_page(scenario, status=None, tmp=None):
                        "window": None, "respect_robots": True, "blockers": [], "notes": []}}
     step = Step("s1", "Crawl", "pages", ("https://a.test/",), "safe", 40).to_dict()
     world = WORLD.replace("__STATUS__", json.dumps(status or guard)).replace("clone(STEP)", json.dumps(step))
-    source = PAGE.replace("__TAGS__", json.dumps(TAGS)) + world + "\n" + JS + "\n(async()=>{" + scenario \
+    source = PAGE.replace("__TAGS__", json.dumps(TAGS)) + world + "\n" + PARTS + JS + "\n(async()=>{" + scenario \
         + "\nconsole.log('ok');process.exit(0);})().catch(e=>{console.error(e&&e.stack||e);process.exit(1);});"
     out = subprocess.run([NODE, "-"], input="'use strict';" + source, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr[-3000:] + out.stdout[-500:]
@@ -364,6 +364,32 @@ def test_result_shows_proof_chains_and_the_skills_left_to_do():
 
 
 @node
+def test_result_shows_evidence_ledger_signals_and_coverage():
+    """The status shortens a finding, so the exchange comes from the saved result, once, and only when it is opened."""
+    sha = "b" * 64
+    answer = {"status": 200, "headers": [["Content-Type", "text/html"]], "length": 5, "sha256": sha, "excerpt": "<img src=x onerror=alert(1)>", "offset": 0}
+    exchange = {"v": 1, "at": "t", "who": "session", "accounts": {"session": ["Cookie"]}, "no_replay": "", "request": {"method": "GET", "url": "https://a.test/1", "headers": [["A", "b"]], "body": ""},
+                "response": answer, "compare": [{"role": "control", "who": "second", "request": {"method": "GET", "url": "https://a.test/2", "headers": [["Accept", "deep"]], "body": ""}, "response": None}]}
+    row = {"check_id": "c", "title": "T", "severity": "high", "confidence": "firm", "url": "https://a.test/1", "method": "GET", "evidence": "e",
+           "proof": {"verdict": "reproduced"}, "reproduce": [], "detail": {"exchange": exchange, "not_tested": ["writes"], "source": {"at": "app.py:3", "handler": "h", "guards": ["login"]}}}
+    res = HuntResult(signals=[{"severity": "medium", "title": "S", "url": "https://a.test/", "urls": ["https://a.test/", "https://a.test/b"], "pages": 2}],
+                     coverage={"requests": 2, "checks": 3, "pairs": 6, "tested": 4, "gaps": []}, named_hosts=[{"origin": "https://b.a.test", "source": "CSP"}])
+    res.findings = [{**row, "ledger": "dismissed", "title": "Old", "check_id": "d"}, {**row, "ledger": "back", "last_seen": "2026-12-01T00:00:00Z"}]
+    small = app._small({k: v for k, v in res.to_dict().items() if k != "steps"})
+    assert small["findings"][1]["detail"]["exchange"]["compare"][0]["request"]["headers"] != [["Accept", "deep"]]
+    run_page("const FULL=" + json.dumps({"result": res.to_dict()}) + ";S.run=Object.assign(clone(RUN),{state:'DONE',result:" + json.dumps(small) + r"""});
+  const was=_RAV.get;let down=true;_RAV.get=p=>{if(!p.includes('/active/jobs/'))return was(p);calls.push(['JOB',p]);return down?Promise.reject(new Error('x')):Promise.resolve(FULL);};
+  await open();const out=$('ap-out'),folds=w=>out.all(x=>x.tagName==='details'&&x.children[0].textContent.startsWith(w)),show=d=>{d.open=true;d.fire('toggle');};
+  for(const w of ['Findings: 2','Compared with earlier runs: 1 back, 1 dismissed.','It was gone in an earlier run','Last seen 2026-12-01','Source: app.py:3 h [login]','Not tested:writes','4 of 6 tests really ran','Dismissed by you (1)','https://b.a.test: named by CSP'])has('ap-out',w);
+  hasNot('ap-out','Old');show(folds('Dismissed')[0]);has('ap-out','Old');show(folds('Signals worth')[0]);has('ap-out','On 2 pages');
+  const jobs=()=>calls.filter(c=>c[0]==='JOB');assert.strictEqual(jobs().length,0);
+  const x=folds('The recorded exchange');show(x[0]);await tick();assert.ok(x[0].textContent.includes('Could not reach'));down=false;
+  show(x[0]);show(x[1]);await tick();assert.ok(x[0].textContent.includes('SHA-256'));assert.deepStrictEqual(jobs().map(c=>c[1]),Array(2).fill('/api/v7/active/jobs/abc123'));
+  for(const w of ['Accept: deep',X,'session used Cookie','Its answer was not recorded','a control that must not show it, sent as second'])assert.ok(x[1].textContent.includes(w),w+x[1].textContent);
+  assert.strictEqual(out.all(n=>n.tagName==='img').length,0);""")
+
+
+@node
 def test_limits_come_back_after_a_reload_and_nothing_crosses_scopes():
     run_page(r"""
   Object.assign(S.rules,{deny_paths:['/pay'],rate:1,allow:['safe','intrusive'],headers:[['X-Bug-Bounty','me']],window:'08:00-18:00',respect_robots:false,notes:['n']});await open();
@@ -415,12 +441,15 @@ def test_the_page_drives_the_real_app(live):  # noqa: F811
   $('ap-rate').value='7';$('ap-auto').click();await until(()=>text('ap-msg').includes('other limits'),'other limits');
   $('ap-rate').value='20';$('ap-auto').click();await until(()=>text('ap-nav-mode')==='AUTO','auto');
   await until(()=>text('ap-status')==='DONE','end');assert.ok(text('ap-out').includes('Echoed <input>'),text('ap-out'));
+  assert.ok(text('ap-out').includes('tests really ran')&&text('ap-out').includes('Compared with earlier runs: '),text('ap-out'));
+  const x=$('ap-out').all(n=>n.tagName==='details'&&n.textContent==='The recorded exchange')[0];x.open=true;x.fire('toggle');
+  await until(()=>x.textContent.includes('SHA-256'),'exchange');assert.ok(/Proof, sent as /.test(x.textContent)&&/HTTP 200/.test(x.textContent)&&!x.textContent.includes('...'),x.textContent);
   $('ap-manual').click();await until(()=>text('ap-nav-mode')==='','manual');
   assert.ok(Object.values(byId).every(n=>!n.textContent.includes(OWNER)&&!n.textContent.includes(OTHER)));
   assert.deepStrictEqual(calls.filter(c=>c[3]!==200).map(c=>[c[1].split('/').pop(),c[3]]),[['mode',400],['mode',400]]);"""
     values = {"PORT": live.port, "TOKEN": server.SESSION_TOKEN, "ROOT": live.root_url, "OWNER": "owner-session-value-123456",
               "OTHER": "other-session-value-654321"}
-    source = PAGE.replace("__TAGS__", json.dumps(TAGS)) + "".join(f"const {k}={json.dumps(v)};" for k, v in values.items()) + LIVE + JS \
+    source = PAGE.replace("__TAGS__", json.dumps(TAGS)) + "".join(f"const {k}={json.dumps(v)};" for k, v in values.items()) + LIVE + PARTS + JS \
         + "\n(async()=>{" + scenario + "\nconsole.log('ok');process.exit(0);})().catch(e=>{console.error(e&&e.stack||e);process.exit(1);});"
     out = subprocess.run([NODE, "-"], input=source, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr[-3000:] + out.stdout[-500:]
