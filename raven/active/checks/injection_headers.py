@@ -9,15 +9,25 @@ page is not a redirect, else at most 5.
 
 ``host.reflection``: headers that override the host name (``X-Forwarded-Host``, ``Forwarded`` ...) get random
 hosts under the reserved ``.example`` TLD. Reported only when one becomes the host of a URL the page
-uses (``Location``, canonical link, form action, script ...), not when it is printed as text. RAVEN's
-senders always set ``Host`` themselves, so a changed ``Host`` header itself cannot be tested here, and
-mail (password reset) is outside what a response shows. Every request carries its own random query
-parameter so that no shared cache entry can be poisoned; when the cache visibly ignores the query
-string the check stops before it sends an override header. Requests: 2, at most 6.
+uses (``Location``, canonical link, form action, script ...), not when it is printed as text. When no such
+header is used, ``Host`` itself is tried over the raw sender, on the same checked address: the target's own
+name with a random port, which every server still gives to the same site. If that port comes back in a link,
+one more request puts a random ``.example`` name after the port (``target:port@name``); only when links then
+lead to that name is a foreign host proven. Another name alone is never sent: on a shared address it could reach
+somebody else's site, so a finding without that proof says what is open.
+
+Every request carries its own random query parameter so that no shared cache entry can be poisoned; when the
+cache visibly ignores the query string the check stops before it sends an override header.
+
+A POST, PUT or PATCH is a write (and a reset form sends a mail): it is repeated only with ``state_changing``
+allowed, and without the extra plain request. Mail is outside what a response shows, so for a
+request that looks like it sends one the report says what to look for in the mailbox.
+Requests: 3 (a write: 2) when nothing is found, at most 8.
 """
 from __future__ import annotations
 
 import re
+import secrets
 from urllib.parse import urlsplit, urlunsplit
 
 from ...analyzers.redirects import parse_location
@@ -98,11 +108,13 @@ class CrlfPath(_Crlf):
 OVERRIDES = (("X-Forwarded-Host", "{}"), ("X-Host", "{}"), ("X-Original-Host", "{}"), ("X-Forwarded-Server", "{}"),
              ("X-HTTP-Host-Override", "{}"), ("Forwarded", "host={}"))
 _SENSITIVE = re.compile(r"reset|passw|token|verif|confirm|activat|invit|oauth|sso|login|signin", re.I)
+_MAILS = re.compile(r"reset|forgot|recover|invit|verif|confirm|activat|magic|newsletter|subscri", re.I)
 _STRONG = re.compile(r"Location|Refresh|meta refresh|script|form|iframe|base|canonical|stylesheet|og:url", re.I)
 
 
-def host_uses(url: str, resp: Resp, host: str) -> list:
-    """``(where, value)`` for every URL in ``resp`` whose host is ``host``."""
+def host_uses(url: str, resp: Resp, name: str, port: int = None) -> list:
+    """``(where, value)`` for every URL in ``resp`` whose host is ``name`` (and whose port is ``port``)."""
+    host = name if port is None else f"[{name}]:{port}" if ":" in name else f"{name}:{port}"
     found = [("Location header", resp.header("location")), ("Refresh header", refresh_url(resp.header("refresh"))),
              ("Link header", resp.header("link").partition("<")[2].partition(">")[0])]
     body = resp.body[:MAX_HTML]
@@ -114,7 +126,8 @@ def host_uses(url: str, resp: Resp, host: str) -> list:
             found += [("script text", m[0].replace("\\/", "/")) for s in page.scripts for m in as_url.finditer(s)]
         else:
             found += [(resp.content_type or "body", m[0].replace("\\/", "/")) for m in as_url.finditer(body)]
-    return [(where, v) for where, v in found if v and host in v.lower() and parse_location(url, v).host == host]
+    targets = [(where, v, parse_location(url, v)) for where, v in found if v and host in v.lower()]
+    return [(where, v) for where, v, t in targets if t.host == name and (port is None or t.port == port)]
 
 
 @register
@@ -129,11 +142,20 @@ class HostReflection(Check):
                     "07-Input_Validation_Testing/17-Testing_for_Host_Header_Injection"))
 
     def run_request(self, ctx, req, baseline):
-        if req.method != "GET":
+        writes = req.state_changing
+        if req.method not in ("GET", "POST", "PUT", "PATCH") or writes and not ctx.allows_risk("state_changing"):
             return
-        first = ctx.send(cache_busted(req))
-        if not first.ok or from_cache(first):
+        first = baseline if writes else ctx.send(cache_busted(req))
+        if not first.ok or not writes and from_cache(first):
             return                                   # a never-seen URL served from cache: the query is not in the key
+        found = list(self._overrides(ctx, req, first)) or list(self._host(ctx, req))
+        if writes and not found and _MAILS.search(urlsplit(req.url).path):
+            ctx.note(f"host.reflection: {req.method} {req.url.partition('?')[0]} looks like it sends a mail, which no response shows. "
+                     "It was sent with foreign host headers: a link to a host that starts with 'rvn', or to an odd port of the "
+                     "site, in your mailbox means that mails can be poisoned")
+        yield from found
+
+    def _overrides(self, ctx, req, first):
         # All headers at once, each with its own host: the host that comes back names the header.
         probe, resp, hits = self._send(ctx, req, OVERRIDES)
         if not hits and first.status < 400 and (not resp.ok or resp.status >= 400):
@@ -160,7 +182,50 @@ class HostReflection(Check):
                      "the same value in an unknown header is not used.",
             description="Impact needs a second step: a shared cache that stores this answer, or a mail built the same way.",
             detail={"header": name, "uses": [{"where": w, "value": v[:200]} for w, v in uses[:10]],
-                    "also": sorted({h[0][0] for h in hits} - {name})})
+                    "also": sorted({h[0][0] for h in hits} - {name}),
+                    "not_tested": ["The Host header itself was not tried, because this header already shows the flaw."]})
+
+    def _host(self, ctx, req):
+        """``Host`` itself: the same site with a marked port, then a random name behind the port."""
+        if ctx.raw_send is None:
+            return
+        name = urlsplit(req.url).hostname or ""
+        shown = f"[{name}]" if ":" in name else name
+
+        def marked():
+            port = 40_000 + secrets.randbelow(20_000)
+            probe = cache_busted(req)
+            resp = ctx.raw_send.send_host(probe, f":{port}")
+            return port, probe.with_header("Host", f"{shown}:{port}"), resp, host_uses(req.url, resp, name, port) if resp.ok else []
+
+        _, _, _, uses = marked()
+        if not uses:
+            return
+        port, probe, resp, again = marked()
+        where = {w for w, _ in uses} & {w for w, _ in again}
+        other = 40_000 + secrets.randbelow(20_000)
+        control = cache_busted(req).with_header(f"X-{token()}", f"{shown}:{other}")
+        if not where or host_uses(req.url, ctx.send(control), name, other):
+            return
+        uses = [(w, v) for w, v in again if w in where]
+        foreign, probe2 = f"{token()}.example", cache_busted(req)
+        resp2 = ctx.raw_send.send_host(probe2, f":{port}@{foreign}")
+        led = host_uses(req.url, resp2, foreign) if resp2.ok else []
+        if led:
+            uses, resp, probe = led, resp2, probe2.with_header("Host", f"{shown}:{port}@{foreign}")
+        serious = [(w, v) for w, v in uses if _STRONG.search(w) or _SENSITIVE.search(v)]
+        place, value = (serious or uses)[0]
+        yield self.finding(
+            url=req.url, param="Host", point_kind="header", request=probe, response=resp, steps=[control],
+            severity="medium" if serious and led else "low", confidence="confirmed",
+            title=self.info.title if led else "Links take the port from the Host header",
+            evidence=f"The Host header is used in {place}: {value[:160]!r}. Two random ports came back; the same text in an "
+                     "unknown header does not." + (f" With '{shown}:{port}@{foreign}' the link leads to another host." if led else ""),
+            description="Impact needs a second step: a shared cache that stores this answer, or a mail built the same way.",
+            detail={"header": "Host", "uses": [{"where": w, "value": v[:200]} for w, v in uses[:10]], "foreign_host": bool(led),
+                    "not_tested": [] if led else [
+                        "Whether another name in Host is accepted too: RAVEN sends only the target's own name, because another name "
+                        "can reach somebody else's site on a shared address. Without that, only the port can be chosen."]})
 
     @staticmethod
     def _send(ctx, req, headers):
