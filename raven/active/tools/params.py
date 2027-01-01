@@ -15,6 +15,11 @@ cache-busting query parameter so that a shared cache never stores a probed page 
 Requests: up to 12 to learn the endpoint, one per group of up to 100 names (one per name if the endpoint rejects
 unknown parameters), then per reacting name about 2*log2(group) to isolate and 3 to 6 to verify. ``max_requests``
 (default 400) is a hard cap on all of it; hitting it returns the results so far.
+
+Names that say whose data is wanted (``user_id``, ``account_id``, ``tenant_id``, ``X-User-Id``) ignore a random text, so
+they are also tried with an id of your other test account: one you give (``other_ids``), one from its token, or one that
+only that account was given in this run. A finding needs values of that account in account A's answer, twice, and not
+for a random id of the same shape, nor for an anonymous caller. GET only; at most 40 requests. No id is guessed.
 """
 from __future__ import annotations
 
@@ -33,6 +38,8 @@ from ...analyzers.wordlist_builder import WordSource, collect_words, variants
 from ...security.redaction import redact
 from ..compare import MAX_COMPARE, lines as _lines, normalise
 from ..http import Req, Resp, StopScan
+from ..idledger import noun
+from ..login import Identity
 from ..model import Finding, encode_pairs
 from ..session import Param, ToolResult
 
@@ -47,6 +54,7 @@ PARAMS = (
     Param("body", "Base request body the names are added to", kind="text"),
     Param("wordlist", "Own list of names, one per line (replaces the built-in list)", kind="text", file=True),
     Param("max_requests", "Hard cap on requests", kind="int", default=400),
+    Param("other_ids", "Ids of your other test account, tried in names such as user_id (needs --identity)", kind="list"),
 )
 
 GROUP = {"query": 80, "form": 100, "json": 100, "header": 30, "cookie": 40}        # names per request
@@ -72,6 +80,12 @@ _SWITCH = re.compile(r"(?:^|_)(?:is|has|show|with|include|no|enable|debug|dbg|te
                      r"preview|beta|staging|sandbox|draft|profile|profiler|profiling|explain|raw|full|pretty|nocache|"
                      r"mobile|print|expand|all|embed|feature|flag|bypass|source|diagnostics?|demo|mock|hidden)(?:_|$)")
 _NUMBER = re.compile(r"(?:^|_)(?:page|limit|offset|size|count|per|skip|take|start|rows|depth|level|version|v)(?:_|$)")
+_WHO = ("user", "account", "customer", "member", "owner", "uid", "profile", "person", "employee", "patient", "student", "sub", "subscriber")
+_GROUP = ("tenant", "org", "organization", "organisation", "company", "workspace", "team")
+_WHOSE = ("user_id", "userId", "uid", "user", "account_id", "accountId", "account", "customer_id", "customerId", "owner_id", "ownerId",
+          "member_id", "profile_id", "tenant_id", "tenantId", "org_id", "orgId", "organization_id", "company_id", "workspace_id", "team_id")
+_WHOSE_HEADERS = ("X-User-Id", "X-User", "X-Account-Id", "X-Customer-Id", "X-Tenant-Id", "X-Org-Id", "X-Organization-Id", "X-Workspace-Id")
+OVERRIDE_REQUESTS = 40
 _DEBUG = re.compile(r"(?:^|_)(?:x?debug(?:ger|ging)?|dbg|trace|verbose|profil(?:e|er|ing)|explain|diagnostics?|stack"
                     r"|stacktrace)(?:_|$)")
 # A firewall that dislikes the word "cmd" makes any page "react" to it.
@@ -612,6 +626,109 @@ def candidate_words(where: str, page=(), custom: str = "") -> list:
     return list(dict.fromkeys([*words, *styled]))[:MAX_WORDS]
 
 
+# ── names that say whose data is wanted ──────────────────────────────────────
+
+def override(session, req: Req, where: str, words=(), other_ids=(), limit: int = OVERRIDE_REQUESTS) -> dict:
+    """Does a hidden ``user_id``-like name make ``req`` answer account A with the other account's data?
+
+    Returns ``{"rows": [...], "findings": [...], "requests": n, "notes": [...]}``."""
+    from .authz import ANON, OWNER, _claims, _common, _trivial, id_kind, look, private_kinds, random_id
+    out = {"rows": [], "findings": [], "requests": 0, "notes": []}
+    if req.method != "GET" or where not in ("query", "header"):
+        return out
+    label = next(iter(session.identities), "")
+    if not label:
+        out["notes"].append("names such as user_id were not tried with an id of another account: give one with --identity")
+        return out
+    who = session.identities[label]
+    who = who if isinstance(who, Identity) else Identity(who)
+
+    def ask(names=(), value="", sender=OWNER):
+        if out["requests"] >= min(limit, OVERRIDE_REQUESTS) or session.client.remaining < 1:
+            raise _Halt
+        out["requests"] += 1
+        made = with_params(req, where, [(n, value) for n in names])
+        if where == "header":                            # no shared cache may keep such a page
+            made = with_params(made, "query", [("rvncb", fresh_value())])
+        return look(who.send(session.client, made) if sender == label else session.send(made, identity=sender == OWNER)), made
+
+    present = _present(session, req, where)
+    names = [n for n in dict.fromkeys([*(_WHOSE_HEADERS if where == "header" else _WHOSE),
+                                       *(w for w in words if noun(w) in _WHO + _GROUP and re.search(r"(?i)id$", w))])
+             if (n.lower() if where == "header" else n) not in present][:60]
+    try:
+        theirs = _common(ask(sender=label)[0], ask(sender=label)[0])
+        mine = ask()[0]
+        seen = set(mine.leaves) | set(ask()[0].leaves)
+        for who_, view in ((OWNER, mine), (label, theirs)):
+            if view.ok:
+                session.ledger.learn(who_, req, view.resp)
+        if theirs.kind != "content" or not mine.ok:
+            out["notes"].append(f"names such as user_id were not tried with an id of {label!r}: {urlsplit(req.url).path} gives "
+                                + (f"{label!r} no normal answer ({theirs.resp.status})" if mine.ok else f"account A none ({mine.resp.status})"))
+            return out
+        only = {v for v, keys in theirs.leaves.items() if v not in seen and not all(_trivial(k.split(".")[-1], v) for k in keys)}
+        claims, known = sorted(_claims(who.headers_for(req.url).items())), session.ledger.owned_only(label)
+        ids = {group: list(dict.fromkeys([*other_ids, *(claims if group is _WHO else ()), *(k.value for k in known if k.noun in group)]))[:3]
+               for group in (_WHO, _GROUP)}
+        if not only or not any(ids.values()):
+            out["notes"].append(f"names such as user_id were not tried: " + (f"no id of {label!r} is known (other_ids)" if only else
+                                f"{label!r} gets nothing here that account A does not"))
+            return out
+
+        def hits(view, value) -> set:
+            return {v for v in only if value not in v and v in view.leaves} if view.kind == "content" else set()
+
+        def split(group, value):
+            view, _ = ask(group, value)
+            if not hits(view, value):
+                if view.ok or len(group) == 1 or mine.resp.status == view.resp.status:
+                    return
+            elif len(group) == 1:
+                prove(group[0], value)
+                return
+            half = (len(group) + 1) // 2
+            split(group[:half], value), split(group[half:], value)
+
+        def prove(name, value):
+            control = ask([name], random_id(value))[0]
+            view, made = ask([name], value)
+            got = hits(view, value) - set(control.leaves)
+            if not got or any(r["name"] == name for r in out["rows"]):
+                return
+            anon = ask([name], value, ANON)[0]
+            if got <= set(anon.leaves):
+                out["notes"].append(f"{name} selects whose data is shown, but anonymous callers may use it too: looks public")
+                return
+            private, strong = private_kinds(view, got)
+            fields = sorted({k.split(".")[-1] for v in got for k in view.leaves[v] if k})[:6]
+            why = (f"{name}=<id of {label!r}> returns {len(got)} value(s) that only {label!r} gets here" + (f" (fields: {', '.join(fields)})" if fields else "")
+                   + f"; a random id of the same shape does not (status {control.resp.status})")
+            out["rows"].append({"name": name, "where": where, "reasons": [{"kind": "identity", "detail": why}], "reflected_in": [], "status": view.resp.status,
+                                "value": f"id of {label}", "confidence": "confirmed", "classes": ["object-reference"], "blocked": False,
+                                "follow_up": "compare with the same request without the parameter, then report it", "example": made.to_curl(),
+                                "_req": made, "_resp": view.resp})
+            out["findings"].append(Finding(
+                check_id="params.identity_override", title=f"Hidden parameter '{name}' shows account A the data of another account",
+                severity="high" if private else "medium", confidence="confirmed" if private else "firm", url=made.url, method="GET", param=name, point=where,
+                request=made, response=view.resp, cwe="CWE-639", evidence=why + f". Private data: {', '.join(private) or 'none recognised'}. Same result when repeated; "
+                f"an anonymous caller with the same parameter: status {anon.resp.status}.",
+                description="The endpoint takes the account from an unlinked request parameter instead of from the session."
+                            + ("" if private else " No private field was recognised: check that this is not a filter on public data."),
+                remediation="Take the account from the session on the server. Where an administrator may choose another one, check the role first.",
+                references=("https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/",),
+                steps=[with_params(req, where, [(name, random_id(value))])], detail={"victim": label, "attacker": OWNER, "private": private, "fields": fields}))
+
+        for group, values in ids.items():
+            part = [n for n in names if noun(n) in group]
+            for value in values:
+                if part and not any(r["name"] in part for r in out["rows"]) and id_kind(value):
+                    split(part, value)
+    except _Halt:
+        out["notes"].append("names such as user_id: not every one was tried with an id of another account (request limit)")
+    return out
+
+
 def _findings(result: dict) -> list:
     out = []
     for row in result["params"]:
@@ -650,9 +767,27 @@ def run(session, params: dict) -> ToolResult:
     if first.blocked:
         raise ValueError(f"{url}: {first.error}")
     words = candidate_words(where, page_words(first, url) if first.ok else (), params["wordlist"] or "")
-    result = mine(session, req, words, where, params["max_requests"] - 1)
+    whose = override(session, req, where, words, params["other_ids"] or (), params["max_requests"] // 3)
+    try:
+        result = mine(session, req, words, where, max(1, params["max_requests"] - 1 - whose["requests"]))
+    except StopScan:
+        rest = session.partial                               # the other account's ids were tried before: keep what they showed
+        session.partial = lambda: _with_override(rest(), whose) if rest else ToolResult(findings=whose["findings"])
+        raise
     result["requests"] += 1
-    return _result(url, method, result)
+    return _with_override(_result(url, method, result), whose)
+
+
+def _with_override(result: ToolResult, whose: dict) -> ToolResult:
+    rows = [{k: v for k, v in row.items() if not k.startswith("_")} for row in whose["rows"]]
+    names = {row["name"] for row in rows}
+    if isinstance(result.data, dict):
+        result.data["params"] = rows + [r for r in result.data.get("params", ()) if r["name"] not in names]
+        result.data["requests"] = result.data.get("requests", 0) + whose["requests"]
+        result.data["notes"] = [*result.data.get("notes", ()), *whose["notes"]]
+    result.findings = [*whose["findings"], *result.findings]
+    result.lines = [*(f"{r['name']}: {r['reasons'][0]['detail']}" for r in rows), *result.lines, *("note: " + n for n in whose["notes"])]
+    return result
 
 
 def _result(url: str, method: str, result: dict) -> ToolResult:

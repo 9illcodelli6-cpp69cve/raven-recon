@@ -50,6 +50,14 @@ visitor. One password in one step: this is no guessing tool. A CAPTCHA or a seco
 login with that reason. Cookies or tokens the target replaces during the scan are not followed.
 Answers below the threshold reach the checks as they came. Requests, all in the normal budget, rate
 and scope: at most 1 + steps + 2 for the first login and for each renewal.
+
+Other test accounts
+-------------------
+``Identity`` is a second account's header dict that can also hold cookies with their domain and path, and a
+login of its own. ``open_identities`` fills ``Session.identities`` from login recipes (same format; give each
+account its own environment variables) and from files the operator exported after signing in by hand: a browser
+state (``{"cookies": [...], "origins": [...]}``, as Playwright writes it) or a HAR. Only what belongs to a host the
+operator named is kept. An imported session cannot be renewed: when it ends, that is said.
 """
 from __future__ import annotations
 
@@ -57,10 +65,11 @@ import json
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass, field
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from ..reqlab.variables import Extractor, extract
@@ -377,27 +386,39 @@ def _join(cookies: Mapping) -> str:
 
 
 class _Jar:
-    """Cookies of one login, each for the host or ``Domain`` that set it. Paths are ignored."""
+    """Cookies, each for the host or ``Domain`` that set it. A login ignores their paths (the operator names the
+    cookies it needs); ``strict`` also honours ``Path``, ``Secure`` and the expiry, as a browser does."""
 
     def __init__(self):
-        self._kept: dict = {}               # (name, domain, host only) -> value
+        self._kept: dict = {}               # (name, domain, host only, path) -> (value, secure, expires or None)
 
     def store(self, url: str, resp: Resp) -> None:
-        host = (urlsplit(url).hostname or "").lower()
+        u = urlsplit(url)
+        host = (u.hostname or "").lower()
         for line in resp.header_all("set-cookie")[:100]:
             first, *rest = line[:MAX_VALUE].split(";")
             name, sep, value = first.partition("=")
             attrs = {k.strip().lower(): v.strip() for k, _, v in (a.partition("=") for a in rest)}
             domain = attrs.get("domain", "").lstrip(".").lower()
             name, value = name.strip(), value.strip()
-            if not sep or not _TOKEN.fullmatch(name) or _BAD.search(value) \
-                    or domain and domain != host and not (host.endswith("." + domain) and "." in domain):
+            if not sep or domain and domain != host and not (host.endswith("." + domain) and "." in domain):
                 continue
-            key = (name, domain or host, not domain)
+            path = attrs.get("path", "")
+            path = path if path.startswith("/") else u.path.rpartition("/")[0] or "/"
             if self._ended(attrs) or not value:
-                self._kept.pop(key, None)
-            elif key in self._kept or len(self._kept) < 200:
-                self._kept[key] = value
+                self._kept.pop((name, domain or host, not domain, path), None)
+            else:
+                self.add(name, value, domain or host, not domain, path, "secure" in attrs)
+
+    def add(self, name: str, value: str, domain: str, host_only: bool, path: str = "/", secure: bool = False,
+            expires: Optional[float] = None) -> bool:
+        key = (name, domain, host_only, path)
+        if not _TOKEN.fullmatch(name) or _BAD.search(value) or ";" in value or len(value) > MAX_VALUE \
+                or key not in self._kept and len(self._kept) >= 200:
+            return False
+        self._kept.pop(key, None)            # the newest one last: it wins where paths are ignored
+        self._kept[key] = (value, secure, expires)
+        return True
 
     @staticmethod
     def _ended(attrs: dict) -> bool:
@@ -409,10 +430,19 @@ class _Jar:
         except (ValueError, TypeError, IndexError, OverflowError):
             return False
 
-    def cookies(self, url: str) -> dict:
-        host = (urlsplit(url).hostname or "").lower()
-        return {name: v for (name, domain, only), v in self._kept.items()
-                if host == domain or not only and host.endswith("." + domain)}
+    def cookies(self, url: str, strict: bool = False) -> dict:
+        u = urlsplit(url)
+        host, at = (u.hostname or "").lower(), u.path or "/"
+        rows = [(len(path), name, value) for (name, domain, only, path), (value, secure, expires) in self._kept.items()
+                if (host == domain or not only and host.endswith("." + domain)) and (not strict or (
+                    at == path or at.startswith(path.rstrip("/") + "/")) and (not secure or u.scheme == "https")
+                    and (expires is None or expires > time.time()))]
+        if strict:
+            rows.sort(key=lambda r: r[0])    # the most specific path wins
+        return {name: value for _, name, value in rows}
+
+    def values(self) -> list:
+        return [v for v, _, _ in self._kept.values()]
 
 
 def _json_says(resp: Resp, rx) -> bool:
@@ -468,10 +498,10 @@ class _Session:
 class LoginSession:
     """Runs a recipe and keeps its session alive in ``client``. See the module docstring."""
 
-    def __init__(self, recipe, client: Client, env: Mapping = os.environ):
+    def __init__(self, recipe, client: Client, env: Mapping = os.environ, base: Optional[tuple] = None):
         self.recipe = recipe if isinstance(recipe, Recipe) else parse_recipe(recipe)
         self.client, self._env = client, env
-        self._base = client.headers             # the operator's other default headers
+        self._base = client.headers if base is None else base       # the operator's other default headers
         self.logins = 0                         # logins started
         self.failed = ""                        # why no further login is tried
         self._past: list = []                   # sessions so far; the last one is current
@@ -490,6 +520,15 @@ class LoginSession:
             return dict(self._with_session(()))
         finally:
             self._leave()
+
+    def headers(self) -> tuple:
+        """Headers of the current session alone, without any default header."""
+        return self._with_session(()) if self._past else ()
+
+    @property
+    def epoch(self) -> int:
+        """Grows with every login: what was learned from an older session (a CSRF token) is void."""
+        return len(self._past)
 
     def alive(self) -> bool:
         """Ask the check URL with the current session (one request)."""
@@ -548,8 +587,9 @@ class LoginSession:
         lacking = {k: v for k, v in cookies.items() if k not in have}
         return req.with_header("Cookie", f"{own.rstrip('; ')}; {_join(lacking)}") if lacking else req
 
-    def renewed(self, sent: Req, resp: Resp) -> bool:
-        """Look at one exchange. True when it met a dead session that has been replaced."""
+    def renewed(self, sent: Req, resp: Resp, eager: bool = False) -> bool:
+        """Look at one exchange. True when it met a dead session that has been replaced. ``eager``: ask the check
+        URL at the first suspicious answer, where one false "denied" would be a wrong result."""
         mine = next((i for i in range(len(self._past) - 1, -1, -1) if self._past[i].in_(sent)), None)
         if mine is None or not self._suspicious(sent, resp):
             return False
@@ -557,17 +597,17 @@ class LoginSession:
             if mine < len(self._past) - 1:
                 return True
             self._suspects += 1
-            if self._suspects < self._limit and self._owner is None:     # a login that runs now is waited for
+            if not eager and self._suspects < self._limit and self._owner is None:     # a login that runs now is waited for
                 return False
         self._enter(StopScan)
         try:
             if mine < len(self._past) - 1:          # another thread did it in the meantime
                 return True
-            if self._suspects < self._limit:
+            if not eager and self._suspects < self._limit:
                 return False
             self._suspects = 0
             if self._ask(self._past[-1]) is not False:
-                self._limit = min(self._limit * 2, MAX_SUSPECTS)
+                self._limit = self._limit if eager else min(self._limit * 2, MAX_SUSPECTS)
                 return False
             self._log("the test session has ended: logging in again")
             self._login()
@@ -743,3 +783,198 @@ class LoginSession:
                       *env.values()):               # env last: the list of known secrets is short and drops the oldest
             register_secret(value)
         return new
+
+
+# ── the operator's other accounts ────────────────────────────────────────────
+
+MAX_EAGER = 20                  # check requests spent on single refusals of one account
+
+
+class Identity(dict):
+    """Headers of one other test account. To every tool it is the plain header dict for the first host the operator
+    named; ``headers_for`` is exact for any address, and ``renewed`` repeats the login of an account that has a recipe."""
+
+    def __init__(self, headers: Mapping = {}, *, jar: Optional[_Jar] = None, by_host: Optional[Mapping] = None,
+                 csrf: Optional[Mapping] = None, login: Optional[LoginSession] = None, first: str = ""):
+        super().__init__(headers)
+        self._fixed, self._jar, self._by_host = dict(headers), jar, dict(by_host or {})
+        self.csrf = dict(csrf or {})            # anti-CSRF headers seen in its recording: a last resort
+        self.login, self.first = login, first
+        self.ended = ""                         # why it is not signed in any more
+        self._asked = 0
+        self._refresh()
+
+    def _refresh(self) -> None:
+        super().update(self.headers_for(self.first) if self.first else self._fixed)
+
+    @property
+    def epoch(self) -> int:
+        return self.login.epoch if self.login else 0
+
+    @property
+    def names(self) -> set:
+        """Lower-case names of every header it may send."""
+        out = {k.lower() for k in self} | {k.lower() for hs in self._by_host.values() for k in hs}
+        return out | ({"cookie"} if self._jar else set())
+
+    def headers_for(self, url: str) -> dict:
+        merged = {k.lower(): (k, v) for k, v in self._fixed.items()}
+        host = (urlsplit(url).hostname or "").lower()
+        merged.update({k.lower(): (k, v) for k, v in self._by_host.get(host, {}).items()})
+        cookies = {**(self._jar.cookies(url, strict=True) if self._jar else {}), **_pairs(merged.pop("cookie", ("", ""))[1])}
+        for k, v in self.login.headers() if self.login else ():
+            if k.lower() == "cookie":
+                cookies.update(_pairs(v))
+            else:
+                merged[k.lower()] = (k, v)
+        if cookies:
+            merged["cookie"] = ("Cookie", _join(cookies))
+        return dict(merged.values())
+
+    def send(self, client: Client, req: Req) -> Resp:
+        """One read as this account: the client's harmless default headers, this account's own and no other credential."""
+        for last in (False, True):
+            merged = {k.lower(): (k, v) for k, v in (*client.headers, *req.headers) if not is_credential(k)}
+            merged.update({k.lower(): (k, v) for k, v in self.headers_for(req.url).items()})
+            sent = req.with_(headers=tuple(merged.values()))
+            resp = client.send(sent, identity=False)
+            if last or not self.renewed(sent, resp):
+                return resp
+
+    def renewed(self, sent: Req, resp: Resp) -> bool:
+        """True when ``sent`` met this account's dead session and it has signed in again. A login that fails ends this
+        account (``ended``), not the run; a stop or a spent budget still raises ``StopScan``."""
+        if self.login is None or self.ended:
+            return False
+        try:
+            eager = self._asked < MAX_EAGER and self.login._suspicious(sent, resp)
+            self._asked += eager
+            if not self.login.renewed(sent, resp, eager=eager):
+                return False
+        except StopScan:
+            if not self.login.failed:
+                raise
+            self.ended = self.login.failed
+            return False
+        self._asked = 0
+        self._refresh()
+        self._guard()
+        return True
+
+    def _guard(self) -> None:
+        """Every secret of this account is masked in reports and kept to the hosts the operator named."""
+        values = {v for hs in (self._fixed, *self._by_host.values(), dict(self.login.headers()) if self.login else {})
+                  for k, v in hs.items() if is_credential(k)}
+        values |= {c for v in list(values) for c in _pairs(v).values()} | set(self._jar.values() if self._jar else ())
+        if self.login:
+            self.login.client.secrets |= {v for v in values if len(v) >= 8}
+        for v in values:
+            register_secret(v)
+        self.secrets = {v for v in values if len(v) >= 8}
+
+
+def read_state(text: str, wanted: Callable[[str], bool]) -> tuple:
+    """``(jar, headers by host, csrf headers, notes)`` from a browser state or a HAR. ``wanted(host)``: the operator
+    named it. A cookie for a parent domain is kept when it reaches such a host (asked with a leading dot)."""
+    from .csrf_swap import is_token_name
+    try:
+        doc = json.loads(text)
+    except (ValueError, RecursionError):
+        raise LoginError("the file is not JSON: export a browser state or a HAR") from None
+    jar, by_host, csrf, notes, left = _Jar(), {}, {}, [], 0
+    if isinstance(doc, dict) and isinstance(doc.get("cookies"), list):
+        for c in doc["cookies"][:5000]:
+            if not isinstance(c, dict) or not isinstance(c.get("name"), str) or not isinstance(c.get("value"), str):
+                continue
+            domain = str(c.get("domain") or "").lower()
+            if not wanted(domain):
+                left += 1
+                continue
+            until = c.get("expires", c.get("expirationDate"))
+            until = float(until) if isinstance(until, (int, float)) and not isinstance(until, bool) and until > 0 else None
+            if until is not None and until <= time.time():
+                notes.append(f"cookie {c['name'][:40]} has expired")
+                continue
+            path = c.get("path") if isinstance(c.get("path"), str) and c["path"].startswith("/") else "/"
+            jar.add(c["name"], c["value"], domain.lstrip("."), not domain.startswith("."), path, c.get("secure") is True, until)
+        for o in doc.get("origins") or () if isinstance(doc.get("origins"), list) else ():
+            if isinstance(o, dict) and wanted((urlsplit(str(o.get("origin"))).hostname or "").lower()):
+                names = [str(i.get("name"))[:40] for i in o.get("localStorage") or () if isinstance(i, dict)
+                         and re.search(r"token|jwt|auth|session", str(i.get("name")), re.I)]
+                if names:
+                    notes.append(f"the page keeps {', '.join(names[:3])} in local storage: a state file does not show in which header "
+                                 "it is sent. If requests are refused, give a HAR of this account or the header itself")
+    elif isinstance(doc, dict) and isinstance(doc.get("log"), dict) and isinstance(doc["log"].get("entries"), list):
+        for entry in doc["log"]["entries"][:20_000]:
+            try:
+                req, url = entry["request"], str(entry["request"]["url"])
+                host = (urlsplit(url).hostname or "").lower()
+                sent = [(str(h["name"]), str(h["value"])) for h in req.get("headers") or ()]
+                got = tuple((str(h["name"]), str(h["value"])) for h in (entry.get("response") or {}).get("headers") or ())
+            except (KeyError, TypeError, ValueError, AttributeError):
+                continue
+            if not wanted(host):
+                left += 1
+                continue
+            for k, v in sent:
+                if k.lower() == "cookie":
+                    have = jar.cookies(url, strict=True)
+                    for name, value in _pairs(v).items():
+                        if have.get(name) != value:          # set before the recording began, or by a script
+                            jar.add(name, value, host, True, "/", False)
+                elif is_token_name(k):
+                    csrf[k] = v
+                elif is_credential(k) and not k.startswith(":") and not _BAD.search(v):
+                    by_host.setdefault(host, {})[k] = v
+            jar.store(url, Resp(True, 200, header_pairs=got))
+    else:
+        raise LoginError("neither a browser state (cookies) nor a HAR (log.entries)")
+    if left:
+        notes.append(f"{left} entries of hosts you did not name were left out")
+    if not jar.values() and not any(by_host.values()):
+        raise LoginError("no cookie or session header for a host you named" + ("; " + "; ".join(notes) if notes else "")
+                         + " (some browsers leave them out of a HAR: export it with sensitive data)")
+    return jar, by_host, csrf, notes
+
+
+def open_identities(session, recipes: Iterable[tuple] = (), files: Iterable[tuple] = (), urls: Iterable[str] = (),
+                    env: Mapping = os.environ) -> None:
+    """Sign in or import the other accounts: ``recipes`` and ``files`` are ``(label, path)``. Headers already given for a
+    label are kept and win over an imported file. Call it after ``bind_credentials``."""
+    client = session.client
+    first = next((u for u in urls if client.sends_credentials(u)), "")
+    plain = tuple((k, v) for k, v in client.headers if not is_credential(k))
+
+    def wanted(host: str) -> bool:
+        name = host.lstrip(".")
+        bound = client._bound
+        if bound is None:
+            return bool(name) and any(client.allows(f"{s}://{name}/") for s in ("https", "http"))
+        return any(name == h or host.startswith(".") and h.endswith("." + name) for h in bound) if name else False
+
+    given: dict = {}
+    for label, path in files:
+        with Path(path).expanduser().open("rb") as f:
+            data = f.read(200 * 1024 * 1024 + 1)
+        if len(data) > 200 * 1024 * 1024:
+            raise LoginError(f"identity {label}: the file is larger than 200 MiB")
+        try:
+            jar, by_host, csrf, notes = read_state(data.decode("utf-8-sig", "replace"), wanted)
+        except LoginError as exc:
+            raise LoginError(f"identity {label}: {exc}") from None
+        given.setdefault(label, {}).update(jar=jar, by_host=by_host, csrf=csrf)
+        for note in notes:
+            session.log(f"identity {label}: {note}")
+    for label, path in recipes:
+        recipe = load_recipe(path)
+        login = LoginSession(recipe, client, env, plain)
+        session.log(f"identity {label}: signs in" + (f" with {', '.join(recipe.env)}" if recipe.env else ""))
+        try:
+            login.login()
+        except (LoginError, StopScan) as exc:
+            raise LoginError(f"identity {label}: {exc}") from None
+        given.setdefault(label, {})["login"] = login
+    for label, parts in given.items():
+        who = session.identities[label] = Identity(session.identities.get(label, {}), first=first, **parts)
+        who._guard()
+        client.secrets |= who.secrets

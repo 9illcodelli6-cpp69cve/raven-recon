@@ -123,8 +123,8 @@ class Hunt:
         self._met: set = set()
         self._reading: set = set()                  # origins whose robots.txt is being read: it may redirect
         self._eager = False                         # read such a robots.txt at once (subdomain probes)
-        recipe = getattr(session.login, "recipe", None)
-        self._login = {origin_of(s.url) for s in (*recipe.steps, recipe.check) if s} if recipe else set()
+        logins = [session.login, *(getattr(i, "login", None) for i in session.identities.values())]
+        self._login = {origin_of(s.url) for login in logins if (r := getattr(login, "recipe", None)) for s in (*r.steps, r.check) if s}
 
     # ── running ──────────────────────────────────────────────────────────────
     def run(self, targets: Iterable[str] = (), seeds: Iterable[Req] = ()) -> HuntResult:
