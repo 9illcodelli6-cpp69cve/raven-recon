@@ -59,7 +59,7 @@ def message(head: list, te: tuple, body: bytes, length: int) -> bytes:
 class Framing(Check):
     info = CheckInfo(
         id="smuggling.timing", title="HTTP request smuggling: front end and back end disagree on request length",
-        scope="host", severity="high", risk="intrusive", cwe="CWE-444", tags=("smuggling", "framing"),
+        scope="host", severity="high", risk="intrusive", exclusive=True, cwe="CWE-444", tags=("smuggling", "framing"),
         model="HTTP Request Smuggler, smuggler, smugglex",
         remediation="Use HTTP/2 end to end or make the front end normalise ambiguous requests; make the back end reject "
                     "requests that carry both Content-Length and Transfer-Encoding, and close the connection after them.",
