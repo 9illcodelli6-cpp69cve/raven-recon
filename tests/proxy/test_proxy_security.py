@@ -15,7 +15,7 @@ from raven.proxy.mask import Vault
 from raven.proxy.store import TrafficStore
 from raven.proxy.wire import MAX_MEMBERS, decode
 
-from .lab import answer, ok, read_all
+from .lab import answer, ok, read_all, wait_for
 from .test_proxy_store import on_disk, put
 
 
@@ -104,6 +104,21 @@ def test_the_status_page_is_for_the_same_user_even_with_its_key(lab, monkeypatch
         with l.dial() as s:
             s.sendall(ask)
             assert answer(read_all(s))[0] == status
+
+
+def test_silent_strangers_do_not_take_all_places(lab):
+    l = lab()
+    o = l.origin(lambda r: ok(), tls=False)
+    l.start()
+    idle = [l.dial() for _ in range(300)]
+    try:
+        assert wait_for(lambda: len(l.proxy._silent) == server.MAX_SILENT and len(l.proxy._live) <= server.MAX_SILENT + 1)
+        with l.dial() as s:
+            s.sendall(f"GET http://app.test:{o.port}/ HTTP/1.1\r\nHost: app.test:{o.port}\r\nProxy-Authorization: {l.auth()}\r\nConnection: close\r\n\r\n".encode())
+            assert answer(read_all(s))[0] == 200
+    finally:
+        for s in idle:
+            s.close()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX modes")

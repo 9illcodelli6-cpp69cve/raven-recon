@@ -12,6 +12,7 @@ store, which never makes the caller wait.
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import html
 import ipaddress
@@ -23,7 +24,7 @@ import ssl
 import sys
 import threading
 import time
-from collections import Counter
+from collections import Counter, OrderedDict
 from typing import Callable, Optional
 from urllib.parse import parse_qs, urlsplit
 
@@ -37,6 +38,7 @@ from .wire import (IO_SECONDS, Conn, Cut, Malformed, body, chunk, decode, end_to
                    response_head, response_size, values, write_head)
 
 MAX_CONNECTIONS = 128
+MAX_SILENT = 64                         # connections that have not asked for anything yet: nobody knows whose they are
 IDLE_SECONDS, ANSWER_SECONDS, STREAM_SECONDS = 120.0, 120.0, 600.0
 WS_MESSAGES, WS_BYTES = 5000, 16 * 1024 * 1024
 _TEXT = re.compile(r"text/|json|javascript|xml|x-www-form-urlencoded|graphql", re.I)
@@ -125,6 +127,7 @@ class RecordingProxy:
         self._tls.set_alpn_protocols(["http/1.1"])
         self._listeners: list = []
         self._live: set = set()
+        self._silent: OrderedDict = OrderedDict()
         self._lock = threading.Lock()
         self._closed = False
 
@@ -213,7 +216,17 @@ class RecordingProxy:
             conn.close()
 
     def _first(self, conn: Conn, door: bool) -> None:
-        raw = conn.head(IDLE_SECONDS, strict=True)
+        with self._lock:                             # the oldest makes room, or anybody could take all places without the password
+            self._silent[conn.sock] = None
+            oldest = self._silent.popitem(last=False)[0] if len(self._silent) > MAX_SILENT else None
+        if oldest is not None:
+            with contextlib.suppress(OSError):
+                oldest.shutdown(socket.SHUT_RDWR)
+        try:
+            raw = conn.head(IDLE_SECONDS, strict=True)
+        finally:
+            with self._lock:
+                self._silent.pop(conn.sock, None)
         if not raw:
             return
         request = request_head(raw)
