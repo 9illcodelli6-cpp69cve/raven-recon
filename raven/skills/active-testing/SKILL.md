@@ -41,7 +41,7 @@ Never:
 | `confirmed` | Reproduced with a control, or an out-of-band callback arrived | The behaviour is real. Impact still has to be shown. |
 
 - Confidence is about the behaviour, severity is a default for the class. Set the real severity from the impact you can show.
-- `not_tested` and `coverage` matter as much as the findings: skipped URLs, checks that failed or could not decide, inputs the target refused, a budget that ran out. `clean` means the probes were answered and nothing showed, not that the input is safe. Never write "no vulnerabilities" when part of the scan did not run.
+- `not_tested` matters as much as the findings: skipped URLs, checks that failed or could not decide, inputs the target refused, a budget that ran out. Never write "no vulnerabilities" when part of the scan did not run.
 - `signals` are passive observations (headers, cookies, leaks). They are review hints, rarely findings on their own.
 - No findings means these checks found nothing at these URLs. It says nothing about logic flaws or access control.
 
