@@ -1165,9 +1165,9 @@ def _readable(schema, type_name: str, depth: int = 2, path: tuple = ()) -> str:
             continue
         if target is not None and target.kind in ("OBJECT", "INTERFACE", "UNION"):
             nested.append(f)
-        elif f.name in ("id", "uuid") or _tier(f.name, by_name=True) != "secret":       # a secret is proven by the sample alone
+        else:
             parts.append(f.name)
-    parts = [p for p in parts if p in ("__typename", "id", "uuid")] + [p for p in parts if p not in ("__typename", "id", "uuid")][:15]
+    parts = sorted(parts, key=lambda p: (p not in ("__typename", "id", "uuid"), not _tier(p, by_name=True)))[:18]
     for f in sorted(nested, key=lambda f: f.name not in _WRAPPERS)[:6] if depth > 0 else ():
         if f.base_type not in (*path, type_name):
             parts.append(f"{_call(f, 5)}{{{_readable(schema, f.base_type, depth - 1, (*path, type_name))}}}")
@@ -1233,9 +1233,12 @@ class Accounts:
         plain, single = [], []
         for f in self.schema.get_type(self.schema.query_type).fields:
             target = self.schema.get_type(f.base_type)
-            if _ACTION.search(f.name) or target is None or target.kind != "OBJECT":
+            if _ACTION.search(f.name) or target is None or target.kind not in ("OBJECT", "INTERFACE", "UNION"):
                 continue
             arg = _id_arg(f, self.schema)
+            if target.kind != "OBJECT":
+                self.notes += [f"{f.name}({arg.name}): the result can be of several types"] if arg else []
+                continue
             if arg:
                 single.append((f, arg))
             if not any(a.required for a in f.args):

@@ -525,7 +525,7 @@ EXTRA = {
     "User": {"id": ("ID!", {}), "email": ("String", {}), "orders": ("[Order!]", {})},
     "Order": {"id": ("ID!", {}), "total": ("Float", {}), "customerEmail": ("String", {}), "street": ("String", {})},
     "Invoice": {"id": ("ID!", {}), "amount": ("Float", {}), "customerEmail": ("String", {})},
-    "Ticket": {"id": ("ID!", {}), "title": ("String", {}), "contactEmail": ("String", {})},
+    "Ticket": {"id": ("ID!", {}), "title": ("String", {}), "contactEmail": ("String", {}), "uploadToken": ("String", {})},
     "Product": {"id": ("ID!", {}), "title": ("String", {}), "price": ("Float", {})},
     "Parcel": {"id": ("ID!", {}), "street": ("String", {})}, "Team": {"id": ("ID!", {}), "name": ("String", {})},
     "Mutation": {"deleteEverything": ("Boolean", {})},
@@ -541,7 +541,8 @@ class TwoAccounts(Server):
         self.holes, self.who, self.errors = set(holes), None, []
         shared = {"ana": 0, "ben": 1}
         self.mine = {t: {u: {"id": str(n + k), "customerEmail": MAIL[u], "contactEmail": MAIL[u], "total": 129.55 + k, "amount": 88.25 + k,
-                             "street": f"Lindenweg {40 + k}", "title": f"Broken lamp number {k}"} for u, k in shared.items()}
+                             "street": f"Lindenweg {40 + k}", "title": f"Broken lamp number {k}",
+                             "uploadToken": f"tk{k}-91xb77qz"} for u, k in shared.items()}
                      for t, n in (("Order", 51000), ("Invoice", 61000), ("Ticket", 71000), ("Parcel", 81000))}
 
     def handle(self, r):
@@ -569,7 +570,7 @@ class TwoAccounts(Server):
             out = own("Ticket", "ticket" not in self.holes)
             if out and out is not self.mine["Ticket"][self.who]:
                 self.refuse()
-                return {"id": out["id"], "contactEmail": out["contactEmail"]}
+                return {"id": out["id"], "contactEmail": out["contactEmail"], **({"uploadToken": out["uploadToken"]} if "token" in self.holes else {})}
             return out
         if name == "products":
             return [{"id": str(900 + i), "title": f"Lamp number {i}", "price": 10.5 + i} for i in range(args.get("first", 5))]
@@ -621,9 +622,11 @@ def test_single_field_of_a_refused_object(two):
     res = two("ticket")
     f = ids(res)["field_read"]
     assert (f.param, f.confidence, f.severity) == ("ticket(id)", "confirmed", "medium") and "bola" not in ids(res)
-    assert f.detail["paths"] == ["ticket.contactEmail"] and f.detail["withheld"] == ["ticket.title"]
+    assert f.detail["paths"] == ["ticket.contactEmail"] and f.detail["withheld"] == ["ticket.title", "ticket.uploadToken"]
     assert any("field-level read gap: ticket(id) as ben gives ticket.contactEmail but not ticket.title" in line for line in res.lines)
     assert "widgets-lab" not in own_lab_words(res) and "Bearer" not in json.dumps(f.to_dict())
+    worse = two("ticket", "token")
+    assert ids(worse)["field_read"].severity == "high" and "91xb77qz" not in own_lab_words(worse)
 
 
 def test_anonymous_list_of_people_is_high(two):
