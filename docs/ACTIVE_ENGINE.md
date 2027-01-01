@@ -95,6 +95,17 @@ Every response also goes through RAVEN's passive analyzers (headers, cookies, se
 messages and so on). Those results are listed separately as **signals**, one row per host and place
 with the number of pages. `--no-passive` switches them off.
 
+**Leads** are signals of their own kind (`logic.*`): places where the shape of a request says that a test by hand is worth it, because no
+program knows the rules of the business. They are printed as `try by hand:` and have their own section in the `--md` report. A lead is **not
+a finding**: a sound endpoint has the same shape. RAVEN sends nothing for them, and requests it holds back are read as well.
+
+| Lead | Where | What to try |
+|---|---|---|
+| `logic.client-price` | a changing request carries a price, total or discount | a lower price with your own test order |
+| `logic.amount` | an amount or quantity that moves money or goods | negative, zero, tiny, very large, twice at once |
+| `logic.code-attempts` | a one-time code or PIN is checked and no answer so far spoke of a limit | ask the programme, then wrong codes for your own account. RAVEN never guesses one |
+| `logic.object-id` | a countable number names an object with personal data | replay as a second account of your own (`authz`) |
+
 ## Limits that always apply
 
 - **Scope.** `--scope` is required. Hosts are checked for every request, redirects are never
@@ -139,7 +150,9 @@ encrypted login bodies, unusual field names, logins over WebSocket.
 A scan goes broad first. Every request gets its normal answer and the cheap checks with the strongest evidence (reflected XSS, database
 errors), then redirects, templates, path traversal and header injection, then the other SQL checks, then everything else. Hosts take turns,
 and so do the inputs of a request. Checks that measure time (`sqli.time`, `cmdi.time`, `smuggling.timing`) run at the very end, one at a
-time and with no other request in flight. So with a tight budget they are the first to be left out.
+time and with no other request in flight. So with a tight budget they are the first to be left out. Where another check of the same kind has
+confirmed the flaw on that input, or its callback has arrived, they are not run: half a minute of waiting would say the same again. When two inputs
+of an address drowned in its changing answer times, the others of that address are listed as not measured.
 
 Every check on every input gets one outcome, written by the engine from the answers the check got:
 
@@ -152,7 +165,7 @@ Every check on every input gets one outcome, written by the engine from the answ
 | `error` | the check failed, or said that it could not decide |
 | `cut` | not finished or not started: budget, stop, or an input beyond the 40 per request |
 | `held` | the request may change data and `--allow state-changing` was not given |
-| `not_run` | the risk class is not allowed, no callback server, or the check found nothing to send here |
+| `not_run` | the risk class is not allowed, no callback server, the check found nothing to send here, or the flaw was already confirmed by other means |
 
 The text output has a `coverage:` line, the Markdown report a "Not tested" section, JSON the numbers under `coverage`. A custom block page
 that answers 200 is recognised only by common wording.
@@ -189,7 +202,7 @@ application computes with first and tracking parameters last; the rest is report
 
 ## Checks
 
-62 checks: 53 `safe`, 6 `intrusive`, 3 `state-changing`. The last column names tools known for the same technique; no code or payload list
+66 checks: 55 `safe`, 7 `intrusive`, 4 `state-changing`. The last column names tools known for the same technique; no code or payload list
 was copied from them.
 
 | Check | Class | Severity | Finds | Same technique as |
@@ -211,7 +224,9 @@ was copied from them.
 | `evali.expression` | safe | high | Server-side code evaluation | Burp Scanner, commix (eval-based) |
 | `exposure.backup_of_page` | safe | high | Backup copy of a server-side script exposes its source | nuclei, ffuf backup wordlists |
 | `exposure.files` | safe | medium | Sensitive file or console exposed | nuclei exposures, feroxbuster |
+| `exposure.secret` | safe | high | Secret in an answer | gitleaks, nuclei exposures |
 | `host.reflection` | safe | medium | Links built from a client-supplied host header | Burp, headi |
+| `jsonp.private_data` | safe | medium | Private data is served as a script that any site can load | Burp Scanner (JSONP, cross-domain script include) |
 | `jwt.alg_none` | safe | critical | JWT with algorithm "none" is accepted | jwt_tool, Burp JWT Editor |
 | `jwt.embedded_jwk` | safe | critical | JWT is verified with the key embedded in its own header | jwt_tool, Burp JWT Editor |
 | `jwt.expired_accepted` | safe | medium | Expired JWT is still accepted | jwt_tool, Burp JWT Editor |
@@ -235,9 +250,11 @@ was copied from them.
 | `oauth.pkce_downgrade` | safe | low | OAuth authorization server does not insist on PKCE S256 | EsPReSSO |
 | `oauth.redirect_uri` | safe | high | OAuth authorization server accepts a redirect_uri that is not registered | Burp OAUTHScan, EsPReSSO |
 | `redirect.open` | safe | medium | Open redirect | Oralyzer, OpenRedireX, Burp |
+| `reset.token_in_answer` | state-changing | high | Password reset token in the answer | OWASP WSTG (weak password change or reset) |
 | `smuggling.timing` | intrusive | high | HTTP request smuggling: front end and back end disagree on request length | HTTP Request Smuggler, smuggler, smugglex |
 | `sqli.boolean` | safe | high | SQL injection (boolean-based) | sqlmap, ghauri |
 | `sqli.error` | safe | high | SQL injection (database error) | sqlmap, Burp Scanner |
+| `sqli.login` | intrusive | high | SQL injection in a sign-in form | sqlmap (UNION) |
 | `sqli.time` | intrusive | high | SQL injection (time-based) | sqlmap, ghauri |
 | `sspp.json` | state-changing | high | JSON body is merged into shared prototypes (server-side prototype pollution) | PortSwigger server-side prototype pollution |
 | `ssrf.inband` | safe | high | Server-side request forgery | SSRFmap, Burp |
@@ -271,7 +288,25 @@ raven-active scan "https://app.example.com/item?id=7" --scope app.example.com --
 **`sqli.boolean`** and the other boolean checks learn more normal answers once an input matters, and leave out what changes by itself (a
 rotating banner). Where the effect never shows, `sqli.boolean` also tries whether the statement *breaks and mends*: `ali'||'ce` must give
 the original page and `ali'4821'ce` another one, four times each. That proves that the value is SQL text, not that data can be read.
-It is sent only to requests that read, or a POST to a login or search path.
+That form is sent only to requests that read: GET, a POST to a login or search path, and a GraphQL query. In a request that may write, the whole value stays
+in front and is followed by doubled quotes or an odd one (`alice''q1f0` must give the usual page, `alice'q1f0` and `alice' 'q1f0` must not). No operator
+is sent there. On MySQL and PostgreSQL this proves SQL; elsewhere the finding is `firm`, because YAML for one doubles quotes too.
+
+**`sqli.login`** (intrusive, and only with `--fuzz-login`) is for sign-in forms that answer everything wrong, database errors included, with the same page.
+It adds an empty row (`UNION SELECT NULL,NULL`), so it names no account and signs nobody in. Up to 13 attempts per field. Only a value in single quotes is covered.
+
+**`evali.expression`** also finds a number that goes into a calculation (`2*(typeof 41=='number')` is still 2). A calculator and a database refuse that.
+
+**`exposure.secret`** reads every answer, and the source map a script names, for private keys, provider keys and connection strings with a password. It asks again
+with your session, without one, and at an address that does not exist. Keys in text written for people (documentation, articles) stay signals. In source maps
+a long random value named like `SERVICE_KEY` counts too, as `firm`. The secret is never used or stored.
+
+**`jsonp.private_data`** works only where the session is a cookie. Whether the browser sends that cookie from another site depends on its `SameSite`, which you have to check.
+
+**`reset.token_in_answer`** (state-changing) sends one more reset mail to the address in your request. Use your own. That the token alone sets a password is not tested.
+
+**`lfi.read`** tries a last step where the application adds an ending of its own (`lang=en` reads `en.json`): the same file by way of the folder above, `../lang/en`,
+with likely folder names. That proves that the value leaves its folder, not which other files can be read.
 
 **`ssrf.oob`, `ssrf.inband`.** When the captured value names a host (`img=http://cdn.site/a.png`), that host is also sent as user info
 (`http://cdn.site@target/a.png`) and, out of band, as the first labels of the callback name. Both pass checks that only compare text, so
@@ -297,7 +332,8 @@ raven-active scan --import profile.har --scope app.example.com --check massassig
 **`csrf.token`** (state-changing) repeats URL-encoded forms only. Login, password, payment, newsletter and mail-sending forms are not replayed.
 
 **`jwt.*`** find the key set in the two usual places or through the origin's discovery document. When a test cannot start, the report says why (public
-page, ended session, no key set, key set outside the scope).
+page, ended session, no key set, key set outside the scope). Three routes per host are tested, and one more in each of up to six other first folders
+(`/media`, `/print`): behind one gateway they are often separate services.
 
 ## Tools
 
@@ -509,7 +545,7 @@ stored nor returned. Emergency Stop ends a running job. `proxy` and tools that r
   the scan. It is not available in the app.
 - Second-order injection is not covered by the checks. `stored` finds where your input shows up again.
 - `llm` reads text answers only, and `mcp` never calls a tool.
-- Business logic stays manual. `authz` and `race` test the requests you give them.
+- Business logic stays manual: a scan only lists leads. `authz` and `race` test the requests you give them.
 - The Active scan page is covered by automated tests only and has not been checked by hand in
   a browser. Blind checks were tested against a local simulator, not a live interactsh server,
   and the archive and subdomain sources against sample answers, not the live services.

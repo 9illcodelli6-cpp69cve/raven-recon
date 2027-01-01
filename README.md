@@ -54,7 +54,7 @@ a local web UI, or in the terminal.
 | **Findings & evidence** | Candidate findings with evidence links, review workflow, Markdown workspace report export. |
 | **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **in Manual, the default, every request to a target and every command waits for your Approve**; in Auto a guard in code decides. Keeps a notebook, can be resumed after an error, and only records a finding with a quote from a real answer. Searches and loads RAVEN's 419 testing playbooks. |
 | **AI chat & terminal** | Ask questions, get payloads and code (`raven-sec` in the terminal). |
-| **Active testing** | 62 checks that prove a vulnerability with a control request (SQL/NoSQL/LDAP/XPath/template/command injection, XSS, SSRF, XXE, file read, cache, CORS, CSRF, JWT, OAuth, smuggling and more) and 30 tools: crawler, browser, content and parameter discovery, two-account access control, GraphQL, gRPC, MCP and LLM review, API contract tests, races, nuclei templates, APK/IPA review, Solidity audit, re-check of saved findings. It says what was **not** tested, and a scan can go on where the last one ended. See [Active testing engine](#active-testing-engine). |
+| **Active testing** | 66 checks that prove a vulnerability with a control request (SQL/NoSQL/LDAP/XPath/template/command injection, XSS, SSRF, XXE, file read, cache, CORS, CSRF, JWT, OAuth, smuggling and more) and 30 tools: crawler, browser, content and parameter discovery, two-account access control, GraphQL, gRPC, MCP and LLM review, API contract tests, races, nuclei templates, APK/IPA review, Solidity audit, re-check of saved findings. It says what was **not** tested, and a scan can go on where the last one ended. See [Active testing engine](#active-testing-engine). |
 | **Autopilot** | Runs recon, skills, checks and a second proof as one hunt. Manual asks before each step; Auto works alone inside the scope and the program's rules. Nothing is ever submitted. See [Autopilot](#autopilot). |
 | **Recording proxy** | Records your own browsing of in-scope hosts: search, "where did this id come from", requests for the other commands. See [Record your browsing](#record-your-browsing). |
 | **Source analysis** | Offline: outside data followed to dangerous calls (Python, PHP, JavaScript/TypeScript), routes and missing guards, security-relevant changes between two versions. See [Source analysis](#source-analysis). |
@@ -220,7 +220,7 @@ Sends benign probes to targets in your scope and reports a vulnerability only wh
 request does not show the same effect. Full reference: [`docs/ACTIVE_ENGINE.md`](docs/ACTIVE_ENGINE.md).
 
 ```bash
-raven-active checks                                                   # the 62 checks
+raven-active checks                                                   # the 66 checks
 raven-active scan "https://app.example.com/item?id=1" --scope app.example.com
 raven-active scan https://app.example.com/ --crawl --scope app.example.com --md report.md
 raven-active scan --import app.har --scope app.example.com --coverage app.json   # run it again: goes on where it ended
