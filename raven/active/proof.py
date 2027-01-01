@@ -423,7 +423,7 @@ def _callbacks(session, mine: dict, wait: float) -> list:
 def _round(session, cap: dict, check, req: Req) -> tuple:
     """``(row, finding)``. ``row["problem"]`` says why silence in this round proves nothing."""
     client, notes = _Fresh(session.client), []
-    ctx = replace(session, client=client, log=notes.append, partial=None, _baselines=OrderedDict(), _lock=threading.Lock())
+    ctx = replace(session, client=client, log=notes.append, notes=[], partial=None, _baselines=OrderedDict(), _lock=threading.Lock())
     before, scope, info = session.client.sent, cap["scope"], check.info
     calm = info.id.startswith(_REFUSAL_IS_NORMAL)
     row = {"level": "", "problem": "", "evidence": "", "request": None, "response": None}
