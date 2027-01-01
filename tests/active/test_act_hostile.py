@@ -26,7 +26,7 @@ from raven.scope import Scope
 from raven.sec_ai.cli import _public, make_sender
 
 from .app_env import finished, running_app
-from .lab import Lab
+from .lab import Lab, hangup
 
 ROOT = Path(__file__).resolve().parents[2]
 ESC = "\x1b]0;owned\x07\x1b[2J\x9b31m\u202e"
@@ -71,7 +71,7 @@ def raw():
         return servers[-1]
     yield make
     for s in servers:
-        s.sock.close()
+        hangup(s.sock)
 
 
 def sender(port, **kw):

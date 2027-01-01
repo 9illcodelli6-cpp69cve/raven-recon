@@ -8,6 +8,7 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -90,6 +91,13 @@ def work(tmp_path, monkeypatch, secrets):
     monkeypatch.delenv("RAVEN_SEC_SHELL_NETWORK", raising=False)
     monkeypatch.setattr(sec, "_ready", "")
     sec._bwrap_options.cache_clear()
+    limit = sec._process_limit
+
+    def counting():                  # the stand-in makes no namespace, so the limit counts what this user already runs, as on an old kernel
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(os, "uname", lambda: SimpleNamespace(release="5.10.0"))
+            return limit()
+    monkeypatch.setattr(sec, "_process_limit", counting)
     (tmp_path / "files").mkdir()
     yield tmp_path / "files"
     sec._bwrap_options.cache_clear()

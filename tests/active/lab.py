@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import socket
 import threading
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,15 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from raven.active.http import Client
 from raven.active.session import Session
 from raven.scope import Scope
+
+
+def hangup(*socks: socket.socket) -> None:
+    """Close listening sockets. Closing alone does not wake a thread that waits in ``accept``: it would stay until the
+    test run ends, and a few hundred of them reach the limit on processes that other tests work with."""
+    for sock in socks:
+        with contextlib.suppress(OSError):
+            sock.shutdown(socket.SHUT_RDWR)
+        sock.close()
 
 
 class _Server(ThreadingHTTPServer):

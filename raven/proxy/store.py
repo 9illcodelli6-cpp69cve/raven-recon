@@ -398,8 +398,8 @@ class TrafficStore:
                     if self._index:
                         db.execute("DELETE FROM find_head WHERE rowid=?", (row["id"],))
                         db.execute("INSERT INTO find_head(rowid, text) VALUES(?,?)", (row["id"], "\n".join(new)))
-            scan = "SELECT id FROM bodies WHERE id>?1 AND indexed=0 AND instr(data, ?2)" if self._index else \
-                "SELECT id FROM bodies WHERE id>?1 AND instr(data, ?2)"
+            scan = "SELECT id FROM bodies WHERE id>? AND indexed=0 AND instr(data, ?)" if self._index else \
+                "SELECT id FROM bodies WHERE id>? AND instr(data, ?)"
             ids = {r[0] for r in db.execute(scan, (self._first[1], exact))}
             if self._index:
                 ids |= {r[0] for r in db.execute("SELECT rowid FROM find_body WHERE find_body MATCH ?", self._args(needle))}
@@ -522,8 +522,8 @@ class TrafficStore:
         return out
 
     def recent(self, *, host: str = "", label: str = "", limit: int = 50) -> list:
-        ids = self.db.execute("SELECT id FROM exchanges WHERE (?1='' OR host=?1) AND (?2='' OR label=?2) ORDER BY id DESC LIMIT ?3",
-                              (host, label, limit)).fetchall()
+        ids = self.db.execute("SELECT id FROM exchanges WHERE (:host='' OR host=:host) AND (:label='' OR label=:label) ORDER BY id DESC LIMIT :most",
+                              {"host": host, "label": label, "most": limit}).fetchall()
         return [self.row(r[0]) for r in ids]
 
     def hosts(self) -> list:

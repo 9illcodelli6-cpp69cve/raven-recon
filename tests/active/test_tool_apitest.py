@@ -109,6 +109,18 @@ def test_each_read_of_personal_data_is_its_own_finding():
     assert len(rep.findings) == 3 and next(f for f in rep.findings if f.param == "GET /news").detail["same_for"] == ["GET /pages", "GET /opening"]
 
 
+@pytest.mark.parametrize("checked", [True, False])
+def test_a_signed_address_needs_no_session(checked):
+    sig = {"name": "sig", "in": "query", "required": True, "schema": {"type": "string"}, "example": "a81f09c2d47e"}
+    paths = {"/invoices/pdf": {"get": {"parameters": [sig], "responses": ok()}}, "/about": {"get": {"responses": ok()}}}
+    lab = Lab({"/invoices/pdf": lambda r: js(403, {"error": "signature"}) if checked and r.query.get("sig") != "a81f09c2d47e" else js(200, {"total": 7200, "no": "INV-77"}),
+               "/about": lambda r: js(200, {"title": "about us"})})
+    rep = test(lab, spec(paths))
+    assert sorted((f.param, f.severity, f.confidence) for f in rep.findings if f.severity != "info") == [("GET /about", "low", "firm")] + (
+        [] if checked else [("GET /invoices/pdf", "medium", "confirmed")])
+    assert row(rep, "GET /invoices/pdf")["auth"] == ("enforced by the secret in the address" if checked else "not enforced")
+
+
 def test_auth_enforced_is_silent_and_cheap():
     lab = users_lab(True)
     rep = test(lab, spec({**LIST, **ONE}))

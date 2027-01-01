@@ -238,6 +238,15 @@ def _other(value: str) -> str:
                    if c.isascii() and c.isalpha() else c for c in value)
 
 
+def wrong_secret(req: Req) -> Optional[Req]:
+    """``req`` with a wrong value in place of each secret of its address, or None when the address holds none."""
+    held = _known_secrets(req)
+    u = urlsplit(req.url)
+    wrong = "&".join(f"{k}={quote(_other(unquote_plus(v)), safe='')}" if (k, v) in held else f"{k}={v}" if eq else k
+                     for k, eq, v in (p.partition("=") for p in u.query.split("&")))
+    return req.with_(url=urlunsplit((u.scheme, u.netloc, u.path, wrong, ""))) if held else None
+
+
 def _opaque(value: str, size: int = 32) -> bool:
     """Random-looking secret: long, mixed letters and digits, no spaces, not a UUID."""
     return (size <= len(value) <= 8192 and not _UUID_RE.match(value) and bool(re.fullmatch(r"[\w+/=.:~-]+", value))
@@ -1416,14 +1425,8 @@ class Matrix:
 
     def _needs_secret(self, req: Req) -> bool:
         """Is an anonymous caller refused as soon as the secret in the address is a wrong one? One wrong value, never a second."""
-        held = _known_secrets(req)
-        if not held:
-            return False
-        u = urlsplit(req.url)
-        wrong = "&".join(
-            f"{k}={quote(_other(unquote_plus(v)), safe='')}" if (k, v) in held else f"{k}={v}" if eq else k
-            for k, eq, v in (p.partition("=") for p in u.query.split("&")))
-        return not self.send(req.with_(url=urlunsplit((u.scheme, u.netloc, u.path, wrong, ""))), ANON).ok
+        wrong = wrong_secret(req)
+        return wrong is not None and not self.send(wrong, ANON).ok
 
     @staticmethod
     def _cached(resp: Resp) -> bool:

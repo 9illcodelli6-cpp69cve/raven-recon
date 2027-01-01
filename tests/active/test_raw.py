@@ -15,6 +15,8 @@ from raven.active.raw import MAX_BODY, RawSender, make_raw_sender
 from raven.scope import Scope
 from raven.sec_ai.cli import make_sender
 
+from .lab import hangup
+
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 
 
@@ -41,7 +43,7 @@ def server(handler, wrap=None):
     try:
         yield ls.getsockname()[1], conns
     finally:
-        ls.close()
+        hangup(ls)
 
 
 def sender(port, *, private=True, timeout=5, **kw):

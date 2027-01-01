@@ -275,7 +275,7 @@ CATALOGUE = {"items": [{"id": 1, "name": "Red shoes large"}, {"id": 2, "name": "
 def test_apitest_open_catalogue_is_low_and_optional_sign_in_is_info():
     paths = {"/products": {"get": op()}}
     rep, _ = apitest({"/products": lambda r: js(CATALOGUE)}, paths)
-    assert [(f.severity, f.confidence) for f in rep.findings] == [("low", "confirmed")] and "public on purpose" in rep.findings[0].evidence
+    assert [(f.severity, f.confidence) for f in rep.findings] == [("low", "firm")] and "public on purpose" in rep.findings[0].evidence
     rep, _ = apitest({"/products": lambda r: NO if "authorization" in r.headers and not user(r) else js(CATALOGUE)}, paths)
     assert [(f.severity, f.confidence) for f in rep.findings] == [("info", "firm")]
     rep, _ = apitest({"/products": lambda r: js({"id": 5, "iban": IBAN})}, paths)

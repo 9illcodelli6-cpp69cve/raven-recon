@@ -26,7 +26,7 @@ from raven.active.session import BoundRawSender, Session
 from raven.scope import Scope
 from raven.sec_ai.cli import make_sender
 
-from .lab import LabRequest
+from .lab import LabRequest, hangup
 
 PREFACE = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 
@@ -93,7 +93,7 @@ def raw_server(handler, pem: str = "", alpn=("h2",)):
     try:
         yield listener.getsockname()[1]
     finally:
-        listener.close()
+        hangup(listener)
 
 
 class _Conn:

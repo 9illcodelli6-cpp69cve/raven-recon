@@ -251,6 +251,19 @@ def shell(r):
     return 200, HTML, "<h1>Account</h1><p>Loading your data</p>"
 
 
+@pytest.mark.parametrize("menu,found", [
+    ("<nav><a href='/desk'>My desk</a>\n<a href='/logout'>Sign out</a></nav>", False),
+    ("<nav>alice@corp.example\n<a href='/logout'>Sign out</a></nav>", True),
+    ("<nav><form action='/logout'>\n<input name='csrf' value='x1'></form></nav>", True)])
+def test_a_menu_for_signed_in_visitors_is_no_private_page(menu, found):
+    """Every page has it, a missing one too. It counts only with something in it that is worth stealing."""
+    def origin(r):
+        known = r.path.startswith("/help")
+        return 200 if known else 404, HTML, "<h1>Site</h1>\n" + (menu if "session" in r.cookies else "<a href='/login'>Sign in</a>") + (
+            "\n<p>How to start</p>" if known else "\n<p>Nothing here</p>")
+    assert bool(scan(CacheDeception(), Front(origin, store=css), path="/help", headers=COOKIE)[0]) == found
+
+
 @pytest.mark.parametrize("front,headers", [
     (lambda: Front(account(CUTS["/"]), store=css), {"X-Program": "tester"}),         # no session supplied
     (lambda: Front(account(CUTS["/"]), store=lambda p, s: False), COOKIE),           # private page never stored
