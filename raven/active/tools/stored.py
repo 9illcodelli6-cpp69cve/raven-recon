@@ -42,7 +42,7 @@ from ..checks import ssti, xss
 from ..checks.redirect import name_words
 from ..engine import origin_of, request_key
 from ..http import Req, Resp, StopScan
-from ..model import SEVERITIES, Finding, _json_paths, insertion_points, json_path_label
+from ..model import SEVERITIES, Finding, _json_paths, json_path_label, request_points
 from ..session import Param, ToolResult
 from .authz import _cred_field, _cred_header
 from .crawl import _STATIC, crawl, dangerous
@@ -133,7 +133,7 @@ def text_fields(req: Req, wanted=()) -> tuple:
         except (ValueError, RecursionError):
             pass
     out, left = [], {}
-    for i, p in enumerate(insertion_points(req, limit=500)):
+    for i, p in enumerate(request_points(req)):
         if p.kind not in ("form", "json"):
             continue
         name = last_name(p.name)
@@ -155,7 +155,7 @@ def text_fields(req: Req, wanted=()) -> tuple:
 def fill(req: Req, values: dict) -> Req:
     """``req`` with several insertion points replaced (index -> text)."""
     for i, value in values.items():
-        req = insertion_points(req, limit=500)[i].build(value)
+        req = request_points(req)[i].build(value)
     return req
 
 

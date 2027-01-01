@@ -457,7 +457,7 @@ class _Reflection(Check):
 
     def _report(self, point, plan, control, tries):
         marker, req, resp, (shown, place) = tries[0]
-        severity = "medium" if plan.kind == "url" or point.kind in ("json", "multipart", "graphql") else self.info.severity
+        severity = "medium" if plan.kind == "url" or point.kind in ("json", "multipart", "graphql", "xml") else self.info.severity
         at = _offsets(resp.body, marker)[0]
         notes = []
         if plan.kind == "url":

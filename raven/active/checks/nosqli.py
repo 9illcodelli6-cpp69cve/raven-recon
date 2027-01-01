@@ -30,7 +30,7 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 from ...analyzers.error_leak import scan_errors
 from ..compare import Baseline
 from ..http import Req, Resp
-from ..model import Check, CheckInfo, _json_paths, encode_pairs, json_path_label, json_set
+from ..model import Check, CheckInfo, encode_pairs
 from ..registry import register
 from .sqli import Context, Differ, Unstable, may_widen, prove, rnd, unreflect
 
@@ -54,17 +54,15 @@ class Operand:
     def __init__(self, point):
         self.point, self.original = point, point.value
         req = point.request
-        if point.kind == "json":
-            self._doc = json.loads(req.body)
-            self._path, self.original = next((p, v) for p, v in _json_paths(self._doc)
-                                             if p and json_path_label(p) == point.name)
+        if point.put:                    # JSON, also where it is packed into a parameter
+            self.original = point.raw
         else:
             self._pairs = parse_qsl(urlsplit(req.url).query if point.kind == "query" else req.body,
                                     keep_blank_values=True)
 
     @classmethod
     def at(cls, point) -> Optional["Operand"]:
-        if point.kind not in ("query", "form", "json"):
+        if point.kind not in ("query", "form") and not point.put:
             return None
         out = cls(point)
         return None if out.original is None or isinstance(out.original, bool) else out
@@ -77,8 +75,8 @@ class Operand:
 
     def request(self, value) -> Req:
         req = self.point.request
-        if self.point.kind == "json":
-            return req.with_(body=json.dumps(json_set(self._doc, self._path, value), ensure_ascii=False))
+        if self.point.put:
+            return self.point.put(value)
         name = self.point.name
         if isinstance(value, dict):
             (op, arg), = value.items()

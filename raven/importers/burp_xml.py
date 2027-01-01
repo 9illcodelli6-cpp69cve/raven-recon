@@ -392,6 +392,7 @@ class _HttpMessage:
 
     start: tuple = ()
     headers: dict = field(default_factory=dict)
+    pairs: list = field(default_factory=list)       # the same, repeated names kept apart
     body: bytes = b""
     malformed_lines: int = 0
 
@@ -415,8 +416,9 @@ def _parse_http(raw: bytes) -> _HttpMessage:
         if line[0] in " \t":
             # Obsolete line folding continues the previous header value.
             if last is not None:
-                joined = message.headers[last] + " " + line.translate(_CONTROL_TABLE).strip()
-                message.headers[last] = joined[:MAX_HEADER_VALUE_CHARS]
+                more = " " + line.translate(_CONTROL_TABLE).strip()
+                message.headers[last] = (message.headers[last] + more)[:MAX_HEADER_VALUE_CHARS]
+                message.pairs[-1] = (message.pairs[-1][0], (message.pairs[-1][1] + more)[:MAX_HEADER_VALUE_CHARS])
             else:
                 message.malformed_lines += 1
             continue
@@ -440,6 +442,7 @@ def _parse_http(raw: bytes) -> _HttpMessage:
             glue = "\n" if lower == "set-cookie" else ("; " if lower == "cookie" else ", ")
             message.headers[key] = (message.headers[key] + glue + value)[:MAX_HEADER_VALUE_CHARS]
             last = key
+        message.pairs.append((name, value))
     return message
 
 
@@ -730,6 +733,7 @@ def _item_to_request(number: int, elem: Any, limit: int, include_responses: bool
 
     status = _status_code(_text_of(fields.get("status")))
     response_headers: dict = {}
+    response_pairs: list = []
     response_body = None
     if include_responses and fields.get("response") is not None:
         response_raw, response_problem = _payload(fields.get("response"))
@@ -737,7 +741,7 @@ def _item_to_request(number: int, elem: Any, limit: int, include_responses: bool
             response = _parse_http(response_raw)
             if len(response.start) >= 2 and response.start[0].upper().startswith("HTTP/"):
                 status = _status_code(response.start[1]) or status
-                response_headers = response.headers
+                response_headers, response_pairs = response.headers, response.pairs
                 response_body, body_flags = _body_text(response.body, response_headers, limit)
                 flags.extend(f"response-body:{flag}" for flag in body_flags)
             else:
@@ -756,6 +760,8 @@ def _item_to_request(number: int, elem: Any, limit: int, include_responses: bool
         response_headers=response_headers,
         response_body=response_body,
         tags=tuple(tags + sorted(flags)),
+        header_pairs=tuple(message.pairs) if message is not None else (),
+        response_header_pairs=tuple(response_pairs),
     )
     return request, label, ""
 

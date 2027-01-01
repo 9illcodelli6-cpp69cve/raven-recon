@@ -18,13 +18,13 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from itertools import islice, zip_longest
 from typing import Iterable, Iterator, Optional
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urlsplit
 
 from ..analysis import family
 from . import registry
 from .coverage import ANY, CELL, CRASH, HOST, REQUEST, SILENT, Cell, Coverage, Normal, Place, place
 from .http import Req, Resp, StopScan, is_credential
-from .model import RISKS, SEVERITIES, Check, Finding, insertion_points
+from .model import RISKS, SEVERITIES, Check, Finding, body_shape, insertion_points
 from .session import Session
 
 MAX_PASSIVE_EXCHANGES = 400
@@ -91,13 +91,7 @@ def origin_of(url: str) -> str:
 
 def request_key(req: Req) -> tuple:
     """Requests that exercise the same code path share a key (ids and values ignored)."""
-    names = ()
-    if req.body:
-        if req.body.lstrip()[:1] in ("{", "["):
-            names = (len(req.body),) if len(req.body) > 20_000 else tuple(sorted(
-                p.name for p in insertion_points(req, limit=500) if p.kind == "json"))
-        else:
-            names = tuple(sorted(k for k, _ in parse_qsl(req.body, keep_blank_values=True)))
+    names = (len(req.body),) if len(req.body) > 20_000 else body_shape(req)
     return (req.method, family(req.url), names)
 
 
@@ -287,8 +281,8 @@ class Scanner:
                 name = (t.origin, p.kind, p.name)
                 (t.again if p.kind in ("cookie", "header") and name in self._seen else t.first).append(i)
                 self._seen.add(name)
-            over = [p.label() for p in found[most:]]
-            if getattr(found, "unlisted", 0) or len(found) >= MAX_INPUTS:
+            over = [p.label() for p in (*found[most:], *found.cut)]
+            if found.unlisted:
                 over.append("(more inputs than were listed)")
             self._coverage.fill(self._ids("point"), map(t.place, over), "cut", f"over the limit of {most} inputs per request")
         return t.points
