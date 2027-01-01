@@ -71,19 +71,32 @@ class Pace:
             stop.wait(slot - now)
 
 
-def peer_uid(peer: tuple, own: tuple) -> Optional[int]:
-    """User id behind a loopback connection, or None where the system does not tell (only Linux does)."""
-    def form(address):
-        return "%08X:%04X" % (int.from_bytes(socket.inet_aton(address[0]), sys.byteorder), address[1])
+def peer_uid(peer: tuple, own: tuple, tables: str = "/proc/net/") -> Optional[int]:
+    """User id behind a loopback connection, -1 when the system does not show it, None where it cannot tell (only Linux can).
+    An IPv6 socket that connects to ``::ffff:127.0.0.1`` arrives here as IPv4 but is listed in the other table."""
+    def form(address, before=""):
+        return before + "%08X:%04X" % (int.from_bytes(socket.inet_aton(address[0]), sys.byteorder), address[1])
+    known = None
+    for name, before in (("tcp", ""), ("tcp6", "0" * 16 + "%08X" % int.from_bytes(b"\0\0\xff\xff", sys.byteorder))):
+        try:
+            with open(tables + name, encoding="ascii") as table:
+                for line in table:
+                    cells = line.split()
+                    if len(cells) > 7 and cells[1] == form(peer, before) and cells[2] == form(own, before):
+                        return int(cells[7])
+            known = -1
+        except (OSError, ValueError):
+            pass
+    return known
+
+
+def _stranger(sock) -> bool:
+    """Another user of this machine at the other end."""
     try:
-        with open("/proc/net/tcp", encoding="ascii") as table:
-            for line in table:
-                cells = line.split()
-                if len(cells) > 7 and cells[1] == form(peer) and cells[2] == form(own):
-                    return int(cells[7])
-    except (OSError, ValueError):
-        pass
-    return None
+        uid = peer_uid(sock.getpeername(), sock.getsockname())
+    except OSError:
+        return True
+    return uid is not None and uid != os.getuid()
 
 
 class _Link:
@@ -141,7 +154,7 @@ class RecordingProxy:
     def _accept(self, listener, door: bool) -> None:
         while not self._closed:
             try:
-                sock, peer = listener.accept()
+                sock, _ = listener.accept()
             except OSError:                          # closed, or out of file descriptors for a moment
                 time.sleep(0.05)
                 continue
@@ -152,7 +165,7 @@ class RecordingProxy:
             if full:
                 sock.close()
                 continue
-            threading.Thread(target=self._client, args=(sock, peer, door), name="raven-proxy-client", daemon=True).start()
+            threading.Thread(target=self._client, args=(sock, door), name="raven-proxy-client", daemon=True).start()
 
     def close(self) -> None:
         """Close the ports and every connection, running ones too."""
@@ -184,11 +197,11 @@ class RecordingProxy:
 
     # ── a browser connection ─────────────────────────────────────────────────
 
-    def _client(self, sock, peer, door: bool) -> None:
+    def _client(self, sock, door: bool) -> None:
         conn = Conn(sock)
         try:
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            if door and (uid := peer_uid(peer, sock.getsockname())) is not None and uid != os.getuid():
+            if door and _stranger(sock):
                 return
             self._first(conn, door)
         except (Cut, OSError, ValueError):
@@ -221,12 +234,13 @@ class RecordingProxy:
         return len(given) == 1 and secrets.compare_digest(given[0].encode("latin-1"), wanted.encode())
 
     def _status_page(self, conn: Conn, target: str, pairs) -> None:
-        """Read-only. It needs the key, this machine's own name as ``Host`` and no foreign page behind it."""
+        """Read-only. It needs the key, this machine's own name as ``Host`` and no foreign page behind it. The key stands in the
+        command line of the browser window, which other users of the machine can read, so they get nothing either."""
         host = (values(pairs, "host") or [""])[0].lower()
         site = (values(pairs, "sec-fetch-site") or ["none"])[0].lower()
         u = urlsplit(target)
         key = (parse_qs(u.query).get("key") or [""])[0]
-        if (host not in {f"{name}:{port}" for name in ("127.0.0.1", "localhost") for port in self.ports} or values(pairs, "origin")
+        if (_stranger(conn.sock) or host not in {f"{name}:{port}" for name in ("127.0.0.1", "localhost") for port in self.ports} or values(pairs, "origin")
                 or site not in ("none", "same-origin") or u.path != "/" or not secrets.compare_digest(key.encode(), self.key.encode())):
             return self._page(conn, 404, "")
 

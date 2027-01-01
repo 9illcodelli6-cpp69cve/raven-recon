@@ -151,7 +151,7 @@ def run(session, params: dict) -> ToolResult:
         return _read(params)
     _check(params)
     try:
-        from ...proxy.ca import Authority, create_private
+        from ...proxy.ca import Authority, create_private, private_folder
     except ImportError:
         raise ValueError("the proxy needs the Python package cryptography: pip install cryptography") from None
     from ...proxy.browser import Window, command_line
@@ -160,6 +160,7 @@ def run(session, params: dict) -> ToolResult:
     from ...proxy.store import TrafficStore
     folder, scope, say = Path(params["dir"]).expanduser(), session.scope, session.log
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    private_folder(folder)
     rules = load(params["rules"], scope) if params["rules"] else ()
     stop = session.client.stop
     authority = Authority(folder, scope)

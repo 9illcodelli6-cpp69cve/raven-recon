@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import functools
 import hmac
 import json
@@ -25,7 +26,7 @@ from urllib.parse import quote, unquote_plus
 
 from ..active.http import is_credential
 
-MAX_KNOWN = 400                         # remembered values, the least recently seen go first
+MAX_KNOWN = 400                         # remembered values of the browser, and as many of answers; the least recently seen go first
 _MASK = re.compile(r"RAVEN\.masked\.[a-z0-9_-]{1,32}\.[0-9a-f]{8}")
 _STRONG = re.compile(r"passw|passwd|passphrase|(?<![a-z])(?:pwd|pass|jwt|sid|sso|otp|mfa|totp|auth|session)(?![a-z])|secret|token|"
                      r"credential|api[-_]?key|private[-_]?key|access[-_]?key|sess(?:ion)?[-_]?(?:id|key)|csrf|xsrf|bearer|"
@@ -37,12 +38,15 @@ _UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 _JWT = re.compile(r"(?<![A-Za-z0-9_.-])eyJ[A-Za-z0-9_-]{8,8192}\.[A-Za-z0-9_-]{4,8192}\.[A-Za-z0-9_-]{0,8192}")
 # name: "value" in JSON, scripts and JSON inside a string. Anchored, so a long word is tried once.
 _ASSIGN = re.compile(r"""(?<![\w.$-])([\w.$-]{1,64})(\\?["']?\s{0,4}[:=]\s{0,4}\\?)(?:"((?:[^"\\\r\n]|\\[^"\r\n]){1,8192})|'((?:[^'\\\r\n]|\\.){1,8192}))""")
+# The same with a quote inside the value ("password": "a\\"b").
+_QUOTED = re.compile(r"""(?<![\w.$-])([\w.$-]{1,64})(["']?\s{0,4}[:=]\s{0,4})"((?:[^"\\\r\n]|\\[^\r\n]){1,8192})""")
 _NUMBER = re.compile(r"""(?<![\w.$-])([\w.$-]{1,64})("\s{0,4}:\s{0,4})(\d{4,32})(?![\w.])""")
 _HOLDER = re.compile(r'"([\w.$-]{1,64})"\s{0,4}:\s{0,4}[\[{]')
 _TAG = re.compile(r"<(?:input|meta)\b[^<>]{1,10000}>", re.I)
 _ATTR = re.compile(r"""\b(name|id|property|value|content|type)\s{0,4}=\s{0,4}(?:"([^"]{0,8192})"|'([^']{0,8192})'|([^\s"'>]{1,8192}))""", re.I)
+_ELEMENT = re.compile(r"<((?:[\w-]{1,40}:)?[\w.-]{1,64})((?:\s[^<>]{0,1000})?>(?:<!\[CDATA\[)?)([^<>]{1,8192}?)(?=(?:\]\]>)?</)")     # <Password>x</Password>
 _PART = re.compile(r"(?i)content-disposition:")
-_PART_NAME = re.compile(r"""\bname="([^"\r\n]{1,200})\"""")
+_PART_NAME = re.compile(r"""\bname=(?:"([^"\r\n]{1,200})"|([^\s;"]{1,200}))""")
 _BREAK = re.compile(r"""[\r\n]|,(?=")|>(?=<)""")     # never inside a quoted value
 SLICE = 32 * 1024                      # one regex call holds Python's lock: long texts go in slices, so browsing is not held up
 _URL_HEADERS = frozenset({"referer", "location", "content-location", "origin", "link", "refresh", "x-original-url"})
@@ -77,8 +81,11 @@ def _random(value: str) -> bool:
 class Vault:
     def __init__(self):
         self._key = secrets.token_bytes(32)
-        self._known: OrderedDict = OrderedDict()     # value -> (placeholder, hosts it was seen with)
-        self._new: list = []
+        # value -> (placeholder, hosts it was seen with). Two tables: an answer full of "tokens" must not push out the operator's.
+        self._sent: OrderedDict = OrderedDict()
+        self._seen: OrderedDict = OrderedDict()
+        self._new: OrderedDict = OrderedDict()
+        self._sending = False
         self._lock = threading.RLock()
 
     # -- values
@@ -91,35 +98,50 @@ class Vault:
         if not value or _MASK.fullmatch(value):
             return value
         with self._lock:
-            if value in self._known:
-                self._known[value][1].add(host)
-                self._known.move_to_end(value)
-                return self._known[value][0]
+            if self._sending and value in self._seen:
+                self._sent[value] = self._seen.pop(value)
+            table = self._sent if self._sending or value in self._sent else self._seen
+            if value in table:
+                table[value][1].add(host)
+                table.move_to_end(value)
+                return table[value][0]
             label = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")[:32] or "value"
             plain = unquote_plus(value, "latin-1")
             mark = f"RAVEN.masked.{label}." + hmac.new(self._key, plain.encode("latin-1", "replace"), "sha256").hexdigest()[:8]
             for form in {value, plain, quote(plain, safe=""), json.dumps(plain)[1:-1]} if len(value) >= 8 else ():
-                if len(form) >= 8 and form not in self._known:
-                    self._known[form] = (mark, {host})
-                    self._new.append(form)
-            while len(self._known) > MAX_KNOWN:
-                self._known.popitem(last=False)
+                if len(form) >= 8 and form not in self._sent and form not in table:
+                    table[form] = (mark, {host})
+                    self._new[form] = None
+            while len(table) > MAX_KNOWN:
+                self._new.pop(table.popitem(last=False)[0], None)      # nothing could be replaced by it any more
             return mark
+
+    @contextlib.contextmanager
+    def sent(self, yes: bool = True):
+        """What is masked inside was sent by the browser. For the one thread that writes."""
+        self._sending = yes
+        try:
+            yield
+        finally:
+            self._sending = False
 
     def news(self) -> list:
         """Values learned since the last call: older records may still hold them."""
         with self._lock:
-            out, self._new = self._new, []
+            out, self._new = list(self._new), OrderedDict()
             return out
+
+    def _known(self) -> list:
+        return [*self._sent.items(), *self._seen.items()]
 
     def foreign(self, text: str, host: str) -> bool:
         """True when ``text`` holds a credential that was never seen with ``host``."""
         with self._lock:
-            return any(value in text and host not in hosts for value, (_, hosts) in self._known.items())
+            return any(value in text and host not in hosts for value, (_, hosts) in self._known())
 
     def known(self, text: str) -> str:
         with self._lock:
-            found = [(value, mark) for value, (mark, _) in self._known.items() if value in text]
+            found = [(value, mark) for value, (mark, _) in self._known() if value in text]
         for value, mark in sorted(found, key=lambda item: -len(item[0])):
             text = text.replace(value, mark)
         return text
@@ -225,6 +247,7 @@ class Vault:
     def _named(self, text: str, host: str, tags: bool, answer: bool) -> str:
         if tags and "<" in text:
             text = _TAG.sub(lambda m: self._tag(m[0], host), text)
+            text = _ELEMENT.sub(lambda m: self._element(m, host, answer), text)
         low = text.lower()
         if any(hint in low for hint in _HINTS):
             def assign(m):
@@ -237,6 +260,9 @@ class Vault:
                     return m[0]                              # a label or message, not a value
                 new = self._field(m[1], value, host)
                 return m[0] if new == value else m[1] + m[2] + ('"' if m[3] is not None else "'") + new + tail
+            if '\\"' in text:
+                text = _QUOTED.sub(lambda m: m[0] if '\\"' not in m[3] or not _kind(m[1]) or answer and re.search(r"\s", m[3]) else
+                                   f'{m[1]}{m[2]}"{self._field(m[1], m[3], host)}', text)
             text = _ASSIGN.sub(assign, text)
             text = _NUMBER.sub(lambda m: m[0] if (new := self._field(m[1], m[3], host)) == m[3] else f'{m[1]}{m[2]}"{new}"', text)
         return self._jwts(text, host)
@@ -259,12 +285,18 @@ class Vault:
             elif inside and isinstance(node, str) and len(node) >= 12 and _random(node):
                 self.learn(name or "value", node, host)
 
+    def _element(self, m, host: str, answer: bool) -> str:
+        value = m[3].strip()
+        if _kind(m[1].rpartition(":")[2]) != "strong" or not value or answer and (len(value) < 6 or re.search(r"\s", value)):
+            return m[0]                                      # <key> and <code> are ordinary names in XML
+        return f"<{m[1]}{m[2]}{m[3].replace(value, self.learn(m[1].rpartition(':')[2], value, host))}"
+
     def _tag(self, tag: str, host: str) -> str:
         attrs = {m[1].lower(): (m[2] or m[3] or m[4] or "") for m in _ATTR.finditer(tag)}
         name = attrs.get("name") or attrs.get("id") or attrs.get("property") or ""
         value = attrs.get("value") or attrs.get("content") or ""
         if attrs.get("type", "").lower() == "password":
-            name = name or "password"
+            name = "password"
         masked = self._field(name, value, host) if len(value) >= 6 and not re.search(r"\s", value) else value
         return tag if masked == value else tag.replace(value, masked)
 
@@ -278,6 +310,6 @@ class Vault:
             start = header + 4
             end = text.find("\r\n--", start, start + 8192)
             end = min(len(text), start + 8192) if end < 0 else end
-            out += [text[pos:start], self._field(name[1], text[start:end], host)]
+            out += [text[pos:start], self._field(name[1] or name[2], text[start:end], host)]
             pos = end
         return "".join(out) + text[pos:]

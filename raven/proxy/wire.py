@@ -17,6 +17,7 @@ from typing import Callable, Iterator, Optional
 
 MAX_HEAD, MAX_FIELDS = 64 * 1024, 200
 MAX_TRAILER = 16 * 1024
+MAX_MEMBERS = 64                        # gzip streams in one body; each costs a copy of all that follows it
 PIECE = 64 * 1024
 HEAD_SECONDS, IO_SECONDS = 15.0, 60.0
 
@@ -243,9 +244,12 @@ def decode(coding: str, data: bytes, limit: int) -> tuple:
     if coding not in ("gzip", "x-gzip", "deflate"):
         return None, f"content coding {coding[:40]} is not supported"
     window = 31 if coding != "deflate" else 15 if data[:1] and data[0] & 15 == 8 and int.from_bytes(data[:2], "big") % 31 == 0 else -15
-    out = bytearray()
+    out, members = bytearray(), 0
     try:
         while data and len(out) < limit:
+            if members == MAX_MEMBERS:
+                return bytes(out), f"unpacking stopped after {MAX_MEMBERS} gzip streams"
+            members += 1
             unpack = zlib.decompressobj(window)
             out += unpack.decompress(data, limit - len(out))
             if not unpack.eof:

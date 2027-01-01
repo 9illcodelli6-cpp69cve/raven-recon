@@ -45,6 +45,14 @@ def private_file(path: Path) -> None:
         raise UnsafeFile(f"{path} belongs to or can be read by another user: remove it")
 
 
+def private_folder(path: Path) -> None:
+    """Refuse a folder in which somebody else can make files: one put there as the database's ``-wal`` would be written
+    to by us and stay readable by its maker, whatever the mode of the database is."""
+    info = os.stat(path)
+    if hasattr(os, "getuid") and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022):
+        raise UnsafeFile(f"{path} belongs to or can be changed by another user: use a folder of your own, or chmod go-w it")
+
+
 def create_private(path: Path, data: bytes) -> None:
     """Write a new 0600 file; an existing one (or a link) is an error."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0), 0o600)

@@ -30,6 +30,7 @@ from .mask import _MASK, Vault
 from .wire import decode, values
 
 MEMORY = 256 * 1024 * 1024              # captured bytes not yet written
+HEADS = 64 * 1024 * 1024                # the same for heads, so that bodies go first
 QUEUE = 10_000
 INDEX_NOW = 256 * 1024                  # larger bodies are indexed when there is nothing to record
 UNPACKED = 4                            # an unpacked body may be this many times the body limit
@@ -81,6 +82,7 @@ class Exchange:
     notes: list = field(default_factory=list)
     error: str = ""
     id: int = 0                                      # given by the writer
+    held: int = 0                                    # bytes of its heads that count against the limit
 
     @property
     def origin(self) -> str:
@@ -154,7 +156,7 @@ class TrafficStore:
         private_file(self.path)
         self._index = index
         self.db = self._open()
-        self._used, self._pending, self._lock = 0, 0, threading.Lock()
+        self._used, self._heads_used, self._pending, self._lock = 0, 0, 0, threading.Lock()
         self._queue: queue.Queue = queue.Queue(QUEUE)
         # Opened here, so that a database that cannot be written stops the start and not the recording.
         self._thread = threading.Thread(target=self._write, args=(self._open(),), name="raven-proxy-store", daemon=True) if writer else None
@@ -192,7 +194,21 @@ class TrafficStore:
         return Tee(self, self.cap)
 
     def submit(self, ex: Exchange) -> None:
-        self._put(ex, [t for t in (ex.req_body, ex.resp_body) if t])
+        tees = [t for t in (ex.req_body, ex.resp_body) if t]
+        ex.held = sum(len(k) + len(v) + 200 for k, v in (*ex.request, *ex.response)) + len(ex.target)
+        with self._lock:
+            full = self._heads_used + ex.held > HEADS
+            self._heads_used += 0 if full else ex.held
+        if not full:
+            return self._put(ex, tees)
+        for tee in tees:
+            tee.release()
+        self._count("lost")
+
+    def _let_go(self, ex: Exchange) -> None:
+        with self._lock:
+            self._heads_used -= ex.held
+        ex.held = 0
 
     def message(self, ex: Exchange, seq: int, direction: str, kind: str, size: int, payload: bytes) -> None:
         if not self.reserve(len(payload)):
@@ -210,6 +226,8 @@ class TrafficStore:
                 tee.release()
             if isinstance(item, _Message):
                 self.release(len(item.payload))
+            else:
+                self._let_go(item)
             self._count("lost")
 
     def _done(self, count: int) -> None:
@@ -278,6 +296,7 @@ class TrafficStore:
                 if isinstance(item, _Message):
                     self.release(len(item.payload))
                 else:
+                    self._let_go(item)
                     for tee in filter(None, (item.req_body, item.resp_body)):
                         tee.release()
             self._done(len(batch))
@@ -308,10 +327,12 @@ class TrafficStore:
             notes += more
             mime = (values(pairs, "content-type") or [""])[0].split(";")[0].strip().lower()
             bodies.append((text, mime, what))
-        url = vault.url(ex.origin + ex.target, host)
-        request = vault.headers(ex.request, host, answer=False)
+        with vault.sent():
+            url = vault.url(ex.origin + ex.target, host)
+            request = vault.headers(ex.request, host, answer=False)
+            texts = [None if (t := bodies[0][0]) is None else vault.body(t, bodies[0][1], host, answer=False)]
         response = vault.headers(ex.response, host, answer=True)
-        texts = [None if t is None else vault.body(t, mime, host, answer=what == "answer") for t, mime, what in bodies]
+        texts.append(None if (t := bodies[1][0]) is None else vault.body(t, bodies[1][1], host, answer=True))
         # A second pass: a value named in one part of the exchange may stand unnamed in another.
         first = f"{ex.method} {vault.known(vault.url(ex.target, host))} {ex.version}"
         heads = ["\r\n".join([line, *(f"{k}: {v}" for k, v in pairs)]) if line else ""
@@ -341,8 +362,10 @@ class TrafficStore:
     def _message(self, db, m: _Message) -> None:
         if not m.exchange.id:
             raise ValueError("its handshake was not recorded")
-        text = self.vault.body(m.payload.decode("latin-1"), "", m.exchange.host, answer=m.direction == "in") if m.kind == "text" \
-            else m.payload.decode("latin-1")
+        text = m.payload.decode("latin-1")
+        if m.kind == "text":
+            with self.vault.sent(m.direction != "in"):
+                text = self.vault.body(text, "", m.exchange.host, answer=m.direction == "in")
         db.execute("INSERT OR IGNORE INTO messages VALUES(?,?,?,?,?,?,?)",
                    (m.exchange.id, m.seq, m.ts, m.direction, m.kind, m.size, self.vault.known(text).encode("latin-1", "replace")))
         self._count("messages")
