@@ -232,7 +232,7 @@ def where(template, loud=False):
                                             ("this.age == {}", "30")])
 def test_error_from_where_script(template, value):
     found, hits = scan(nosqli.NoSqlError, where(template, loud=True), f"/p?v={value}")
-    assert len(found) == 1 and found[0].detail == {"dbms": "MongoDB", "via": "javascript"}
+    assert len(found) == 1 and {k: v for k, v in found[0].detail.items() if k != "exchange"} == {"dbms": "MongoDB", "via": "javascript"}
     assert len(hits) <= 2 + 6
 
 

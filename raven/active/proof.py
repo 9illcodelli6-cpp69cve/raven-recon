@@ -21,6 +21,11 @@ Requests per round: 2 for the baseline, what the check sends (1 to 25 for most, 
 ``exposure.files``, never more than ``MAX_ROUND`` through the client plus the check's own raw
 requests, at most 23), 1 to see that the endpoint still answers.
 
+A finding made by a tool (authz, apitest, graphql ...) has no check to run again. Its capsule holds the
+recorded exchange (``raven.active.evidence``) instead, and ``verify`` repeats exactly those requests through the
+session: comparison requests and proof, at most 8 requests a round. The verdict then only says that the same answer
+came back or not, and a refusal (403) never counts as gone.
+
 Limits: a filter that answers a probe with an ordinary-looking page is taken for the endpoint. A
 silent check means that *this* check no longer finds it, not that the flaw is gone.
 """
@@ -37,9 +42,10 @@ from typing import Any, Iterable, Optional
 from urllib.parse import parse_qsl, unquote_plus, urlsplit, urlunsplit
 
 from ..security.redaction import redact
-from . import registry
+from . import registry, repro
 from .compare import lines, normalise
 from .engine import origin_of
+from .evidence import as_request, check_exchange, writes
 from .http import Req, Resp, StopScan, is_credential
 from .model import CONFIDENCES, SCOPES, SEVERITIES, Finding, InsertionPoint, insertion_points
 from .tools.authz import _cred_field, strip_credentials
@@ -189,6 +195,9 @@ def capsule(finding, request: Optional[Req] = None, identity_labels: Iterable[st
     if not isinstance(data, dict) or not isinstance(data.get("check_id"), str):
         raise ValueError("not a finding")
     origin = data.get("origin")
+    exchange = data["detail"].get("exchange") if isinstance(data.get("detail"), dict) else None
+    if request is None and not origin and isinstance(exchange, dict):
+        return _exchange_capsule(data, check_exchange(exchange))
     if request is not None:
         check = registry.load().get(data["check_id"])
         scope = check.info.scope if check else "request"
@@ -206,6 +215,24 @@ def capsule(finding, request: Optional[Req] = None, identity_labels: Iterable[st
            "confidence": data.get("confidence"), **text, "point_kind": str(data.get("point") or "")[:40],
            **{k: origin.get(k) for k in ("scope", "request", "point", "needs", "allowed", "baseline", "at")},
            "identities": sorted({str(i) for i in identity_labels})}
+    out["sha256"] = digest(out)
+    return check_capsule(json.loads(json.dumps(out)))
+
+
+def _exchange_capsule(data: dict, exchange: dict) -> dict:
+    """The recorded requests themselves, for a finding that no check can repeat."""
+    if exchange["no_replay"]:
+        raise ValueError(f"made by a tool: run that tool again. Its record cannot be replayed: {exchange['no_replay']}")
+    step = lambda s: {"who": s["who"], "request": s["request"], "response": s["response"] and {k: s["response"][k] for k in repro.RECORD}}
+    short = {**{k: exchange[k] for k in ("v", "at", "origin", "accounts", "signs", "writes", "no_replay")}, **step(exchange),
+             "compare": [{"role": c["role"], **step(c)} for c in exchange["compare"]]}
+    url = _stored(Req(str(data.get("url"))))["url"]
+    url = url if origin_of(url) == exchange["origin"] + "/" else exchange["request"]["url"]
+    out = {"capsule": VERSION, "scope": "exchange", "check_id": data["check_id"][:100], "severity": data.get("severity"),
+           "confidence": data.get("confidence"),
+           **{k: redact(str(data.get(k) or "")[:n]) for k, n in (("title", 300), ("param", 200), ("evidence", 1200))},
+           "point_kind": str(data.get("point") or "")[:40], "url": url, "at": exchange["at"],
+           "identities": sorted(k for k in exchange["accounts"] if k != "session"), "exchange": short}
     out["sha256"] = digest(out)
     return check_capsule(json.loads(json.dumps(out)))
 
@@ -234,9 +261,13 @@ def check_capsule(obj: Any) -> dict:
     need(isinstance(obj, dict) and type(obj.get("capsule")) is int, "no capsule version")
     need(obj["capsule"] == VERSION, "unknown version")
     need(_text(obj.get("sha256"), 64) and digest(obj) == obj["sha256"], "it was changed after it was made (checksum)")
-    need(_text(obj.get("check_id"), 100) and obj.get("scope") in SCOPES, "check")
+    need(_text(obj.get("check_id"), 100) and obj.get("scope") in (*SCOPES, "exchange"), "check")
     need(obj.get("severity") in SEVERITIES and obj.get("confidence") in CONFIDENCES, "severity or confidence")
     need(all(_text(obj.get(k), 8192) for k in ("title", "param", "url", "evidence", "point_kind", "at")), "text fields")
+    if obj["scope"] == "exchange":
+        need(_strings(obj.get("identities"), 20, 200), "lists")
+        need(origin_of(obj["url"]) == check_exchange(obj.get("exchange"))["origin"] + "/", "URL")
+        return obj
     need(_strings(obj.get("needs"), 50, 200) and _strings(obj.get("allowed"), 5, 40)
          and _strings(obj.get("identities"), 20, 200), "lists")
 
@@ -274,8 +305,8 @@ class Item:
     error: str = ""
 
 
-def load(text: str) -> tuple:
-    """``(items, left_out)`` from a capsule, a list of them, ``{"capsules": [...]}`` or a saved scan.
+def entries(text: str) -> list:
+    """The findings or capsules in a capsule, a list of them, ``{"capsules": [...]}`` or a saved scan.
     Raises ``ValueError`` when the text is none of these."""
     try:
         doc = json.loads(text)
@@ -289,6 +320,12 @@ def load(text: str) -> tuple:
         doc = [doc] if "capsule" in doc else doc.get("capsules") or doc.get("findings")
     if not isinstance(doc, list):
         raise ValueError("no capsule and no scan findings in the file")
+    return doc
+
+
+def load(text: str) -> tuple:
+    """``(items, left_out)``: what ``entries`` finds, as capsules."""
+    doc = entries(text)
     items, seen = [], set()
     for entry in doc[:MAX_ITEMS]:
         label = str(entry.get("check_id"))[:100] if isinstance(entry, dict) else "?"
@@ -318,7 +355,8 @@ class Verdict:
     def to_dict(self) -> dict:
         c = self.capsule if isinstance(self.capsule, dict) else {}
         return {"verdict": self.verdict, "reason": self.reason, "check_id": c.get("check_id"), "severity": c.get("severity"),
-                "url": c.get("url"), "param": c.get("param"), "point": c.get("point"), "first_seen": c.get("at"),
+                "url": c.get("url"), "param": c.get("param"), "point": c.get("point"), "point_kind": c.get("point_kind"),
+                "scope": c.get("scope"), "first_seen": c.get("at"),
                 "capsule_sha256": c.get("sha256"), "rounds": self.rounds, "requests": self.requests, "at": self.at}
 
 
@@ -515,6 +553,53 @@ def _round(session, cap: dict, check, req: Req) -> tuple:
     return done(doubt)
 
 
+def _replay(session, cap: dict, rounds: int) -> Verdict:
+    """The recorded requests once more, sent as the accounts of this session."""
+    x, out, before = cap["exchange"], Verdict("cannot_confirm", "", cap), session.client.sent
+    steps = [x, *x["compare"]]
+    for s in steps:
+        req = as_request(s["request"])
+        if not session.client.allows(req.url):
+            out.reason = "refused: outside the engagement scope"
+        elif writes(req) and not session.allows_risk("state_changing"):
+            out.reason = "the request may change data: allow state_changing to repeat it"
+        elif s["who"] in x["accounts"] and not _holds(session, s["who"], x["accounts"][s["who"]]):
+            names = ", ".join(x["accounts"][s["who"]][:8])
+            out.reason = f"missing session: give your own {names}" if s["who"] == "session" else f"missing test account: {s['who']} ({names})"
+        elif s["who"] in x["accounts"] and not session.client.sends_credentials(req.url):
+            out.reason = "missing session: its headers are not sent to this host, name the host in the scope"
+        if out.reason:
+            return out
+
+    def send(s):
+        req = as_request(s["request"])
+        for name, value in session.identities.get(s["who"], {}).items():
+            req = req.with_header(name, value)
+        resp = session.client.send(req, identity=s["who"] == "session")
+        answers.append(resp)
+        return {"status": resp.status if resp.ok else 0, "headers": [list(h) for h in resp.header_pairs or resp.headers.items()],
+                "body": resp.body, "error": redact(resp.error)[:200]}
+
+    answers: list = []
+    answer, reason, rows = repro.judge.decide(x, send, rounds)
+    out.verdict = {"reproduced": "reproduced", "not reproduced": "not_reproduced"}.get(answer, "cannot_confirm")
+    out.reason, out.requests = f"{reason} (exact replay of the recorded requests)"[:400], session.client.sent - before
+    out.rounds = [{"level": "", "problem": "" if out.verdict != "cannot_confirm" else reason[:400], "exchanges": rows}]
+    if out.verdict == "reproduced":
+        shown = next(r for r, row in zip(answers[::-1], rows[::-1]) if row["request"] == "proof")
+        out.finding = Finding(cap["check_id"], cap["title"], cap["severity"], min(cap["confidence"], "firm", key=CONFIDENCES.index), cap["url"],
+                              cap["evidence"], method=x["request"]["method"], param=cap["param"], point=cap["point_kind"],
+                              request=as_request(x["request"]), response=shown,
+                              detail={"verified": {"replayed": rounds, "first_seen": cap["at"], "capsule_sha256": cap["sha256"]}})
+    return out
+
+
+def _holds(session, who: str, names: list) -> bool:
+    own = session.client.headers if who == "session" else tuple(session.identities.get(who, {}).items())
+    have = {k.lower() for k, _ in own}
+    return all(n.lower() in have for n in names) or who == "session" and session.login is not None
+
+
 def verify(session, capsule: dict, rounds: int = 2, request: Optional[Req] = None) -> Verdict:
     """Run the capsule's check again, on its insertion point only, ``rounds`` times (1 to 5).
 
@@ -526,6 +611,8 @@ def verify(session, capsule: dict, rounds: int = 2, request: Optional[Req] = Non
         cap = check_capsule(capsule)
     except ValueError as exc:
         return Verdict("cannot_confirm", str(exc))
+    if cap["scope"] == "exchange":
+        return _replay(session, cap, rounds)
     check = registry.load().get(cap["check_id"])
     reason, req = _refusal(session, cap, check, request)
     if reason:

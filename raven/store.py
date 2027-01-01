@@ -440,9 +440,18 @@ class Store:
         # the table had no such columns, so they were silently dropped and a human
         # review label could never be linked back to its observation.
         have = {r[1] for r in self.db.execute("PRAGMA table_info(findings)").fetchall()}
-        for col in ("observation_id", "description"):
+        # dedupe_key .. presence: the ledger of a finding over several runs. Rows written before they existed
+        # keep NULL and get their key when the finding is seen again (canonical_service.record_active_finding).
+        for col, kind in (("observation_id", "TEXT"), ("description", "TEXT"), ("dedupe_key", "TEXT"),
+                          ("last_seen", "TEXT"), ("seen_count", "INTEGER"), ("presence", "TEXT")):
             if col not in have:
-                self.db.execute(f"ALTER TABLE findings ADD COLUMN {col} TEXT")
+                try:
+                    self.db.execute(f"ALTER TABLE findings ADD COLUMN {col} {kind}")
+                except sqlite3.OperationalError as exc:      # another process added it since the look above
+                    if "duplicate column" not in str(exc):
+                        raise
+        self.db.execute("CREATE INDEX IF NOT EXISTS findings_dedupe ON findings(workspace_id, dedupe_key)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS verifications_finding ON verifications(finding_id)")
         self.db.commit()
 
     def start(self, mode: str, config: dict):
@@ -643,6 +652,7 @@ class Store:
             "reproduction", "remediation", "cwe_id", "cvss_score",
             "created_at", "updated_at", "normalization_ver",
             "observation_id", "description",
+            "dedupe_key", "last_seen", "seen_count", "presence",
         )
         with self._lock:
             try:
@@ -695,6 +705,52 @@ class Store:
             except Exception:
                 self.db.rollback()
                 raise
+
+    def findings_by_key(self, workspace_id: str, key: str) -> list:
+        """Rows of one ledger entry, newest first. More than one only when it was double before."""
+        with self._lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT * FROM findings WHERE workspace_id=? AND dedupe_key=? ORDER BY created_at DESC",
+                (workspace_id, key)).fetchall()]
+
+    def findings_without_key(self, workspace_id: str, title: str) -> list:
+        """Rows from before the ledger, newest first."""
+        with self._lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT * FROM findings WHERE workspace_id=? AND dedupe_key IS NULL AND title=? ORDER BY created_at DESC",
+                (workspace_id, title)).fetchall()]
+
+    def present_findings(self, workspace_id: str) -> list:
+        with self._lock:
+            return [dict(r) for r in self.db.execute(
+                "SELECT * FROM findings WHERE workspace_id=? AND dedupe_key IS NOT NULL AND presence='present'",
+                (workspace_id,)).fetchall()]
+
+    def update_ledger(self, finding_id: str, workspace_id: str, updates: dict, verification: dict = None) -> None:
+        """Ledger columns and, in the same transaction, the dated entry that explains them. Never touches the
+        review: what a person decided is not changed by what a scan saw."""
+        safe = {k: v for k, v in updates.items() if k in ("dedupe_key", "last_seen", "seen_count", "presence", "confidence")}
+        cols = ("id", "finding_id", "status", "method", "researcher", "evidence_ref", "timestamp", "note")
+        with self._lock:
+            try:
+                if safe:
+                    self.db.execute(f"UPDATE findings SET {','.join(f'{k}=?' for k in safe)} WHERE id=? AND workspace_id=?",
+                                    [*safe.values(), finding_id, workspace_id])
+                if verification:
+                    self.db.execute(f"INSERT INTO verifications({','.join(cols)}) VALUES({','.join('?' for _ in cols)})",
+                                    tuple({**verification, "finding_id": finding_id}.get(c) for c in cols))
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def get_verifications(self, finding_id: str, workspace_id: str) -> list:
+        """The dated history of a finding: verdicts of ``verify``, and when it was gone or back."""
+        with self._lock:
+            return [dict(r) for r in self.db.execute(
+                """SELECT v.* FROM verifications v JOIN findings f ON f.id=v.finding_id
+                   WHERE v.finding_id=? AND f.workspace_id=? ORDER BY v.timestamp, v.rowid""",
+                (finding_id, workspace_id)).fetchall()]
 
     def save_evidence(self, evidence: dict) -> None:
         cols = ("id", "workspace_id", "finding_id", "observation_id", "kind",

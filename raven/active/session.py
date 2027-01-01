@@ -176,6 +176,8 @@ class Session:
                    if v and (is_credential(k) or k.lower().startswith("x-") and len(v) >= 8)}
         if secrets and isinstance(getattr(self.client, "secrets", None), set):
             self.client.secrets |= secrets
+        if self.identities and isinstance(getattr(self.client, "accounts", None), dict):
+            self.client.accounts = {k: dict(v) for k, v in self.identities.items()}
 
     def allows_risk(self, risk: str) -> bool:
         return risk in self.allow_risk

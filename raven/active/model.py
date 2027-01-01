@@ -83,6 +83,9 @@ class Finding:
             raise ValueError("invalid severity or confidence")
         self.evidence = redact(" ".join(str(self.evidence)[:20_000].split())[:5000])[:1200]   # bounded before the regexes
         self.url = str(self.url)
+        if self.response is not None and "exchange" not in self.detail:
+            from .evidence import attach
+            attach(self)
 
     def key(self) -> tuple:
         """Duplicates: same check, same endpoint family, same parameter, and the same kind of access:
@@ -385,6 +388,9 @@ def _recorded(scope: str, fn):
         if isinstance(found, Finding):
             from .proof import record
             found.origin = record(scope, target, rest[0] if rest else None, ctx) or found.origin
+            if rest and found.response is not None:          # now with the answer to the original request
+                from .evidence import attach
+                attach(found, baseline=(target, rest[0]), point=target if scope == "point" else None)
         return found
 
     @functools.wraps(fn)

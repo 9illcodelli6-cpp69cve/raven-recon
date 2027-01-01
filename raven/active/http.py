@@ -25,6 +25,7 @@ import re
 import shlex
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Optional
@@ -205,6 +206,7 @@ class Resp:
     truncated: bool = False
     header_pairs: tuple = ()        # as received, duplicates kept (Set-Cookie)
     raw: bytes = b""                # body bytes when the sender provides them
+    via: Optional["Via"] = field(default=None, repr=False, compare=False)     # how the client got it; never stored
 
     def header_all(self, name: str) -> list:
         """Every value of a header that can repeat."""
@@ -251,6 +253,29 @@ class Resp:
 Observer = Callable[[Req, Resp], None]
 
 
+class Tape:
+    """The last exchanges of one thread with one client: a finding takes its proof and its comparison
+    answers from here (``evidence.attach``), so that no tool has to hand them over. Memory only."""
+
+    ITEMS, CHARS = 40, 8_000_000
+
+    def __init__(self, client):
+        self.client, self.seen = client, deque(maxlen=self.ITEMS)
+
+    def add(self, resp: Resp) -> None:
+        self.seen.append(resp)
+        while len(self.seen) > 1 and sum(len(r.body) for r in self.seen) > self.CHARS:
+            self.seen.popleft()
+
+
+@dataclass(frozen=True)
+class Via:
+    """``sent``: the request exactly as it went out, credentials included."""
+
+    sent: Req
+    tape: Tape
+
+
 class Client:
     """Budgeted, rate-limited, scope-checked front of an injected sender. Thread-safe."""
 
@@ -267,6 +292,8 @@ class Client:
         self.errors = 0
         self.observers: list = []
         self.withheld: set = set()               # hosts that did not get the session headers
+        self.accounts: dict = {}                 # label -> headers of the operator's other accounts
+        self._tapes = threading.local()
         self.secrets: set = set()                # credentials of the operator's other accounts: bound to the same hosts
         self.always: tuple = ()                  # headers for every request, anonymous ones too (the program asks for them)
         self.record: Optional[Callable] = None   # told of raw exchanges that observers cannot parse: (Req, Resp)
@@ -437,6 +464,10 @@ class Client:
             raise StopScan(resp.error)
         if not resp.ok:
             self.errors += 1
+        elif observe:                            # a login carries the password: it is not kept
+            tape = self._tapes.__dict__.setdefault("tape", Tape(self))
+            resp.via = Via(sent, tape)
+            tape.add(resp)
         if ticket is None:
             self.logins.saw(sent, resp)
         self.back_off(host, resp, req.url, at)

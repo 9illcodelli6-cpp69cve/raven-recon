@@ -93,6 +93,23 @@ def _common(p: argparse.ArgumentParser, target: bool = True, limits: bool = True
     out.add_argument("-q", "--quiet", action="store_true", help="no progress lines")
 
 
+def _ledger_option(p) -> None:
+    p.add_argument("--ledger", type=Path, metavar="DIR", help="keep the findings of all runs in this folder and say which are new, seen before or back")
+
+
+def _enter(args, findings, verdicts=(), quiet=()) -> list:
+    """Findings left to show after this run was entered into the operator's ledger, if there is one."""
+    if not args.ledger:
+        return findings
+    from .ledger import update
+    try:
+        for line in update(args.ledger, findings, verdicts, quiet):
+            print(line, file=sys.stderr)
+    except Exception as exc:                 # a damaged database must not cost the results of a long run
+        print(f"ERROR: the ledger {args.ledger} was not updated: {clean(exc, 200)}", file=sys.stderr)
+    return [f for f in findings if f.detail.get("ledger", {}).get("ledger") != "dismissed"]
+
+
 def _flag(name: str) -> str:
     return "--" + name.replace("_", "-")
 
@@ -117,6 +134,7 @@ def add_commands(sub) -> None:
     scan.add_argument("--oob-wait", type=float, default=10.0, metavar="SECONDS",
                       help="how long to wait for out-of-band callbacks at the end (default 10)")
     _common(scan)
+    _ledger_option(scan)
     from ..autopilot import cli as autopilot
     auto = sub.add_parser("auto", help=autopilot.HELP, description=autopilot.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     autopilot.add_arguments(auto)
@@ -145,6 +163,11 @@ def add_commands(sub) -> None:
                 p.add_argument(_flag(prm.name), dest=prm.name, required=prm.required,
                                metavar="FILE" if prm.file else None if prm.kind == "choice" else prm.kind.upper(), **opts)
         _common(p, getattr(mod, "NEEDS_TARGET", True))
+        _ledger_option(p)
+    book = sub.add_parser("ledger", help="findings over several runs: new, seen before, gone, back, dismissed")
+    book.add_argument("folder", type=Path, metavar="DIR", help="the folder you gave to --ledger, or a workspace of the app")
+    book.add_argument("--dismiss", default="", metavar="ID", help="not a problem: later runs no longer show this finding")
+    book.add_argument("--note", default="", help="why, for --dismiss")
 
 
 def parser() -> argparse.ArgumentParser:
@@ -237,7 +260,8 @@ def _emit(args, report: ScanReport, data: dict) -> None:
 def _print_findings(findings) -> None:
     for f in findings:
         where = f" [{f.point}:{f.param}]" if f.param else ""
-        print(f"{f.severity.upper():8} {f.confidence:9} {clean(f.title, 160)}{clean(where, 80)}\n"
+        state = f.detail.get("ledger", {}).get("ledger", "")
+        print(f"{f.severity.upper():8} {f.confidence:9} {clean(f.title, 160)}{clean(where, 80)}{f' ({state})' if state else ''}\n"
               f"         {f.method} {clean(f.url, 300)}\n         {clean(f.evidence, 300)}")
         if "source" in f.detail:
             print(f"         source: {clean(source_line(f.detail['source']), 400)}")
@@ -287,6 +311,14 @@ def run_parsed(args) -> int:
             print(f"broken module {name}: {err}", file=sys.stderr)
         return 0
 
+    if args.active_command == "ledger":
+        from . import ledger
+        try:
+            return ledger.show(args.folder, args.dismiss, args.note)
+        except (ValueError, OSError) as exc:
+            print("ERROR: " + clean(exc), file=sys.stderr)
+            return 2
+
     if args.active_command == "skills":
         return _skills(" ".join(args.query), args.pack)
 
@@ -312,6 +344,8 @@ def run_parsed(args) -> int:
                 old = signal.signal(signal.SIGINT, lambda *_: session.client.stop.set())
         if args.active_command == "scan":
             report = _scan(args, session, log)
+            from .ledger import quiet_places
+            report.findings = _enter(args, report.findings, quiet=quiet_places(report))
             _emit(args, report, report.to_dict())
             if str(args.json) != "-":
                 _print_findings(report.findings)
@@ -335,8 +369,10 @@ def run_parsed(args) -> int:
                 result = session.stopped_result(exc)
             if session:
                 result.lines = [*result.lines, *session.client.notes()]
-            found = result.findings = merge_findings(result.findings)
+            told = result.data.get("verdicts") if module.NAME == "verify" and isinstance(result.data, dict) else None
+            found = merge_findings(result.findings)
             SourceMap.of(params).mark(found)
+            found = result.findings = _enter(args, found, told or ())
             report = ScanReport(findings=found, requests_sent=session.client.sent if session else 0)
             _emit(args, report, result.to_dict())
             if str(args.json) != "-":
