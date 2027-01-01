@@ -134,6 +134,7 @@ class Session:
     allow_private: bool = False
     raw_send: Optional[Callable] = None          # scoped raw-socket sender (race / framing), if available
     dns: Any = None                              # raven.active.dns.Resolver, if available
+    login: Any = None                            # raven.active.login.LoginSession, if the operator gave a recipe
     log: Callable[[str], None] = lambda text: None
     partial: Optional[Callable[[], "ToolResult"]] = None   # what a tool has so far, read after StopScan
     _baselines: dict = field(default_factory=OrderedDict)

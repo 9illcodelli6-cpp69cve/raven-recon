@@ -1488,6 +1488,7 @@ def _ravensec_agents():
     global _RAVENSEC_AGENTS
     with _RAVENSEC_LOCK:
         if _RAVENSEC_AGENTS is None:
+            from ..autopilot.app import local_agent_switch
             from ..sec_ai.agent import AgentManager
             from ..sec_ai.llm import RavenSecLLM
 
@@ -1519,7 +1520,8 @@ def _ravensec_agents():
                 return result
 
             _RAVENSEC_AGENTS = AgentManager(scope_url, scope_host, send,
-                                            lambda: SCHEDULER.stopped.is_set(), RavenSecLLM.get)
+                                            lambda: SCHEDULER.stopped.is_set(), RavenSecLLM.get,
+                                            auto=local_agent_switch(send))
         return _RAVENSEC_AGENTS
 
 
@@ -1735,7 +1737,9 @@ def _claude_ctx() -> dict:
         return svc.create_candidate_agent_finding(title, url, severity, description, evidence) if svc else None
 
     from ..active import app as active
-    return {"active_catalog": active.list_catalog, "active_plan": active.plan_agent_scan,
+    from ..autopilot import app as autopilot
+    return {"guard": autopilot.agent_guard, "hunt_start": autopilot.start, "hunt_status": autopilot.status,
+            "active_catalog": active.list_catalog, "active_plan": active.plan_agent_scan,
             "active_scan": active.submit_agent_scan, "active_result": active.get_job,
             "scope_dict": scope_info, "scope_url": scope_url, "scope_host": scope_host, "send": send,
             "collect": collect, "job": SCHEDULER.get, "assets": lambda: store().assets(),
@@ -2094,6 +2098,20 @@ def api_active_catalog() -> tuple:
     """GET /api/v7/active/catalog — checks, tools with their parameters, limits."""
     from ..active import app
     return _active_call(app.list_catalog)
+
+
+def api_autopilot(action: str, payload: dict | None = None) -> tuple:
+    """/api/v7/autopilot/*: status (GET); mode, start, decide, resume-host (POST)."""
+    from ..autopilot import app
+    if action in ("mode", "start") and SCHEDULER.stopped.is_set() and not (payload or {}).get("mode") == "manual":
+        return {"error": "Emergency Stop is engaged, clear it first"}, 409
+    if action == "status":
+        return _active_call(app.status)
+    if action == "decide":
+        return _active_call(lambda p: {"ok": app.decide(p)}, payload)
+    if action == "resume-host":
+        return _active_call(app.resume_host, payload)
+    return _active_call(app.set_mode if action == "mode" else app.start, payload)
 
 
 def api_active_scan(payload: dict) -> tuple:
@@ -4017,6 +4035,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/v7/active/catalog":
             data, code = api_active_catalog()
             return self._send_json(data, code)
+        if path == "/api/v7/autopilot/status":
+            data, code = api_autopilot("status")
+            return self._send_json(data, code)
         _m_active = _RE_ACTIVE_JOB.fullmatch(path)
         if _m_active:
             data, code = api_active_job(_m_active.group(1))
@@ -4212,6 +4233,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(data, code)
         if path == "/api/v7/active/tool":
             data, code = api_active_tool(payload)
+            return self._send_json(data, code)
+        # Autopilot: the Manual/Auto switch, the hunt and its approvals (same gates as every POST)
+        if path in ("/api/v7/autopilot/mode", "/api/v7/autopilot/start", "/api/v7/autopilot/decide", "/api/v7/autopilot/resume-host"):
+            data, code = api_autopilot(path.rsplit("/", 1)[1], payload)
             return self._send_json(data, code)
         if path not in fixed and not is_job_action and not is_agent_action:
             return self._send_json({"error": "not found"}, 404)

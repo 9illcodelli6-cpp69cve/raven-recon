@@ -78,7 +78,7 @@ class SkillsTests(unittest.TestCase):
         (d / "api-recon" / "SKILL.md").write_text("---\nname: api-recon\ndescription: Map an API.\n---\n# Body\nsteps")
         (d / "bad").mkdir()
         (d / "bad" / "SKILL.md").write_text("---\nname: other-name\n---\nx")   # name/folder mismatch → ignored
-        self.assertEqual(sk.index(d), [{"name": "api-recon", "description": "Map an API."}])
+        self.assertEqual([(s["name"], s["description"]) for s in sk.index(d)], [("api-recon", "Map an API.")])
         self.assertIn("steps", sk.load("api-recon", d))
         self.assertIsNone(sk.load("../etc", d))
         self.assertIsNone(sk.load("bad", d))
@@ -90,7 +90,8 @@ class ShippedSkillsTests(unittest.TestCase):
 
     def test_shipped_skills_load_and_are_ravens_own(self):
         idx = {s["name"]: s["description"] for s in sk.index()}
-        self.assertEqual(set(idx), self.EXPECTED)
+        self.assertLessEqual(self.EXPECTED, set(idx))
+        self.assertGreaterEqual(len(idx), 400)
         for name in idx:
             self.assertTrue(idx[name], name)
             body = sk.load(name)

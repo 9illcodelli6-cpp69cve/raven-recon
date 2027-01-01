@@ -624,6 +624,10 @@ def _path(req: Req) -> str:
 
 
 class Matrix:
+    @property
+    def base(self) -> tuple:
+        return self.client.headers               # read each time: a login recipe can renew the session
+
     def __init__(self, session: Session, requests: Iterable[Req], owner_ids=(), other_ids=(), include_writes=False,
                  variants=False, max_requests=500):
         self.s, self.client = session, session.client
@@ -635,7 +639,6 @@ class Matrix:
         if OWNER in self.people or ANON in self.people:
             raise ValueError(f"identity labels {OWNER!r} and {ANON!r} are reserved")
         self.declared = {k.lower() for hs in self.people.values() for k in hs}
-        self.base = self.client.headers
         self.has_session = any(_cred_header(k, v, frozenset(self.declared)) for k, v in self.base)
         self.supplied, self.supplied_other = set(owner_ids) - set(other_ids), set(other_ids) - set(owner_ids)
         self.writes = bool(include_writes) and session.allows_risk("state_changing")

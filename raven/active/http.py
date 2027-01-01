@@ -238,6 +238,7 @@ class Client:
         self.withheld: set = set()               # hosts that did not get the session headers
         self._bound: Optional[dict] = None       # host -> schemes named for it; None = every host
         self.keeper: Any = None                  # raven.active.login.LoginSession: renews the session
+        self.gate: Optional[Callable[[str], None]] = None     # asked before each request; may raise StopScan
         self._clock = clock
         self._lock = threading.Lock()
         self._next: dict = {}
@@ -315,6 +316,8 @@ class Client:
         """Count one request and wait for its slot. Raises ``StopScan``."""
         if self.keeper is not None:
             self.keeper.wait()                   # another thread is logging in again
+        if self.gate is not None:
+            self.gate(host)
         with self._lock:
             if self.stop.is_set():
                 raise StopScan("stopped")

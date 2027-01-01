@@ -17,7 +17,7 @@ import json
 import re
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
@@ -120,6 +120,7 @@ class Plan:
     checks: list = field(default_factory=list)
     module: Any = None
     params: dict = field(default_factory=dict)
+    guard: Any = None                          # raven.autopilot.guard.Guard of an agent scan in Auto
 
 
 def _strict(payload, allowed) -> dict:
@@ -356,6 +357,9 @@ def _session(plan: Plan, control, stopped: list) -> Session:
     scope = plan.context.scope
     client = Client(send, allows_url=scope.allows_url, max_requests=plan.budget, rate=plan.rate,
                     headers=plan.headers, stop=control.job.cancel_event)   # a cancel also ends every wait
+    if plan.guard is not None:
+        client.gate = plan.guard.before
+        client.observers.append(plan.guard.after)
     if not plan.all_hosts:
         urls, hosts = named_targets(plan.module, plan.params) if plan.module else ([r.url for r in plan.seeds], [])
         client.bind_credentials(urls, [*hosts, *(r for r in scope.include if not r.startswith("*."))])
@@ -525,8 +529,16 @@ def submit_tool(name, params) -> dict:
     return _submit(plan_tool(name, params), _run_tool)
 
 
-def submit_agent_scan(params) -> dict:
-    return _submit(plan_agent_scan(params), _run_scan)
+def submit_agent_scan(params, guard=None, checks=()) -> dict:
+    """``guard``: Auto is on, so its scope and limits apply to every request. ``checks``: what it left of the plan."""
+    plan = plan_agent_scan(params)
+    if guard is not None:
+        plan.headers = dict(guard.rules.headers)
+        plan.guard, plan.context = guard, replace(plan.context, scope=guard.scope)
+        plan.rate = min(plan.rate, guard.rate())
+        plan.checks = [c for c in plan.checks if c in checks]
+        plan.options = replace(plan.options, checks=tuple(plan.checks), tags=())
+    return _submit(plan, _run_scan)
 
 
 # ── reading ──────────────────────────────────────────────────────────────────

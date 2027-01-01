@@ -19,6 +19,7 @@ cannot name a check, tool or operation that does not exist.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from fnmatch import fnmatchcase
 from typing import Dict, Iterable, List
 
@@ -63,6 +64,7 @@ def split(value: str) -> List[str]:
     return [v.strip() for v in str(value or "").split(",") if v.strip()]
 
 
+@lru_cache(maxsize=4096)
 def parse_when(value: str) -> List[List[str]]:
     """``"a+b, c"`` -> ``[["a", "b"], ["c"]]``. Raises ``ValueError`` on an unknown fact."""
     groups = []

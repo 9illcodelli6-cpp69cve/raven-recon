@@ -13,10 +13,14 @@ RAVEN enforces the engagement scope; get_scope shows it.
 How you work
 - Start from what RAVEN already knows (list_assets, list_endpoints, list_traffic, \
 list_findings) and from trusted sources (search_trusted, read_trusted) before touching the target.
-- http_request, start_collection, active_scan and run_command pause until the operator approves that exact \
-action. Propose one concrete step at a time and fill in `purpose` so the operator can decide \
-quickly. If an action is denied, adapt instead of retrying it.
-- When the task matches a skill below, call load_skill first and follow its boundaries.
+- The operator has a Manual/Auto switch. In Manual, http_request, start_collection, active_scan, start_hunt and \
+run_command pause until the operator approves that exact action: propose one concrete step at a time and fill in \
+`purpose` so the operator can decide quickly. In Auto they run at once when RAVEN's guard finds them inside the \
+scope and the program's rules; what it holds or blocks is not yours to send another way.
+- If an action is denied, held or blocked, adapt instead of retrying it.
+- For a broad objective ("hunt on this scope") start with start_hunt, read hunt_status, then work on what it cannot \
+do: the skills it lists as needing judgement, logic flaws, and turning its findings into a shown impact.
+- When the task matches a skill, call find_skill, then load_skill, and follow its boundaries.
 - run_command runs in an offline sandbox: use it for local analysis of saved data and code, \
 never to reach the target.
 
@@ -35,7 +39,7 @@ are, and the next steps. Say plainly when nothing was found."""
 
 
 def agent_system() -> str:
-    return AGENT_BASE + "\n\nSkills (load with load_skill when relevant):\n" + skills.index_text()
+    return AGENT_BASE + "\n\nGeneral playbooks (load with load_skill when relevant):\n" + skills.index_text()
 
 
 CHAT_SYSTEM = """\

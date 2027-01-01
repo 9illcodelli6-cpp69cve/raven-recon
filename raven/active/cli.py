@@ -45,7 +45,7 @@ def _identity(text: str) -> tuple:
     return label.strip(), _header(rest)
 
 
-def _common(p: argparse.ArgumentParser, target: bool = True) -> None:
+def _common(p: argparse.ArgumentParser, target: bool = True, limits: bool = True) -> None:
     if target:
         g = p.add_argument_group("target and limits")
         g.add_argument("--scope", action="append", default=[], metavar="HOST[:PORT]",
@@ -59,8 +59,9 @@ def _common(p: argparse.ArgumentParser, target: bool = True) -> None:
                        help="send session headers to every in-scope host, also those a wildcard or a crawl adds")
         g.add_argument("--identity", action="append", type=_identity, default=[], metavar="LABEL='Name: value'",
                        help="second test account for access-control checks; repeat a label to add headers")
-        g.add_argument("--rate", type=float, default=DEFAULT_RATE, help=f"requests per second per host (default {DEFAULT_RATE:g})")
-        g.add_argument("--budget", type=int, default=DEFAULT_BUDGET, help=f"maximum requests (default {DEFAULT_BUDGET})")
+        g.add_argument("--login", type=Path, metavar="RECIPE", help="login recipe (JSON) for your own test account: keeps its session alive")
+        g.add_argument("--rate", type=float, default=DEFAULT_RATE if limits else None, help="requests per second per host" + (f" (default {DEFAULT_RATE:g})" if limits else ""))
+        g.add_argument("--budget", type=int, default=DEFAULT_BUDGET if limits else None, help="maximum requests" + (f" (default {DEFAULT_BUDGET})" if limits else ""))
         g.add_argument("--timeout", type=float, default=15.0)
         g.add_argument("--allow", action="append", choices=sorted(RISK_FLAGS), default=[],
                        help="also run checks of this risk class")
@@ -94,6 +95,13 @@ def add_commands(sub) -> None:
     scan.add_argument("--oob-wait", type=float, default=10.0, metavar="SECONDS",
                       help="how long to wait for out-of-band callbacks at the end (default 10)")
     _common(scan)
+    from ..autopilot import cli as autopilot
+    auto = sub.add_parser("auto", help=autopilot.HELP, description=autopilot.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    autopilot.add_arguments(auto)
+    _common(auto, limits=False)
+    found = sub.add_parser("skills", help="search RAVEN's skill library, or print one skill")
+    found.add_argument("query", nargs="*", help="words to look for, or the exact name of a skill")
+    found.add_argument("--pack", default="", help="only this pack")
     checks = sub.add_parser("checks", help="list the checks")
     checks.add_argument("--json", action="store_true", dest="as_json")
     for name, mod in sorted(registry.tools().items()):
@@ -138,12 +146,13 @@ def _scope(args):
     return Scope(include=rules, exclude=list(args.exclude), ports=ports)
 
 
-def build_session(args, log) -> Session:
+def build_session(args, log, scope=None, allow=()) -> Session:
+    """``scope``: a guarded scope to use instead of the one in ``args``; ``allow``: its risk classes."""
     from ..sec_ai.cli import make_sender
     from .dns import Resolver
     from ..security.redaction import register_secret
     from .http import is_credential
-    scope = _scope(args)
+    scope = scope or _scope(args)
     stop = threading.Event()
     client = Client(make_sender(scope, args.allow_private, args.timeout, MAX_BODY), allows_url=scope.allows_url,
                     max_requests=args.budget, rate=args.rate, headers=args.header, stop=stop)
@@ -159,7 +168,7 @@ def build_session(args, log) -> Session:
     if args.oob_server:
         from .interactsh import InteractshOob
         kw["oob"] = InteractshOob.register(args.oob_server, token=args.oob_token or "")
-    return Session(client, scope, allow_risk=("safe", *(RISK_FLAGS[a] for a in args.allow)), identities=identities,
+    return Session(client, scope, allow_risk=tuple(allow) or ("safe", *(RISK_FLAGS[a] for a in args.allow)), identities=identities,
                    allow_private=args.allow_private, log=log, **kw)
 
 
@@ -167,6 +176,9 @@ def _bind(args, session: Session, urls, hosts=()) -> None:
     """Session headers go to the hosts the operator named, unless told otherwise."""
     if not args.session_all_hosts:
         session.client.bind_credentials(urls, [*hosts, *(r for r in session.scope.include if not r.startswith("*."))])
+    if args.login:
+        from .login import LoginSession, load_recipe
+        session.login = LoginSession(load_recipe(args.login), session.client).attach(session)
 
 
 def _write(path: Path, text: str) -> None:
@@ -177,10 +189,16 @@ def _write(path: Path, text: str) -> None:
         path.expanduser().write_text(text, encoding="utf-8")
 
 
+def _own_markdown(data: dict) -> str:
+    """A tool that reports something other than findings brings its own text."""
+    own = data.get("data")
+    return own["markdown"] if isinstance(own, dict) and isinstance(own.get("markdown"), str) else ""
+
+
 def _emit(args, report: ScanReport, data: dict) -> None:
     from .report import to_markdown, to_sarif
     for path, render in ((args.json, lambda: json.dumps(data, indent=2, ensure_ascii=False, default=str)),
-                         (args.md, lambda: to_markdown(report)),
+                         (args.md, lambda: _own_markdown(data) or to_markdown(report)),
                          (args.sarif, lambda: json.dumps(to_sarif(report), indent=2, ensure_ascii=False))):
         try:
             if path:
@@ -209,6 +227,23 @@ def _read_params(module, args) -> dict:
     return coerce_params(module, raw)
 
 
+def _skills(query: str, pack: str) -> int:
+    from ..claude import skills
+    body = skills.load(query) if query else None
+    if body:
+        print(body)
+        return 0
+    rows = skills.search(query, pack, limit=1000 if not query else 25)
+    if not query and not pack:
+        for name, count in skills.packs().items():
+            print(f"{count:4}  {name:16} {skills.schema.PACKS[name]}")
+        print(f"{len(rows):4}  in total. Search with: raven-active skills WORDS, or --pack NAME")
+        return 0
+    for r in rows:
+        print(f"{r['name']:42} {r['mode'] or 'core':8} {r['description']}")
+    return 0 if rows else 1
+
+
 def run_parsed(args) -> int:
     """0 = done, 1 = findings of medium or above, 2 = usage error."""
     if args.active_command == "checks":
@@ -223,6 +258,9 @@ def run_parsed(args) -> int:
             print(f"broken module {name}: {err}", file=sys.stderr)
         return 0
 
+    if args.active_command == "skills":
+        return _skills(" ".join(args.query), args.pack)
+
     def log(text):
         if not args.quiet:
             print(clean(text, 500), file=sys.stderr, flush=True)
@@ -233,8 +271,13 @@ def run_parsed(args) -> int:
     session = None
     old = None
     try:
+        if args.active_command == "auto":
+            from ..autopilot import cli as autopilot
+            return autopilot.run(args, log)
         module = registry.tools().get(args.active_command)
-        if args.active_command == "scan" or getattr(module, "NEEDS_TARGET", True):
+        offline = getattr(module, "offline", None)
+        params = _read_params(module, args) if module else {}
+        if args.active_command == "scan" or getattr(module, "NEEDS_TARGET", True) and not (offline and offline(params)):
             session = build_session(args, log)
             if threading.current_thread() is threading.main_thread():
                 old = signal.signal(signal.SIGINT, lambda *_: session.client.stop.set())
@@ -250,7 +293,6 @@ def run_parsed(args) -> int:
             found = report.findings
         else:
             from .http import StopScan
-            params = _read_params(module, args)
             if session:
                 _bind(args, session, *named_targets(module, params))
             try:
@@ -285,6 +327,8 @@ def _scan(args, session, log) -> ScanReport:
     if not seeds:
         raise ValueError("give at least one URL or --import FILE")
     _bind(args, session, [s if isinstance(s, str) else s.url for s in seeds])
+    if session.login:                        # a capture's old cookie must not override the new session
+        seeds = [s if isinstance(s, str) else session.login.strip(s) for s in seeds]
     if args.crawl:
         from .tools.crawl import crawl
         seeds += crawl(session, [s if isinstance(s, str) else s.url for s in seeds]).requests

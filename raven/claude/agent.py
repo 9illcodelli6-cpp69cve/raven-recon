@@ -2,8 +2,9 @@
 
 Per turn: Claude answers (thinking always on, effort ``high``); every ``tool_use`` block is
 executed by RAVEN — read-only tools directly, ``http_request`` / ``start_collection`` /
-``active_scan`` / ``run_command`` only after the operator approves that exact call (action-id bound, one
-decision per action). All tool results of a turn go back in ONE user message. The full
+``active_scan`` / ``start_hunt`` / ``run_command`` only after the operator approves that exact call (action-id
+bound, one decision per action), or, with the operator's switch on Auto, after the guard of ``raven.autopilot``
+lets it through. All tool results of a turn go back in ONE user message. The full
 assistant content (thinking + fallback blocks) is appended unchanged every turn
 (append-only history — required by preserved thinking).
 
@@ -84,6 +85,14 @@ class ClaudeAgentRun:
             self._decision.set()
 
     # ── internals ──────────────────────────────────────────────────────────────
+    def _mode(self) -> str:
+        try:
+            auto = self._ctx["guard"]() if "guard" in self._ctx else None
+        except Exception:
+            auto = None
+        return ("Auto. Steps inside the program's rules run without a question; held steps wait for the operator."
+                if auto is not None else "Manual. The operator approves each step that touches the target.")
+
     def _halt(self) -> Optional[str]:
         if self._cancel.is_set():
             return "cancelled by the operator"
@@ -142,8 +151,16 @@ class ClaudeAgentRun:
         self._step(type="action", tool=name, input=describe(name, inp), auto=name not in APPROVAL_TOOLS)
         if name in APPROVAL_TOOLS:
             blocked, notes = self.tools.precheck(name, inp)
-            if blocked:
-                text, err = f"BLOCKED: {blocked}", True
+            verdict, reason = ("deny", blocked) if blocked else self.tools.auto_judge(name, inp)
+            if verdict == "deny":
+                text, err = f"BLOCKED: {reason}", True
+            elif verdict == "hold":
+                self._step(type="decision", tool=name, approved=False, reason=f"Auto held it for you: {reason}")
+                text, err = (f"HELD for the operator: {reason}. It is on their list. Go on with something else; "
+                             "do not send the same thing another way."), False
+            elif verdict == "allow":
+                self._step(type="decision", tool=name, approved=True, reason=f"Auto: {reason}")
+                text, err = self.tools.run(name, inp)
             else:
                 ok = self._await_approval(name, inp, notes)
                 if ok is None:
@@ -167,6 +184,7 @@ class ClaudeAgentRun:
         scope = json.dumps(self._ctx["scope_dict"](), ensure_ascii=False)
         messages: List[dict] = [{"role": "user", "content":
                                  f"Objective: {self.objective}\n\nCurrent RAVEN workspace scope: {scope}\n"
+                                 f"Mode at the start: {self._mode()}\n"
                                  f"Run budget: about ${self.budget_usd:.2f} of API usage and {self.max_turns} turns."}]
         system = [{"type": "text", "text": agent_system()}]
         last_text = ""

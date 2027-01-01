@@ -266,7 +266,8 @@ def hosts_in(text: str) -> List[str]:
 class AgentRun:
     def __init__(self, objective: str, scope_check: Callable[[str], bool],
                  host_check: Callable[[str], bool], sender: Callable[[dict], dict],
-                 stopped: Callable[[], bool], llm_factory: Callable):
+                 stopped: Callable[[], bool], llm_factory: Callable, auto: Optional[Callable] = None):
+        self._auto = auto                 # the operator's Manual/Auto switch: (tool, input) -> (verdict, reason, sender)
         self.id = uuid.uuid4().hex[:12]
         self.objective = objective.strip()
         self.created = time.time()
@@ -596,6 +597,16 @@ class AgentRun:
             if files:
                 notes.append("Uses workspace files written by the agent (review them first): "
                              + ", ".join(sorted(set(files))[:8]))
+        verdict, reason, sender = self._auto("http_request" if tool == "http" else "run_command", req or {"command": inp}) \
+            if self._auto else ("ask", "", None)
+        if verdict == "deny":
+            return f"BLOCKED: {reason}"
+        if verdict == "hold":
+            self._step(type="decision", tool=tool, approved=False, reason=f"Auto held it for you: {reason}")
+            return f"HELD for the operator: {reason}. Go on with something else."
+        if verdict == "allow":
+            self._step(type="decision", tool=tool, approved=True, reason=f"Auto: {reason}")
+            return self._perform(tool, inp, req, sender or self._sender)
         with self._lock:
             if self._cancel.is_set():
                 return None
@@ -624,8 +635,11 @@ class AgentRun:
         self._step(type="decision", tool=tool, approved=self._approved, reason=self._deny_reason)
         if not self._approved:
             return "DENIED by the researcher" + (f": {self._deny_reason}" if self._deny_reason else ".")
+        return self._perform(tool, inp, req, self._sender)
+
+    def _perform(self, tool: str, inp: str, req: Optional[dict], sender: Callable) -> Optional[str]:
         if tool == "http":
-            r = self._sender(req)
+            r = sender(req)
             if r.get("blocked") or r.get("error"):
                 return f"BLOCKED: {r.get('error') or 'blocked by RAVEN'}"
             hdrs = "\n".join(f"{k}: {v}" for k, v in list((r.get('headers') or {}).items())[:15])
@@ -662,8 +676,8 @@ class AgentRun:
 
 
 class AgentManager:
-    def __init__(self, scope_check, host_check, sender, stopped, llm_factory, keep: int = 30):
-        self._args = (scope_check, host_check, sender, stopped, llm_factory)
+    def __init__(self, scope_check, host_check, sender, stopped, llm_factory, keep: int = 30, auto=None):
+        self._args = (scope_check, host_check, sender, stopped, llm_factory, auto)
         self._runs: Dict[str, AgentRun] = {}
         self._order: List[str] = []
         self._keep = keep
