@@ -2131,7 +2131,7 @@ def api_active_catalog() -> tuple:
 
 
 def api_autopilot(action: str, payload: dict | None = None) -> tuple:
-    """/api/v7/autopilot/*: status (GET); mode, start, decide, resume-host (POST)."""
+    """/api/v7/autopilot/*: status (GET); mode, start, decide, resume-host, tighten (POST)."""
     from ..autopilot import app
     if action in ("mode", "start") and SCHEDULER.stopped.is_set() and not (payload or {}).get("mode") == "manual":
         return {"error": "Emergency Stop is engaged, clear it first"}, 409
@@ -2141,6 +2141,8 @@ def api_autopilot(action: str, payload: dict | None = None) -> tuple:
         return _active_call(lambda p: {"ok": app.decide(p)}, payload)
     if action == "resume-host":
         return _active_call(app.resume_host, payload)
+    if action == "tighten":
+        return _active_call(app.tighten, payload)
     return _active_call(app.set_mode if action == "mode" else app.start, payload)
 
 
@@ -4265,7 +4267,8 @@ class Handler(BaseHTTPRequestHandler):
             data, code = api_active_tool(payload)
             return self._send_json(data, code)
         # Autopilot: the Manual/Auto switch, the hunt and its approvals (same gates as every POST)
-        if path in ("/api/v7/autopilot/mode", "/api/v7/autopilot/start", "/api/v7/autopilot/decide", "/api/v7/autopilot/resume-host"):
+        if path in ("/api/v7/autopilot/mode", "/api/v7/autopilot/start", "/api/v7/autopilot/decide", "/api/v7/autopilot/resume-host",
+                    "/api/v7/autopilot/tighten"):
             data, code = api_autopilot(path.rsplit("/", 1)[1], payload)
             return self._send_json(data, code)
         if path not in fixed and not is_job_action and not is_agent_action:

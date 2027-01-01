@@ -4,7 +4,14 @@
     raven-active auto --scope app.example.com --policy rules.txt --dry-run      shows the limits and first steps
     raven-active auto --scope app.example.com --policy rules.txt --mode auto --rules-reviewed
 
-``--policy`` is the text of the program's rules page, saved by you. It can only make the run stricter.
+    raven-active auto --scope app.example.com --out acme ...                     keeps the hunt in acme/resume while it runs
+    raven-active auto --resume acme                                              goes on after a kill, a stop or a pause
+    raven-active auto --tighten acme --deny-path /billing --rate 1               another terminal: stricter limits, at once
+
+``--policy`` is the text of the program's rules page, saved by you. It can only make the run stricter. A resumed hunt
+starts in Manual unless ``--mode auto --rules-reviewed`` is given again, keeps its used-up requests and time, and is
+refused when a limit you give is looser than before. Sessions are never saved: give ``-H``, ``--identity`` and
+``--login`` again.
 """
 from __future__ import annotations
 
@@ -12,14 +19,17 @@ import json
 import re
 import sys
 import time
-from dataclasses import replace
+from contextlib import nullcontext
+from dataclasses import asdict, replace
 from pathlib import Path
+from types import SimpleNamespace
 
 from ..analysis import clean
 from .guard import AUTO, MANUAL, Audit, Guard
 from .hunt import Hunt, Options, Step
-from .rules import DEFAULT_MINUTES, MAX_PROFILE_CHARS, Rules, load_profile, with_policy
+from .rules import DEFAULT_MINUTES, MAX_PROFILE_CHARS, Rules, both, load_profile, looser, with_policy
 
+FOLDER = "resume"                                   # below --out, readable by the owner only
 HELP = "recon, skills, checks and proof in one run: Manual asks before each step, Auto works alone inside your scope"
 
 
@@ -34,23 +44,39 @@ def add_arguments(p) -> None:
     g.add_argument("--minutes", type=int, help=f"longest run (default {DEFAULT_MINUTES})")
     g.add_argument("--deny-path", action="append", default=[], metavar="PATH", help="/path or host/path to leave alone; repeat for more")
     g.add_argument("--dry-run", action="store_true", help="show the limits and the plan, send nothing")
+    g = p.add_argument_group("go on, or change a running hunt")
+    g.add_argument("--resume", type=Path, metavar="DIR", help="go on with the hunt in this --out folder; give your sessions again")
+    g.add_argument("--lift-pause", action="append", default=[], metavar="HOST", help="with --resume: try a host again that had kept refusing")
+    g.add_argument("--tighten", type=Path, metavar="DIR",
+                   help="hand stricter limits (--rate, --budget, --minutes, --exclude, --deny-path) to the hunt in this folder, and nothing else")
+    g = p.add_argument_group("over several runs")
+    g.add_argument("--coverage", type=Path, metavar="FILE", help="tests that were clean in an earlier hunt or scan are not sent again; "
+                   "the file is updated at the end. One file per account")
+    g.add_argument("--ledger", type=Path, metavar="DIR", help="keep the findings of all runs in this folder and say which are new, seen before or back")
+    g = p.add_argument_group("messages to you (off by default)")
+    g.add_argument("--notify", action="store_true", help="desktop notification when a step waits, Auto pauses or the hunt is over")
+    g.add_argument("--notify-webhook", metavar="FILE", help="the same as an https POST: a file (chmod 600) with the address, or the address")
+    g.add_argument("--notify-hosts", action="store_true", help="name the hosts of the scope in these messages (default: states and counts only)")
     g = p.add_argument_group("depth")
     g.add_argument("--import", dest="imports", action="append", type=Path, default=[], metavar="FILE",
                    help="requests to add: HAR, OpenAPI, Postman, Burp XML, curl command or URL list")
+    g.add_argument("--app", action="append", type=Path, default=[], metavar="FILE",
+                   help="APK, AAB or IPA of the program: its GET addresses inside your scope are added. Read offline, adds no host")
     g.add_argument("--max-pages", type=int, default=150)
     g.add_argument("--rounds", type=int, default=3)
     g.add_argument("--no-subdomains", action="store_true", help="do not look for subdomains of wildcard rules")
     g.add_argument("--no-sweep", action="store_true", help="only what skills select, no final pass with every check")
     g.add_argument("--no-browser", action="store_true")
     g.add_argument("--nuclei-dir", default="", metavar="DIR", help="your local copy of nuclei templates")
-    g.add_argument("--out", type=Path, metavar="DIR", help="folder for report.md, result.json, capsules.json and audit.jsonl")
+    g.add_argument("--out", type=Path, metavar="DIR", help="folder for report.md, result.json, capsules.json and audit.jsonl; "
+                   "with it a hunt survives a crash and can be resumed")
 
 
 _IDENTIFIES = re.compile(r"^user-agent$|bug|bounty|hacker|h1|intigriti|yeswehack|ywh|bugcrowd|research|pentest|scan|test|purpose|contact", re.I)
 
 
 def rules_from(args) -> Rules:
-    from ..active.cli import RISK_FLAGS, _scope
+    from ..active.cli import _scope
     scope = _scope(args) if args.scope else None
     base = {} if scope is None else {"include": scope.include, "exclude": scope.exclude, "ports": scope.ports}
     if args.profile:
@@ -59,6 +85,11 @@ def rules_from(args) -> Rules:
         raise ValueError("--scope or --profile is required: name the hosts the program lets you test")
     else:
         rules = Rules(**{k: tuple(v) for k, v in base.items()})
+    return _with_flags(rules, args)
+
+
+def _with_flags(rules: Rules, args) -> Rules:
+    from ..active.cli import RISK_FLAGS
     change = {"reviewed": rules.reviewed or args.rules_reviewed,
               "allow": tuple(dict.fromkeys((*rules.allow, *(RISK_FLAGS[a] for a in args.allow)))),
               "deny_paths": (*rules.deny_paths, *args.deny_path)}
@@ -70,6 +101,24 @@ def rules_from(args) -> Rules:
                                            and (_IDENTIFIES.search(h[0]) or h[0].lower() in policy.lower())))
     rules = replace(rules, **change)
     return with_policy(rules, policy) if args.policy else rules
+
+
+def resumed_rules(saved: Rules, args) -> Rules:
+    """The saved rules made stricter by the command line. Raises ``ValueError`` when it asks for anything looser.
+    That the rules were reviewed has to be said again."""
+    saved = replace(saved, reviewed=False)
+    if args.scope or args.profile:
+        new = rules_from(args)
+        named = {"include", "ports"} if args.scope else set()
+        named |= set(json.loads(_read(args.profile, MAX_PROFILE_CHARS))) & set(asdict(new)) if args.profile else set()
+    else:
+        new, named = _with_flags(replace(saved, exclude=(*saved.exclude, *args.exclude)), args), set()
+    named |= {k for k, v in (("rate", args.rate), ("max_requests", args.budget), ("max_minutes", args.minutes), ("allow", args.allow)) if v}
+    wider = looser(saved, replace(saved, **{k: getattr(new, k) for k in named & {
+        "include", "ports", "rate", "max_requests", "max_minutes", "allow", "window", "respect_robots"}}))
+    if wider:
+        raise ValueError("a resumed hunt keeps to its limits or stricter ones: " + "; ".join(wider))
+    return both(saved, new)
 
 
 def _secret(name: str) -> bool:
@@ -93,8 +142,8 @@ def _show_rules(guard: Guard) -> list:
             *(f"note       {n}" for n in r.notes[:8])]
 
 
-def asker(guard: Guard, stream=None, read=input):
-    """Manual in a terminal. Without a terminal every answer is no."""
+def asker(guard: Guard, notifier=None, read=input):
+    """Manual in a terminal. Without one nobody answers ("later"), and nothing is sent."""
     always = {"no": False}
 
     def ask(step: Step) -> str:
@@ -108,11 +157,12 @@ def asker(guard: Guard, stream=None, read=input):
         for _ in range(20):
             try:
                 print("     run it? [y]es  [n]o  [a]uto from here  [q]uit: ", end="", file=sys.stderr, flush=True)
-                answer = read().strip().lower()
+                with notifier.waiting() if notifier else nullcontext():
+                    answer = read().strip().lower()
             except EOFError:
                 always["no"] = True
                 print("\nno answer: stopping", file=sys.stderr)
-                return "stop"
+                return "later"
             if answer in ("y", "yes"):
                 return "yes"
             if answer in ("n", "no"):
@@ -130,32 +180,136 @@ def asker(guard: Guard, stream=None, read=input):
     return ask
 
 
+def _tighten(args) -> int:
+    from .saved import hand_over
+    change = {k: v for k, v in (("rate", args.rate), ("max_requests", args.budget), ("max_minutes", args.minutes), ("exclude", args.exclude),
+                                ("deny_paths", args.deny_path)) if v}
+    if not change:
+        raise ValueError("--tighten needs --rate, --budget, --minutes, --exclude or --deny-path")
+    if hand_over(args.tighten.expanduser() / FOLDER, change):
+        print("handed over: the hunt takes it before its next request and says so in its output")
+    else:
+        print("no hunt is running there: it counts when you resume that one")
+    return 0
+
+
+def _accounts(args) -> dict:
+    """Which sessions a run has, by name only."""
+    return {"headers": sorted({k.lower() for k, _ in args.header if _secret(k)}), "login": bool(args.login),
+            "identities": sorted({label for label, _ in [*args.identity, *args.identity_login, *args.identity_file]})}
+
+
+def _imported(args, guard: Guard, old: dict, notes: list) -> list:
+    """Requests of the files. A resumed hunt reads the files it began with again: their sessions were not saved."""
+    from ..active.seeds import parse
+    from .saved import digest
+    paths, seeds = list(args.imports), []
+    for path, was in old.get("imports", ()) if not paths else ():
+        try:
+            same = digest(Path(path)) == was
+        except OSError:
+            same = False
+        paths += [Path(path)] if same else []
+        notes += [] if same else [f"{path} is gone or was changed: it was not read again. What needs its sessions is left out"]
+    for path in paths:
+        seeds += parse(path.expanduser().read_text(encoding="utf-8", errors="replace"))
+    for path in args.app:
+        from ..active.tools.mobile import app_requests
+        found = app_requests(path.expanduser().read_bytes(), guard.scope)
+        print(f"{clean(path.name, 100)}: {len(found)} GET addresses inside the scope", file=sys.stderr)
+        notes += [] if found else [f"{path.name}: names no GET address inside the scope"]
+        seeds += found
+    return seeds
+
+
 def run(args, log) -> int:
     """0 = done, 1 = a finding of medium or above was proven again, 2 = usage error (raised as ValueError).
     An interrupted or stopped run still writes its report and ends with 0 or 1; the report says why it stopped."""
+    from .saved import Saved
+    if args.tighten:
+        return _tighten(args)
+    if not args.resume:
+        if args.lift_pause:
+            raise ValueError("--lift-pause needs --resume")
+        made: list = []
+        try:
+            return _run(args, log, None, made)
+        finally:
+            for saved in made:
+                saved.release()
+    if args.dry_run or args.targets or args.app or args.out and args.out.expanduser() != args.resume.expanduser():
+        raise ValueError("--resume goes on with the hunt as it was: no URL, --app, --dry-run or other --out")
+    args.out = args.resume
+    saved = Saved.open(args.resume.expanduser() / FOLDER)
+    was = saved.header.get("state")
+    try:
+        return _run(args, log, saved)
+    except BaseException:
+        if saved.header.get("state") == "running" != was:        # refused, or broken, before the hunt went on
+            saved.close(was, saved.header.get("why", ""))
+        raise
+    finally:
+        saved.release()
+
+
+def _run(args, log, saved, made=None) -> int:
+    """``made`` gets the folder that is set up for a new hunt: the caller gives its lock back."""
     import signal
     import threading
-    from ..active.cli import _bind, _write, build_session
-    from ..active.seeds import parse
+    from .. import notify
+    from ..active import coverage
+    from ..active.cli import _bind, _enter, _write, build_session
     from .report import summary_lines, to_markdown
+    from .saved import Saved
     if args.sarif:
         raise ValueError("auto writes no SARIF: use --json, --md or --out")
-    rules = rules_from(args)
+    old_run = saved.header if saved else {}
+    loose = {k for k in ("allow_private", "session_all_hosts") if getattr(args, k)}
+    if saved:
+        rules = resumed_rules(saved.rules(), args)
+        if loose - set(old_run.get("loose", ())):
+            raise ValueError("a resumed hunt keeps to its limits or stricter ones: it ran without "
+                             + ", ".join("--" + k.replace("_", "-") for k in sorted(loose - set(old_run.get("loose", ())))))
+        saved.same_accounts(_accounts(args))
+        for name in ("coverage", "ledger"):
+            if not getattr(args, name) and old_run.get("files", {}).get(name):
+                setattr(args, name, Path(old_run["files"][name]))
+    else:
+        rules = rules_from(args)
     out = args.out.expanduser() if args.out else None
-    if out:
-        out.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
-    guard = Guard(rules, audit=Audit(out / f"audit-{stamp}.jsonl" if out else None))
-    targets = [t if "://" in t else f"https://{t}/" for t in args.targets]
-    for url in targets:
+    earlier = coverage.load(args.coverage.expanduser()) if args.coverage else None     # a broken file ends it before any request
+    notifier = notify.Notifier(args.notify, args.notify_webhook or "", rules.include if args.notify_hosts else (), log=log).not_into(rules.scope.allows_url)
+    if saved:
+        guard = Guard(rules, audit=saved.audit())
+    else:
+        if out:
+            if not args.dry_run:
+                Saved.vacant(out / FOLDER)
+            out.mkdir(parents=True, exist_ok=True)
+        guard = Guard(rules, audit=Audit(out / f"audit-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.jsonl" if out else None))
+    targets = list(old_run.get("targets", ())) or [t if "://" in t else f"https://{t}/" for t in args.targets]
+    for url in targets if not saved else ():
         why = guard.refuses(url)
         if why:
             raise ValueError(f"{url[:200]}: {why}")
     args.scope, args.exclude = list(rules.include), list(rules.exclude)
     args.rate, args.budget = rules.rate, rules.max_requests
     args.header = [*args.header, *(h for h in rules.headers if h not in args.header)]
+    notes: list = []
+    seeds = _imported(args, guard, old_run, notes)
+    options = Options(**old_run["options"]) if saved else Options(
+        max_pages=max(1, args.max_pages), max_rounds=max(1, args.rounds), subdomains=not args.no_subdomains,
+        sweep=not args.no_sweep, browser=not args.no_browser, nuclei_dir=args.nuclei_dir, dry_run=args.dry_run)
+    if saved:
+        saved.take_up(guard)
+        for host in args.lift_pause:
+            if not guard.paused(host):
+                raise ValueError(f"{host[:200]} is not paused")
+            guard.resume_host(host)
     for line in _show_rules(guard):
         print(clean(line, 600), file=sys.stderr)
+    if saved:
+        print(f"resumed    {guard.requests} of {rules.max_requests} requests and {guard.auto_seconds / 60:.0f} minutes of Auto are used up", file=sys.stderr)
     if args.mode == AUTO and not args.dry_run:
         guard.auto()
     for b in rules.auto_blockers() if args.mode == MANUAL or args.dry_run else ():
@@ -163,15 +317,16 @@ def run(args, log) -> int:
     if args.dry_run:                                 # neither registers a callback name nor logs in
         args.oob_server = args.login = None
         args.identity_login = []
-    session = build_session(args, log, scope=guard.scope, allow=rules.allow)
-    old = None
+    if out and not args.dry_run and not saved:
+        saved = Saved.new(out / FOLDER, guard, options=asdict(options), targets=targets, accounts=_accounts(args), imports=args.imports, loose=loose,
+                          files={k: str(v.expanduser().resolve()) for k in ("coverage", "ledger") if (v := getattr(args, k))})
+        made.append(saved)
+    session = old = None
     try:
+        session = build_session(args, log, scope=guard.scope, allow=rules.allow)
         if threading.current_thread() is threading.main_thread():
             old = signal.signal(signal.SIGINT, lambda *_: session.client.stop.set())
-        seeds = []
-        for path in args.imports:
-            seeds += parse(path.expanduser().read_text(encoding="utf-8", errors="replace"))
-        ask = asker(guard, read=_interruptible(session.client.stop))
+        ask = asker(guard, notifier, read=_interruptible(session.client.stop))
         for label, path in [("", args.login), *args.identity_login] if args.mode == MANUAL else ():
             if not path:
                 continue
@@ -180,8 +335,10 @@ def run(args, log) -> int:
             answer = ask(Step("login", "Log in with your recipe" + (f" for account {label!r}" if label else ""),
                               "Sends your own test account's password to these addresses.",
                               tuple(s.url for s in steps), requests=len(steps) + 3))
-            if answer == "stop":
+            if answer in ("stop", "later"):
                 print("stopped before anything was sent")
+                if saved:
+                    saved.close("stopped", "not signed in")
                 return 0
             if answer != "yes":
                 args.login = args.login if label else None
@@ -195,13 +352,16 @@ def run(args, log) -> int:
         _bind(args, session, targets + [s.url for s in seeds])
         if session.login:
             seeds = [session.login.strip(s) for s in seeds]
-        options = Options(max_pages=max(1, args.max_pages), max_rounds=max(1, args.rounds), subdomains=not args.no_subdomains,
-                          sweep=not args.no_sweep, browser=not args.no_browser, nuclei_dir=args.nuclei_dir, dry_run=args.dry_run)
-        result = Hunt(session, guard, ask, options).run(targets, seeds).to_dict()
+        guard.told = lambda kind: notifier.tell(kind, held=len(guard.held), requests=guard.requests)
+        hunt = Hunt(session, guard, ask, options, saved=saved, known=earlier)
+        hunt.result.not_tested += notes
+        result = hunt.run(targets, seeds).to_dict()
     finally:
         if old is not None:
             signal.signal(signal.SIGINT, old)
-        session.oob.close()
+        if session is not None:
+            session.oob.close()
+    _across_runs(args, result, hunt, earlier, _enter)
     state = guard.snapshot()
     report = to_markdown(result, state)
     data = {**result, "guard": state}
@@ -213,10 +373,20 @@ def run(args, log) -> int:
             _write(path, content)
         except OSError as exc:                       # the other outputs of a long run must survive
             print(f"ERROR: {path} was not written: {exc.strerror}", file=sys.stderr)
+    if saved:
+        saved.end(result)                            # only now: a kill before this line loses nothing
     proven = [f for f in result["findings"] if f["proof"]["verdict"] == "reproduced"]
+    guard.told = lambda kind: None
+    notifier.tell("unanswered" if result["paused"] else "stopped" if result["stopped"] else "ended", findings=len(result["findings"]), proven=len(proven),
+                  held=len(result["held"]), requests=result["requests_sent"])
+    notifier.close()
     code = 1 if any(f["severity"] in ("medium", "high", "critical") for f in proven) else 0
     if guard.audit.failed:
         print("WARNING: the audit log is incomplete: " + clean(guard.audit.failed, 200), file=sys.stderr)
+    if result["stopped"] and saved:
+        print(f"to go on: raven-active auto --resume {out}", file=sys.stderr)
+    elif not out and not args.dry_run:
+        print("nothing of this hunt was kept for --resume: that needs --out DIR", file=sys.stderr)
     if "-" in (str(args.json), str(args.md)):        # standard output is that document, nothing else
         return code
     if args.dry_run:
@@ -237,6 +407,32 @@ def run(args, log) -> int:
     if out:
         print(f"written to {out}")
     return code
+
+
+def _across_runs(args, result: dict, hunt: Hunt, earlier, enter) -> None:
+    """Into the coverage file and the ledger of findings."""
+    from ..active import coverage
+    from ..active.ledger import quiet_places
+    table = hunt.coverage
+    if hunt.signed_out:
+        result["not_tested"].insert(0, clean(f"at the end of the hunt {hunt.signed_out}", 500))
+    if earlier is not None and hunt.signed_out:      # answers to a signed-out session prove nothing for the next run
+        result["not_tested"].insert(1, f"{args.coverage} was not updated, because the session had ended")
+    elif earlier is not None and table is not None:
+        try:
+            coverage.save(args.coverage.expanduser(), earlier.merge(table))
+        except OSError as exc:
+            print(f"ERROR: {args.coverage} was not written: {exc.strerror}", file=sys.stderr)
+    if not args.ledger:
+        return
+    gone = {"not_reproduced"}
+    rows = [SimpleNamespace(detail=f["detail"], to_dict=lambda f=f: f, row=f) for f in result["findings"] if f["proof"]["verdict"] not in gone]
+    said = [{**f, "verdict": f["proof"]["verdict"], "reason": f["proof"]["reason"]} for f in result["findings"] if f["proof"]["verdict"] in gone]
+    shown = [x.row for x in enter(args, rows, said, quiet_places(SimpleNamespace(coverage=table)) if not hunt.signed_out else ())]
+    dismissed = len(rows) - len(shown)
+    result["findings"] = [f for f in result["findings"] if f["proof"]["verdict"] in gone or any(f is s for s in shown)]
+    if dismissed:
+        result["not_tested"].append(f"{dismissed} finding(s) that you dismissed earlier are not shown")
 
 
 def _interruptible(stop):

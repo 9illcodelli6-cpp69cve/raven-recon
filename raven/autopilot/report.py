@@ -79,6 +79,32 @@ def summary_lines(result: dict, limit: int = 12) -> List[str]:
     if cov.get("pairs"):
         out.append(f"coverage: {cov['tested']} of {cov['pairs']} tests ({cov['requests']} requests x {cov['checks']} checks) really ran"
                    + (f"; most often not: {cov['gaps'][0]['why']}" if cov.get("gaps") else ""))
+    ends = result.get("endpoints") or {}
+    left = [f"{ends[k]} {text}" for k, text in (("never_probed_total", "never probed"), ("one_account_total", "tried as one account only")) if ends.get(k)]
+    if left:
+        out.append(f"endpoints: {ends['found']} found, {', '.join(left)}")
+    return out
+
+
+def _endpoints(found: dict, limit: int = 60) -> list:
+    """Endpoints that the run knows and did not really test, and those it saw through one account's eyes only."""
+    if not found.get("found"):
+        return []
+    line = lambda row, why: f"- {_t(row['method'], 20)} {_span(row['url'], 300)}: {_t(why)}"  # noqa: E731
+    out = []
+    for name, title, said, why in (
+            ("never_probed", "Endpoints found but never probed", "No check of their own came to a result there. Look at them by hand.", "why"),
+            ("one_account", "Endpoints tried as one account only", "Who else may read or change them was not tested.", "as")):
+        rows, total = found.get(name) or [], found.get(name + "_total", 0)
+        if rows:
+            out += [f"## {title} ({total} of {found['found']})", "", said, "",
+                    *(line(r, r[why] if why == "why" else f"only as {'your session' if r[why] == 'session' else r[why]}") for r in rows[:limit])]
+            out += [f"- and {total - min(len(rows), limit)} more" + (", see result.json" if len(rows) > limit else "")] if total > min(len(rows), limit) else []
+            out.append("")
+    if not found.get("accounts"):
+        out += ["No session was given: everything was tested as an anonymous visitor only.", ""]
+    if found.get("not_kept"):
+        out += [f"{found['not_kept']} more requests were found than are kept; they were not tested.", ""]
     return out
 
 
@@ -145,6 +171,7 @@ def to_markdown(result: dict, guard: dict) -> str:
                 *(f"- {_span(h['origin'], 200)}: named by {_t(h['source'])}" for h in result["named_hosts"][:60]), ""]
     if result["held"]:
         out += ["## Held for you", "", *(f"- {_t(h['title'])}: {_t(h['reason'])}" for h in result["held"][:60]), ""]
+    out += _endpoints(result.get("endpoints") or {})
     cov = result.get("coverage") or {}
     gaps = [*result["not_tested"], *result["errors"]]
     refused = [s for s in result["steps"] if s["state"] in ("refused", "declined", "failed")]

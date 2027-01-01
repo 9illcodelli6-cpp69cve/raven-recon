@@ -22,16 +22,17 @@ import re
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, Iterable, List, Optional
 from urllib.parse import unquote, urlsplit
 
 from ..active.http import READ_METHODS, StopScan, is_credential
 from ..active.pace import RESET, block_page, retry_after
 from ..scope import canonical_url, hostname, matches
 from ..security.redaction import redact
-from .rules import Rules
+from .rules import Rules, looser
 
 MANUAL, AUTO = "manual", "auto"
 MODES = (MANUAL, AUTO)
@@ -86,10 +87,33 @@ class Audit:
         self._last, self.count, self.failed = "0" * 64, 0, ""
         self.broken = False                     # the newest line could not be written
         self.recent: deque = deque(maxlen=200)
+        self.cut = 0                            # bytes of a half-written last line that ``resume`` took away
         if self.path:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             os.close(fd)
+
+    @classmethod
+    def resume(cls, path: Path, head: str = "", clock=time.time) -> "Audit":
+        """Go on in the log of a run that was interrupted. Raises ``ValueError`` when its chain is broken, or when
+        ``head``, a hash that was noted elsewhere, is not in it. A process that is killed can leave half a line at the
+        end: that is taken away, and the next line says so (the caller writes it)."""
+        path = Path(path)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("the audit log of this hunt is missing")
+        raw = path.read_bytes()
+        whole = raw[:raw.rfind(b"\n") + 1]
+        text = whole.decode("utf-8", "replace")
+        bad = verify_audit(text)
+        hashes = [hashlib.sha256(line.encode("utf-8", "replace")).hexdigest() for line in text.split("\n")[:-1]]
+        if bad or head and head not in (*hashes, "0" * 64):
+            raise ValueError("the audit log of this hunt was changed: " + (bad or "lines are missing"))
+        out = cls(None, clock)
+        out.path, out.count, out.cut = path, len(hashes), len(raw) - len(whole)
+        out._last = hashes[-1] if hashes else out._last
+        if out.cut:
+            os.truncate(path, len(whole))
+        return out
 
     @property
     def head(self) -> str:
@@ -296,7 +320,11 @@ class Guard:
         self.scope = GuardedScope(self)
         self.mode, self.reason = MANUAL, "Manual is the default"
         self._until = 0.0
+        self._since: Optional[float] = None     # when Auto was switched on
+        self._used = 0.0                        # seconds of Auto before that: switching it on again gives no new time
         self._granted: Optional[Rules] = None
+        self.changed: Callable[[Rules], None] = lambda rules: None      # told of tighter rules
+        self.told: Callable[[str], None] = lambda kind: None            # "auto off", "host paused"
         self.valid: Callable[[], str] = lambda: ""      # why the permission no longer holds (workspace, scope, stop)
         self._alone = False                     # the running step was started by Auto, not by a yes
         self._robots: Dict[str, Robots] = {}
@@ -312,20 +340,66 @@ class Guard:
     def auto(self) -> None:
         """Switch Auto on. Raises ``ValueError`` with everything that stands in the way."""
         blockers = self.rules.auto_blockers()
+        left = self.rules.max_minutes * 60 - self.auto_seconds
+        if left <= 0:
+            blockers.append(f"its time is used up ({self.rules.max_minutes} minutes)")
         if blockers:
             self.audit.write("auto refused", reasons=blockers)
             raise ValueError("Auto stays off: " + "; ".join(blockers))
         with self._lock:
+            self._used, self._since = self.auto_seconds, self._clock()
             self.mode, self.reason = AUTO, ""
-            self._until = self._clock() + self.rules.max_minutes * 60
+            self._until = self._since + left
             self._granted = self.rules
         self.audit.write("auto on", rules=self.rules.fingerprint(), minutes=self.rules.max_minutes)
 
     def manual(self, reason: str = "the operator switched to Manual") -> None:
         with self._lock:
+            self._used, self._since = self.auto_seconds, None
             was, self.mode, self.reason = self.mode, MANUAL, reason
         if was == AUTO:
             self.audit.write("auto off", reason=reason)
+            self.told("auto off")
+
+    @property
+    def auto_seconds(self) -> float:
+        """How long Auto has been on in this run, over all its parts."""
+        with self._lock:
+            return self._used + (max(0.0, min(self._clock(), self._until) - self._since) if self._since is not None else 0.0)
+
+    def carry(self, *, requests: int = 0, seconds: float = 0.0, paused: Optional[dict] = None, held: Iterable[dict] = ()) -> None:
+        """Take over what an interrupted run had used and learned: nothing starts from zero again."""
+        with self._lock:
+            self.requests, self._used = max(self.requests, int(requests)), max(self._used, float(seconds))
+            self._paused.update(paused or {})
+            for row in held:
+                key = (row.get("title"), json.dumps({k: v for k, v in row.items() if k not in ("title", "reason")}, sort_keys=True, default=str))
+                if key not in self._held_keys and len(self.held) < 500:
+                    self._held_keys.add(key)
+                    self.held.append(row)
+
+    def tighten(self, *, rate=None, max_requests=None, max_minutes=None, exclude: Iterable[str] = (), deny_paths: Iterable[str] = ()) -> Rules:
+        """Stricter limits for a run that goes on, in either mode. Raises ``ValueError``, and changes nothing, when
+        one of them would permit more than now."""
+        with self._lock:
+            old = self.rules
+            given = {k: v for k, v in (("rate", rate), ("max_requests", max_requests), ("max_minutes", max_minutes)) if v is not None}
+            new = replace(old, exclude=(*old.exclude, *exclude), deny_paths=(*old.deny_paths, *deny_paths), **given)
+            new = replace(new, exclude=tuple(dict.fromkeys(new.exclude)))
+            wider = looser(old, new)
+            if wider:
+                raise ValueError("limits can only get stricter while a hunt runs: " + "; ".join(wider))
+            if new == old:
+                return old
+            if self._since is not None:
+                self._until = min(self._until, self._since + new.max_minutes * 60 - self._used)
+            if self._granted is old:
+                self._granted = new
+            self.rules = new
+        self.changed(new)
+        self.audit.write("limits tightened", rules=new.fingerprint(), rate=new.rate, max_requests=new.max_requests, max_minutes=new.max_minutes,
+                         exclude=[e for e in new.exclude if e not in old.exclude], deny_paths=[p for p in new.deny_paths if p not in old.deny_paths])
+        return new
 
     def is_auto(self) -> bool:
         with self._lock:
@@ -483,6 +557,7 @@ class Guard:
                 return
             self._paused[host] = f"{host} {why}: paused, not pushed"
         self.audit.write("host paused", host=host, status=resp.status, error=resp.error[:200], reason=why)
+        self.told("host paused")
 
     # ── decisions ────────────────────────────────────────────────────────────
     def judge(self, *, risk: str = "safe", urls=(), method: str = "GET", checks=(), tags=()) -> tuple:

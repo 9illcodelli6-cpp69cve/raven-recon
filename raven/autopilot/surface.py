@@ -113,6 +113,7 @@ class Surface:
         self.descriptions: Dict[str, str] = {}        # address of an API description -> its text when a page carried it
         self.docs: Dict[str, None] = {}               # pages that show one
         self.names: Dict[str, str] = {}               # "host" or "scheme://host:port" that an answer named -> where
+        self.over = 0                                 # requests beyond MAX_REQUESTS: never kept, so never tested
         self.richer: set = set()                      # keys whose request was replaced by one that says more
         self._lock = threading.RLock()
         self.requests: Dict[tuple, Req] = {}
@@ -132,6 +133,7 @@ class Surface:
                 self.richer.add(key)
                 return True
             if old is not None or len(self.requests) >= MAX_REQUESTS:
+                self.over += old is None
                 return False
             self.requests[key] = req
             self._facts.setdefault(key, set()).update(self._request_facts(req))

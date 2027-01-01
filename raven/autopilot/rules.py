@@ -72,6 +72,13 @@ def authority(host: str) -> bool:
     return bool(_AUTHORITY.search(host.removeprefix("*.")))
 
 
+def covers(wide: str, pattern: str) -> bool:
+    """Every host of ``pattern`` is a host of ``wide``. ``*.a.com`` does not cover ``a.com``, nor the other way round."""
+    if pattern.startswith("*."):
+        return wide.startswith("*.") and (pattern == wide or pattern.endswith(wide[1:]))
+    return matches(pattern, wide)
+
+
 def _window(text: Any) -> tuple:
     if isinstance(text, (tuple, list)) and len(text) == 2 and all(type(v) is int and 0 <= v < 1440 for v in text) and text[0] != text[1]:
         return tuple(text)                       # minutes, as kept
@@ -224,7 +231,7 @@ def from_dict(data: Any, **base) -> Rules:
     merged = {**base, **data}
     if base.get("include") and data.get("include"):
         named, listed = [rule(v) for v in base["include"]], [rule(v) for v in data["include"]]
-        beyond = [n for n in named if not any(n == r or matches(n.removeprefix("*."), r) for r in listed)]
+        beyond = [n for n in named if not any(covers(r, n) for r in listed)]
         if beyond:
             raise ValueError("not in the scope of the profile: " + ", ".join(beyond[:10]))
         merged["include"] = named
@@ -249,6 +256,67 @@ def load_profile(text: str, **base) -> Rules:
     except (ValueError, RecursionError) as exc:
         raise ValueError(f"the profile is not valid JSON: {exc}") from None
     return from_dict(data, **base)
+
+
+# ── comparing two sets of rules ──────────────────────────────────────────────
+
+def _minutes(window: Optional[tuple]) -> set:
+    if window is None:
+        return set(range(1440))
+    start, end = window
+    return set(range(start, end)) if start < end else {*range(start, 1440), *range(end)}
+
+
+def looser(old: Rules, new: Rules) -> List[str]:
+    """Everything in which ``new`` permits more than ``old``. ``reviewed`` is no limit but the operator's word, which a
+    new run asks for anew."""
+    out = [f"the scope gets {n}" for n in new.include if not any(covers(o, n) for o in old.include)]
+    out += [f"port {p} is new" for p in new.ports if p not in old.ports]
+    out += [f"{o} is no longer excluded" for o in old.exclude if not any(covers(n, o) for n in new.exclude)]
+    out += [f"{label} goes from {getattr(old, k):g} to {getattr(new, k):g}" for k, label in
+            (("rate", "the rate"), ("max_requests", "the request budget"), ("max_minutes", "the time")) if getattr(new, k) > getattr(old, k)]
+    out += [f"{o} is no longer left alone" for o in old.deny_paths if o not in new.deny_paths]
+    out += [f"{o} is no longer closed" for o in old.deny_checks if o not in new.deny_checks]
+    out += [f"risk class {r} is new" for r in new.allow if r not in old.allow]
+    out += [f"the header {k} is missing" for k, v in old.headers if (k, v) not in new.headers]
+    out += [f"an open question of the program's rules is gone: {b}" for b in old.blockers if b not in new.blockers]
+    if old.automation == "forbidden" != new.automation:
+        out.append("the program forbids automation")
+    if not _minutes(new.window) <= _minutes(old.window):
+        out.append("the testing hours are longer")
+    if old.respect_robots and not new.respect_robots:
+        out.append("robots.txt would be ignored")
+    return out
+
+
+def both(old: Rules, new: Rules) -> Rules:
+    """The stricter of each limit. Raises ``ValueError`` where neither side lies within the other."""
+    def union(name):
+        return tuple(dict.fromkeys((*getattr(old, name), *getattr(new, name))))
+
+    def inside(a, b):
+        return all(any(covers(o, n) for o in a) for n in b)
+    include = new.include if inside(old.include, new.include) else old.include if inside(new.include, old.include) else ()
+    ports = tuple(p for p in old.ports if p in new.ports)
+    hours = [w for w in (new.window, old.window) if _minutes(w) <= _minutes(old.window) & _minutes(new.window)]
+    if not include or not ports or not hours:
+        raise ValueError("the two " + ("scopes" if not include or not ports else "testing hours") + " do not lie within each other")
+    return replace(new, include=include, ports=ports, window=hours[0], exclude=union("exclude"), deny_paths=union("deny_paths"),
+                   deny_checks=union("deny_checks"), headers=union("headers"), blockers=union("blockers"), notes=union("notes"),
+                   allow=tuple(r for r in old.allow if r in new.allow), respect_robots=old.respect_robots or new.respect_robots,
+                   automation="forbidden" if "forbidden" in (old.automation, new.automation) else
+                   new.automation if new.automation != "unknown" else old.automation,
+                   **{k: min(getattr(old, k), getattr(new, k)) for k in ("rate", "max_requests", "max_minutes")})
+
+
+def restored(data: Any) -> Rules:
+    """``Rules.to_dict()`` back again."""
+    if not isinstance(data, dict):
+        raise ValueError("the saved rules are damaged")
+    try:
+        return Rules(**{k: tuple(map(tuple, v)) if k == "headers" else tuple(v) if isinstance(v, list) else v for k, v in data.items()})
+    except TypeError:
+        raise ValueError("the saved rules are damaged") from None
 
 
 # What a prohibited technique closes in RAVEN. The rest of the list (social engineering, physical ...) RAVEN does not do.

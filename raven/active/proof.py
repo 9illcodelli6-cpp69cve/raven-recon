@@ -311,13 +311,18 @@ def entries(text: str) -> list:
     try:
         doc = json.loads(text)
     except (ValueError, RecursionError):
-        raise ValueError("the file is not JSON") from None
+        try:                                     # findings.jsonl of a hunt that was killed: a finding per line
+            doc = [json.loads(line) for line in text.splitlines()[:-1 if text[-1:] != "\n" else None]]
+        except (ValueError, RecursionError):
+            doc = None
+        if not doc:
+            raise ValueError("the file is not JSON") from None
     if isinstance(doc, dict) and isinstance(doc.get("result"), dict):       # a job saved by the app
         doc = doc["result"]
     if isinstance(doc, dict) and isinstance(doc.get("data"), dict) and doc["data"].get("capsules"):  # this tool's output
         doc = doc["data"]
     if isinstance(doc, dict):
-        doc = [doc] if "capsule" in doc else doc.get("capsules") or doc.get("findings")
+        doc = [doc] if "capsule" in doc or "check_id" in doc else doc.get("capsules") or doc.get("findings")
     if not isinstance(doc, list):
         raise ValueError("no capsule and no scan findings in the file")
     return doc
