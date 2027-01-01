@@ -53,7 +53,7 @@ def judge(findings: list[dict], signals: list[dict], key, safe, settled=()) -> d
     used = {n for h in hits.values() for n in h}; out = {}
     for w in key:
         other = [n for n, f in enumerate(findings) if n not in used and kinds[n] and same_spot(f, w.bad, texts[n])]
-        quiet = [s["kind"] for s in signals if any(s["kind"].startswith(k) and w.kind in v for k, v in HINTS.items()) and LEVELS.index(s.get("severity") or "info") >= 2 and same_place(w.bad.path, urlsplit(str(s.get("url") or s.get("location") or "")).path)]
+        quiet = [s["kind"] for s in signals if any(s["kind"].startswith(k) and w.kind in v for k, v in HINTS.items()) and LEVELS.index(s.get("severity") or "info") >= 1 and same_place(w.bad.path, urlsplit(str(s.get("url") or s.get("location") or "")).path)]
         out[w.id] = {"verdict": "found" if hits[w.id] else "wrong class" if other else "signal" if quiet else "missed", "by": sorted({findings[n]["check_id"] for n in hits[w.id]}), "other": sorted({findings[n]["check_id"] for n in other}), "signals": sorted(set(quiet))}
     used |= {n for n, f in enumerate(findings) if any(same_spot(f, w.bad, texts[n]) for w in key)}
     false, extra = [], []

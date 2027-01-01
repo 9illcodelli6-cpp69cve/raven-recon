@@ -17,7 +17,8 @@ from .scenarios import ABOUT, MODES, AppLab, EndpointLab
 from .tool import Raven, isolate
 
 HERE = pathlib.Path(__file__).resolve().parent
-QUICK = r"lab1/(sqli/sqli_(string_error|numeric_blind)|xss/xss_(text|attr\w*|js\w*)|redirect/\w+|cors/\w+|lfi/lfi_(basic|plain|absolute)|noise/(reflected_encoded|intval|sql_article|calculator|soft_404|word_search))/default|lab2/saas/tools"
+QUICK = (r"lab1/(sqli/sqli_(string_error|orderby)|xss/xss_(html_body|attr_double|js_script_end)|redirect/redir_slash_check|cors/cors_(null|prefix)|lfi/lfi_plain|ssti/ssti_erb|jwt/jwt_none"
+         r"|noise/(reflected_encoded|intval|sql_article|word_search))/default|lab2/saas/tools")
 
 
 def measure(options) -> dict:
