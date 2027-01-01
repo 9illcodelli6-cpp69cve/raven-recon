@@ -5,7 +5,7 @@ import re
 
 import pytest
 
-from raven.active.checks.xss import MAX_ATTEMPTS, DomXss, PathEcho, ReflectedXss, proof
+from raven.active.checks.xss import MAX_ATTEMPTS, DomXss, FolderEcho, PathEcho, ReflectedXss, proof
 from raven.active.http import Req
 
 from .lab import Lab, run_check
@@ -210,6 +210,36 @@ def test_path_echo(fallback, hit):
     with lab.session() as s:
         found = run_check(s, PathEcho(), Req(lab.url("/a/b?c=1")))
     assert [f.confidence for f in found] == (["confirmed"] if hit else []) and len(lab.hits) <= MAX_REQUESTS
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_folder_with_its_own_error_page(fixed):
+    """Only /shop/old/ prints the path; the page at the root does not."""
+    def old(r):
+        name = html.escape(r.path) if fixed else r.path
+        return (200, H, "<p>ok</p>") if r.path == "/shop/old/7/view" else (404, H, f"<h1>{name} has moved</h1>")
+    lab = Lab({"/shop/old/*": old})
+    with lab.session() as s:
+        assert run_check(s, PathEcho(), Req(lab.url("/shop/old/7/view"))) == []
+        found = run_check(s, FolderEcho(), Req(lab.url("/shop/old/7/view")))
+        again = len(lab.hits)
+        assert run_check(s, FolderEcho(), Req(lab.url("/shop/old/8/view"))) == [] and len(lab.hits) <= again + 2      # the same folders
+    assert [(f.confidence, f.url) for f in found] == ([] if fixed else [("confirmed", lab.url("/shop/old/"))])      # once, not per subfolder
+
+
+def test_folders_below_an_echoing_root_are_not_reported_again():
+    lab = Lab({}, lambda r: (404, H, f"<h1>Not found: {r.path}</h1>"))
+    with lab.session() as s:
+        assert len(run_check(s, PathEcho(), Req(lab.url("/a/b")))) == 1
+        assert run_check(s, FolderEcho(), Req(lab.url("/a/b"))) == []
+
+
+def test_folder_echo_is_capped():
+    lab = Lab({}, lambda r: (404, H, "no"))
+    with lab.session() as s:
+        for i in range(30):
+            assert run_check(s, FolderEcho(), Req(lab.url(f"/{chr(97 + i % 26)}{chr(97 + i)}/x/page"))) == []
+    assert sum("rvn" in h.path for h in lab.hits) == 10
 
 
 def test_proof_needs_real_markup():
