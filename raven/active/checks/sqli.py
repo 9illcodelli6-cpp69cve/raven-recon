@@ -7,7 +7,8 @@ stay harmless if the value lands in an INSERT, UPDATE or DELETE:
   used: it can narrow what the original request touches, never widen it. ``||`` is avoided
   too, because MySQL reads it as OR.
 * **No comment.** ``-- `` or ``#`` can cut off the rest of a WHERE clause (``UPDATE t SET a='x'-- WHERE
-  id=3`` hits the whole table). Payloads close with the application's own quote instead.
+  id=3`` hits the whole table). Payloads close with the application's own quote instead. The one exception is
+  ``UNION SELECT NULL-- ``: with the word UNION in it no UPDATE or DELETE parses, so there is nothing to cut short.
 * **No wildcard in front of a write.** ``alice%`` in ``DELETE ... WHERE name LIKE 'alice'`` matches more rows, so
   the LIKE contexts are used only on requests that read (``may_widen``).
 * **The value stays in front** (``7-0``, never ``18-11``): MySQL, PHP and parseInt read the leading number, and
@@ -24,9 +25,12 @@ at most 11 when nothing is late. A hit adds at most 6, 18 and 20. A page that an
 Repetitions because of noise are capped at 6, delays at 45 requests and 60 s (see ``raven/active/timing.py``).
 
 Where no condition shows (an INSERT, a value printed as it came, ``asc``/``desc``), ``sqli.boolean`` checks whether the statement
-breaks and mends: a generic error page is enough, no database text is needed. Only on requests that read.
-SQLite has no sleep, so only the error and boolean checks cover it. Not covered: second-order injection, and values of a
-writing request whose errors show no database text and whose database cannot sleep.
+breaks and mends: a generic error page is enough, no database text is needed. On a request that may write only doubled quotes,
+an odd quote and, for MySQL, two strings side by side are used, all behind the whole value: they are text or do not parse.
+
+``sqli.login`` is for sign-in forms that answer everything wrong, errors included, with the same page. It adds an empty row
+(``UNION SELECT NULL,NULL``) with 1 to ``MAX_COLUMNS`` columns: no account is named, so nobody is signed in. At most 13 attempts.
+SQLite has no sleep, so only these checks cover it. Not covered: second-order injection (see the ``stored`` tool).
 """
 from __future__ import annotations
 
@@ -43,7 +47,7 @@ from ...analyzers.error_leak import scan_errors
 from ..compare import MAX_COMPARE, Baseline, lines as _lines, normalise
 from ..evidence import writes
 from ..http import Req, Resp
-from ..model import Check, CheckInfo
+from ..model import Check, CheckInfo, insertion_points
 from ..registry import register
 from ..timing import address, find, spellings
 
@@ -403,6 +407,11 @@ _NUMBER_MEND = Mend("number, any place", "unknown", ("(CASE WHEN {n}={n} THEN {v
 # SQL Server refuses a constant in ORDER BY but takes a sub-query, Oracle the other way round.
 _DIRECTIONS = tuple(Mend("sort direction", "unknown", (f"{{v}},{good}", f"{{v}}/*'*/,{good}"), (f"{{v}},{bad}", "{v} {n}")) for good, bad in (
     ("(CASE WHEN {n}={n} THEN 1 END)", "(CASE WHEN {n}={n} THEN 1)"), ("(SELECT {n})", "(SELECT {n}")))
+# For requests that may write. The value stays whole and in front, and no operator joins anything, so no other record is reached.
+# {t} is random text. A doubled quote is one quote of the text in SQL alone: a shell and other languages take ' ' just as well,
+# and whoever counts quotes does too. Only MySQL joins two strings side by side; there the comment with the odd quote decides.
+_WRITTEN = (Mend("single-quoted string, any place", "MySQL/MariaDB", ("{v}'/*'{n}*/ '{t}", "{v}''{t}"), ("{v}'{t}", "{v}'''{t}")),
+            Mend("single-quoted string, any place", "unknown", ("{v}''{t}", "{v}''''{t}"), ("{v}'{t}", "{v}' '{t}")))
 _BLOCKED = (403, 406, 429)
 
 
@@ -410,22 +419,27 @@ def mends(value: str) -> list:
     return [*(_DIRECTIONS if value.lower() in ("asc", "desc") else ()), *([_NUMBER_MEND] if _NUMBER.fullmatch(value) else ()), *_JOINED]
 
 
-def mend(differ: Differ, value: str) -> Optional[tuple]:
-    """(Mend, Proof) when the statement breaks and mends four times each. For requests that only read: ``||`` is OR
-    on MySQL, and ``+`` turns a text into a number there."""
+def mend(differ: Differ, value: str, reads: bool = True) -> Optional[tuple]:
+    """(Mend, Proof) when the statement breaks and mends four times each. ``mends`` is for requests that only read: ``||`` is
+    OR on MySQL, and ``+`` turns a text into a number there."""
     def render(template):
         cut = secrets.randbelow(len(value) - 1) + 1 if len(value) > 1 else 0
-        return template.replace("{n}", str(rnd())).replace("{a}", value[:cut]).replace("{b}", value[cut:]).replace("{v}", value)
+        return template.replace("{n}", str(rnd())).replace("{t}", "q" + secrets.token_hex(2)).replace("{a}", value[:cut]).replace(
+            "{b}", value[cut:]).replace("{v}", value)
 
-    for plan in mends(value):
+    def ask(payload):
+        resp = differ.get(payload)              # what was written may come back as the database reads it
+        return resp if reads else differ.clean(resp, re.sub(r"'/\*'\d+\*/ '", "", payload).replace("''", "'"))
+
+    for plan in mends(value) if reads else _WRITTEN:
         differ.others = []
         shown = render(plan.good[0])
-        if differ.expect(lambda: differ.get(shown), True) is None:
+        if differ.expect(lambda: ask(shown), True) is None:
             continue
         broken: list = []
         for want, n in ((False, 0), (False, 1), (True, 1), (False, 0), (True, 0), (True, 1), (False, 1), (True, 0)):
             payload = render((plan.good if want else plan.bad)[n])
-            resp = differ.expect(lambda: differ.get(payload), want)
+            resp = differ.expect(lambda: ask(payload), want)
             if resp is None or resp.status in _BLOCKED:
                 return None
             if not want:
@@ -482,12 +496,13 @@ class SqlBoolean(Check):
                             "inferred one yes/no question at a time.",
                 detail={"dbms": dbms, "context": context.name, "true": proof.true, "false": proof.false})
             return
-        found = mend(differ, value) if may_widen(point.request) and differ.junk.status not in _BLOCKED else None
+        found = mend(differ, value, may_widen(point.request)) if differ.junk.status not in _BLOCKED else None
         if found:
             plan, proof = found
             request = point.build(proof.false)
             yield self.finding(
-                url=request.url, point=point, request=request, response=proof.response, confidence="confirmed",
+                url=request.url, point=point, request=request, response=proof.response,
+                confidence="firm" if plan is _WRITTEN[1] else "confirmed",          # there no operator of SQL was seen at work
                 title=f"SQL injection in {point.name} (the statement breaks and mends)",
                 steps=[point.build(proof.true), point.request],
                 evidence=f"5 of 5 variants that keep the value but rewrite it in SQL, such as {proof.true!r}, return the original page; "
@@ -497,6 +512,59 @@ class SqlBoolean(Check):
                             "read or changed depends on the statement: time-based or out-of-band techniques come next.",
                 detail={"dbms": plan.dbms, "context": plan.context, "true": proof.true, "false": proof.false,
                         "not_tested": ["whether data can be read through this statement"]})
+
+
+# ── sqli.login ───────────────────────────────────────────────────────────────
+
+MAX_COLUMNS = 8
+_PASSWORD_FIELD = re.compile(r"pass|pwd|\bpw\b|secret|\bpin\b", re.I)
+_ACCOUNT_FIELD = re.compile(r"user|login|mail|account|name|\bid\b", re.I)
+
+
+@register
+class SqlLogin(Check):
+    """A sign-in form that takes a row which the input itself adds to the result."""
+
+    info = CheckInfo(
+        id="sqli.login", title="SQL injection in a sign-in form", severity="high", cwe="CWE-89", risk="intrusive",
+        tags=("injection", "sqli", "auth"), model="sqlmap (UNION)", remediation=REMEDIATION, references=REFERENCES)
+
+    def run_point(self, ctx, point, baseline):
+        names = [p.name for p in insertion_points(point.request)]
+        if point.kind not in ("form", "json", "query") or not any(map(_PASSWORD_FIELD.search, names)) \
+                or _PASSWORD_FIELD.search(point.name) or not _ACCOUNT_FIELD.search(point.name):
+            return
+        differ = Differ.learn(ctx, point)
+        if differ is None or not differ.same(differ.get(f"{point.value}'\"{rnd()}")):
+            return                                  # a visible reaction to quotes: the other checks see that better
+
+        def row(columns):
+            return f"{point.value}' UNION SELECT {','.join(['NULL'] * columns)}-- {rnd()}"
+
+        def usual(columns) -> Optional[bool]:
+            resp = differ.get(row(columns))
+            return None if not resp.ok or resp.status in _BLOCKED else differ.same(resp)
+
+        for n in range(1, MAX_COLUMNS + 1):
+            payload = row(n)
+            request, resp = point.build(payload), differ.get(payload)
+            if not resp.ok or resp.status in _BLOCKED:
+                return
+            if differ.same(resp):
+                continue
+            # A lock after so many attempts is no row: the neighbours must still get the usual refusal.
+            if [usual(n + 1), usual(n), usual(n + 2), usual(n)] != [True, False, True, False]:
+                return
+            yield self.finding(
+                url=request.url, point=point, request=request, response=resp, confidence="confirmed",
+                title=f"SQL injection in {point.name} (a row added to the sign-in query is accepted)",
+                steps=[point.build(row(n + 1)), point.request],
+                evidence=f"UNION SELECT with {n} NULL value{'s' * (n > 1)} changes the answer, three times (status {baseline.status} -> "
+                         f"{resp.status}); with {n + 1} or {n + 2} it is the usual refusal.",
+                description="The value is part of the SQL text of the sign-in query, and a row that the input adds is taken for an account. "
+                            "Only an empty row was added: no account was named.",
+                detail={"columns": n, "context": "single-quoted string", "not_tested": ["signing in as an account"]})
+            return
 
 
 # ── sqli.time ────────────────────────────────────────────────────────────────

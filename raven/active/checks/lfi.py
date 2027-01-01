@@ -14,7 +14,10 @@ article about the file, a filter message) is not taken for a file.
 A request that may write or delete the named file is left alone (``only_reads``), also when
 state-changing requests are allowed: ``file=/etc/passwd`` on a delete or save function does damage.
 
-Worst case requests, baseline excluded: ``lfi.read`` 16 per point (0 when neither the name nor
+Where the application appends its own ending (``strings?lang=en`` reads ``lang/en.json``) none of these files can come back. Then
+``lfi.read`` asks for the same file by way of the folder above, ``../lang/en``, with the names the folder is likely to have.
+
+Worst case requests, baseline excluded: ``lfi.read`` 16 per point and up to ``MAX_NAMES`` + 3 more for that (0 when neither the name nor
 the value suggests a file, usually 4 otherwise), ``lfi.php_filter`` 5 per point and only on PHP,
 ``lfi.normalisation`` 18 per host and 3 more for a hit, ``lfi.alias_folder`` 3 per folder for ``MAX_FOLDERS``
 folders per host. An alias whose directory has another name than the URL folder is not seen: the proof asks for a
@@ -146,21 +149,25 @@ def _split(value: str) -> tuple:
     return head + sep, base
 
 
+def same_page(ctx, point) -> Optional[Callable[[str], bool]]:
+    """Asks whether another value gives the page of the original one."""
+    learned = ctx.baseline(point.request)
+    if learned is None:
+        return None
+    base = Baseline(learned.samples, reflected=(point.value,) if len(point.value) > 2 else ())
+    return lambda text: base.same(ctx.send(point.build(text)), reflected=(text, quote(text, safe=""), quote(text), escape(text)))
+
+
 def path_semantics(ctx, point):
     """``"/"`` or ``"\\"``: with this separator, equivalent spellings of the path give the same page and a wrong name
     does not. False: the value matters but is no path. None: the value makes no visible difference.
 
     A Windows application that refuses "/" still takes ``.\\name``, and only Windows treats that as the same file."""
-    learned = ctx.baseline(point.request)
-    if learned is None:
+    same = same_page(ctx, point)
+    if same is None:
         return False
     value = point.value
-    base = Baseline(learned.samples, reflected=(value,) if len(value) > 2 else ())
     folder, name = _split(value)
-
-    def same(text):
-        return base.same(ctx.send(point.build(text)), reflected=(text, quote(text, safe=""), quote(text), escape(text)))
-
     if not value or same(folder + rnd() + name):
         return None
     for sep in ("\\", "/") if folder.endswith("\\") else ("/", "\\"):
@@ -168,6 +175,28 @@ def path_semantics(ctx, point):
             return sep
     last, sep = _split(folder[:-1])[1], folder[-1:] or "/"      # "./" may be stripped, "up and down again" not
     return same(f"{folder}..{sep}{last}{sep}{name}" if last else f"{rnd()}/../{name}") and sep
+
+
+_FOLDERS = ("lang", "language", "locale", "i18n", "translation", "template", "view", "page", "file", "doc", "content", "data", "include", "theme")
+MAX_NAMES = 16
+
+
+def folder_names(point) -> list:
+    """What the folder of the files is likely to be called: like the parameter, like the address, or as usual."""
+    near = [point.name.rpartition(".")[2], *(s for s in reversed(urlsplit(point.request.url).path.split("/")) if re.fullmatch(r"[a-z][\w-]{1,30}", s))][:3]
+    return list(dict.fromkeys(n for w in (*near, *_FOLDERS) for n in ((w, w[:-1]) if w.endswith("s") else (w, w + "s"))))[:MAX_NAMES]
+
+
+def climb(ctx, point, sep: str) -> Optional[tuple]:
+    """``(value, control)`` when the same file also comes by way of the folder above."""
+    same = same_page(ctx, point)
+    for name in folder_names(point) if same else ():
+        up = f"..{sep}{name}{sep}{point.value}"
+        if same(up):
+            control = f"..{sep}{name}{rnd()}{sep}{point.value}"
+            # A filter that removes "../" or keeps the last part only gives the page for the control as well.
+            return (up, control) if not same(control) and same(f"..{sep}{name}{sep}..{sep}{name}{sep}{point.value}") else None
+    return None
 
 
 def read_payloads(value: str, windows: bool, full: bool) -> list:
@@ -225,6 +254,17 @@ class FileRead(Check):
                 yield self.finding(url=point.request.url, point=point, **proof)
             if proof is not None:
                 return
+        # With an ending of its own (report.txt) the value is the whole name, and the files above would have come back.
+        found = climb(ctx, point, is_path) if is_path and not _FILE_VALUE.fullmatch(point.value) else None
+        if found:
+            up, control = (point.build(v) for v in found)
+            yield self.finding(
+                url=point.request.url, point=point, request=up, steps=[control], confidence="confirmed", severity="medium",
+                title="Path traversal: the value leaves its folder",
+                evidence=f"{found[0]} gives the same page as {point.value}, and so does going up and down twice; {found[1]} does not. "
+                         "The value is joined to a path without a check.",
+                description="Only the file that the page shows anyway was read.",
+                detail={"not_tested": ["which other files can be read: the application probably adds an ending of its own"]})
 
 
 _B64_PHP = re.compile(r"PD9waHA[gJKN]")               # "<?php" and one white-space byte

@@ -6,6 +6,7 @@ from urllib.parse import unquote
 
 import pytest
 
+from raven.active.checks import lfi
 from raven.active.checks.lfi import AliasFolder, FileRead, Normalisation, PhpFilter, passwd_line, static_files, win_ini_line
 from raven.active.http import Req
 from raven.active.model import insertion_points
@@ -351,3 +352,34 @@ def test_alias_folder_is_capped_and_ignores_catch_all_servers():
     with lab.session() as s:
         assert run_check(s, AliasFolder(), Req(lab.url("/p"))) == []
     assert len(lab.hits) <= 2 + 10 * 4
+
+
+# ── the application adds an ending of its own ────────────────────────────────
+
+TEXTS = {"/srv/app/lang/en.json": "Hello", "/srv/app/lang/sv.json": "Hej", "/etc/passwd": PASSWD}
+
+
+def translations(check=lambda v: v, fallback=False):
+    import posixpath
+
+    def route(r):
+        v = check(r.query["lang"])
+        text = TEXTS.get(posixpath.normpath(f"/srv/app/lang/{v}.json")) if v is not None and "\0" not in v else None
+        return page(text or (TEXTS["/srv/app/lang/en.json"] if fallback else None))
+    return route
+
+
+def test_read_finds_a_climb_behind_a_fixed_ending():
+    (f,), lab = scan(translations(), "lang=en", path="/strings")
+    assert (f.severity, f.confidence, f.request.url) == ("medium", "confirmed", lab.url("/strings?lang=..%2Flang%2Fen"))
+    assert f.detail["not_tested"] and len(lab.hits) <= 2 + 16 + 4
+
+
+@pytest.mark.parametrize("route", [
+    translations(lambda v: v if v in ("en", "sv") else None), translations(lambda v: v if v in ("en", "sv") else "en", True),
+    translations(lambda v: v if ".." not in v else None), translations(lambda v: v.replace("../", "")), translations(lambda v: v.rpartition("/")[2]),
+    translations(lambda v: re.sub(r"\W", "", v)), lambda r: page("Hello")],
+    ids=["allow-list", "allow-list with a default", "no dots", "dots removed", "last part only", "letters only", "ignored"])
+def test_read_sees_no_climb(route):
+    found, lab = scan(route, "lang=en", path="/strings")
+    assert found == [] and len(lab.hits) <= 2 + 16 + lfi.MAX_NAMES + 3
