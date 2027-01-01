@@ -21,6 +21,8 @@ from ..active import app as active
 from ..active.http import _SECRET_NAME, Req, Resp, StopScan, is_credential
 from ..active.session import Session
 from ..security.redaction import redact
+from ..security.show import one_line
+from ..security.untrusted import Watch, asks_about, request_text
 from .guard import AUTO, MANUAL, MODES, Audit, Guard
 from .hunt import Hunt, Options, Step
 from .rules import DEFAULT_MINUTES, DEFAULT_RATE, DEFAULT_REQUESTS, MAX_MINUTES, MAX_RATE, MAX_REQUESTS, Rules, with_policy
@@ -393,9 +395,13 @@ def status() -> dict:
 
 # ── the AI agent's tool calls ────────────────────────────────────────────────
 
-def agent_judge(guard: Guard, name: str, inp: dict, plan=None, send=None, offline_shell: bool = True) -> tuple:
+def agent_judge(guard: Guard, name: str, inp: dict, plan=None, send=None, offline_shell: bool = True,
+                watch: Optional[Watch] = None) -> tuple:
     """``(verdict, reason)`` for a tool call of the agent while Auto is on. Only what would be allowed anyway
-    reads the target's robots.txt, and is then judged again."""
+    reads the target's robots.txt, and is then judged again. ``watch`` is what this run has read so far: it can turn
+    an ``allow`` into ``hold`` (a value of one host on its way to another) or ``ask`` (the run read orders to an
+    agent), never the other way."""
+    alert = watch.alert if watch else ""
     if name in ("http_request", "active_scan", "start_hunt") and guard.requests >= guard.rules.max_requests:
         return "hold", f"request budget reached ({guard.rules.max_requests})"
     if name == "http_request":
@@ -409,6 +415,11 @@ def agent_judge(guard: Guard, name: str, inp: dict, plan=None, send=None, offlin
         odd = sorted({str(k).strip().lower() for k in headers} - _AGENT_HEADERS)
         if odd:
             return "hold", f"it sets the header {odd[0][:80]}: yours to approve"
+        carried = asks_about(watch, [url], request_text(headers, ""))
+        if carried:
+            return "hold", carried
+        if alert:
+            return "ask", alert
         _learn(guard, [url], send)
         return guard.judge(method=method, urls=[url])
     if name == "active_scan":
@@ -421,12 +432,25 @@ def agent_judge(guard: Guard, name: str, inp: dict, plan=None, send=None, offlin
         verdict, reason = guard.judge(urls=urls, checks=plan.checks)
         if verdict != "allow":
             return verdict, reason
+        carried = asks_about(watch, urls)
+        if carried or alert:
+            return ("hold", carried) if carried else ("ask", alert)
         _learn(guard, urls, send)
         return guard.judge(urls=urls, checks=plan.checks)
     if name == "run_command":
-        return ("allow", "offline sandbox") if offline_shell else ("hold", "this sandbox has network access: yours to approve")
+        if not offline_shell:
+            return "hold", "this sandbox has network access: yours to approve"
+        if alert:
+            return "ask", alert
+        from ..sec_ai import agent as sec
+        weak = sec.sandbox_ready()
+        return ("hold", f"{weak}: yours to approve") if weak else ("allow", "offline sandbox")
     if name == "start_hunt":
-        return guard.judge()
+        carried = asks_about(watch, inp.get("urls") if isinstance(inp.get("urls"), list) else ())
+        verdict, reason = guard.judge()
+        if verdict == "allow" and (carried or alert):
+            return ("hold", carried) if carried else ("ask", alert)
+        return verdict, reason
     if name == "start_collection":
         return "hold", "use start_hunt instead: it reads robots.txt and keeps to the excluded paths"
     return "hold", "yours to approve"
@@ -490,8 +514,8 @@ def guarded_sender(guard: Guard, send):
 
 
 def local_agent_switch(send):
-    """The Manual/Auto switch for RAVEN-Sec's agent: ``(tool, input, halt) -> (verdict, reason, sender)``."""
-    def judge(name: str, inp: dict, halt=None) -> tuple:
+    """The Manual/Auto switch for RAVEN-Sec's agent: ``(tool, input, halt, watch) -> (verdict, reason, sender)``."""
+    def judge(name: str, inp: dict, halt=None, watch: Optional[Watch] = None) -> tuple:
         from ..claude.tools import describe
         from ..sec_ai.agent import shell_network_enabled
         try:
@@ -502,10 +526,12 @@ def local_agent_switch(send):
             return "ask", "", None
         go = halting(send, halt)
         try:
-            verdict, reason = agent_judge(guard, name, inp, send=go, offline_shell=not shell_network_enabled())
+            verdict, reason = agent_judge(guard, name, inp, send=go, offline_shell=not shell_network_enabled(), watch=watch)
         except Exception as exc:             # a limit was reached, or something broke: never run on a doubt
             verdict, reason = "hold", f"{type(exc).__name__}: {exc}"[:300]
+        if verdict == "ask" and reason:
+            guard.audit.write("agent asks again", reason=reason)
         if verdict == "hold":
-            guard.hold(redact(f"RAVEN-Sec: {describe(name, inp)}")[:300], reason)
+            guard.hold(one_line(redact(f"RAVEN-Sec: {describe(name, inp)}"), 300), reason)
         return verdict, reason, guarded_sender(guard, go) if verdict == "allow" and name == "http_request" else None
     return judge

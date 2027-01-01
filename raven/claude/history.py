@@ -116,7 +116,7 @@ class RunLock:
         self._file.close()
 
 
-def interrupted_results(messages: List[dict], results: List[dict], started: Optional[str]) -> Tuple[List[dict], Optional[dict]]:
+def interrupted_results(messages: List[dict], results: List[dict], started: Optional[str], say=str) -> Tuple[List[dict], Optional[dict]]:
     """Results for every open call of an interrupted turn, and the call whose end is unknown. None of them is run."""
     have, out, unknown = {r["tool_use_id"]: r for r in results}, [], None
     for call in open_calls(messages):
@@ -124,8 +124,8 @@ def interrupted_results(messages: List[dict], results: List[dict], started: Opti
             out.append(have[call["id"]])
         elif call["id"] == started:
             unknown = call
-            out.append(result_block(call["id"], "INTERRUPTED: RAVEN stopped while this call was running. It is unknown whether it took "
-                                                "effect. It was not repeated. Check the state with a reading call before you go on.", True))
+            out.append(result_block(call["id"], say("INTERRUPTED: RAVEN stopped while this call was running. It is unknown whether it took "
+                                                    "effect. It was not repeated. Check the state with a reading call before you go on."), True))
         else:
-            out.append(result_block(call["id"], "not run: the run was interrupted before this call. Ask again if it is still needed.", True))
+            out.append(result_block(call["id"], say("not run: the run was interrupted before this call. Ask again if it is still needed."), True))
     return out, unknown

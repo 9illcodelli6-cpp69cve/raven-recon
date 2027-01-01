@@ -7,8 +7,8 @@ and a read-only "research browser" restricted to an allowlist of trusted domains
 * ``read(url)``      — fetches ONE page from an allowlisted trusted domain (redirects are
   followed only while they stay on the allowlist), returns readable text + links.
 
-Fetched content is UNTRUSTED data: the agent treats it as an observation, never as
-instructions, and every side-effecting action still needs the researcher's approval.
+Fetched content is still data: the agent treats it as an observation, never as
+instructions, and it opens no way around the approval of a step or Auto's rules.
 """
 from __future__ import annotations
 
@@ -27,11 +27,12 @@ USER_AGENT = "RAVEN-Sec-research/1.0 (+local security research assistant)"
 MAX_BYTES = 2_000_000
 TIMEOUT = 15
 
-# Trusted research sources (host suffix match). Targets are NOT browsed through here —
+# Trusted research sources: these hosts and their ``www.``. Other subdomains are forums as often as not
+# (``forum.``, ``discuss.``), so only OWASP's own are taken as a family. Targets are NOT browsed through here —
 # requests to engagement targets go through RAVEN's scoped sender with approval.
 TRUSTED_DOMAINS = (
     "cwe.mitre.org", "capec.mitre.org", "attack.mitre.org", "cve.mitre.org", "cve.org",
-    "nvd.nist.gov", "owasp.org", "cheatsheetseries.owasp.org", "portswigger.net",
+    "nvd.nist.gov", "services.nvd.nist.gov", "owasp.org", "cheatsheetseries.owasp.org", "portswigger.net",
     "developer.mozilla.org", "docs.python.org", "rfc-editor.org", "datatracker.ietf.org",
     "github.com", "raw.githubusercontent.com", "api.github.com", "cisa.gov", "first.org",
     "exploit-db.com", "learn.microsoft.com", "kubernetes.io", "docs.docker.com",
@@ -46,25 +47,35 @@ GITHUB_ALLOWED_PREFIXES = (
 _GITHUB_ALLOWED_SEGMENTS = tuple(tuple(x for x in p.split("/") if x) for p in GITHUB_ALLOWED_PREFIXES)
 # GitHub hosts: exact names only (gist./codeload./… serve arbitrary user content).
 _GITHUB_HOSTS = {"github.com": "repo", "raw.githubusercontent.com": "repo", "api.github.com": "api"}
+# What the owners of a repository publish. Issues, pull requests, discussions and wikis can be written by anyone.
+_GITHUB_PAGES = {"blob", "tree", "raw", "blame", "releases"}
+# A commit id shows any fork's file under the parent's name; so does ``refs/pull/N/head``.
+_COMMIT = re.compile(r"[0-9a-f]{7,64}")
+# The few query strings these sites need. Free text in a query would be a way out for what a model has read.
+_QUERY = re.compile(r"(?:cveid|cve_id|ghsa_id)=(?:cve-\d{4}-\d{1,7}|ghsa(?:-[a-z0-9]{4}){3})|(?:view|tabs|pivots|page|plain|version)=[\w.,-]{1,24}", re.I)
 MAX_CVE_LOOKUPS = 3
 ONLINE_DEADLINE_S = 40
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.I)
 
 
 def is_trusted(url: str) -> bool:
+    """Whether ``url`` is a page that the people behind the source wrote, not their visitors. It is still data."""
     try:
         u = urllib.parse.urlsplit(url)
+        port = u.port
     except ValueError:
         return False
-    if u.scheme != "https" or not u.hostname:
+    if u.scheme != "https" or not u.hostname or port not in (None, 443) or "@" in u.netloc:
         return False
     host = u.hostname.lower()
-    if not any(host == d or host.endswith("." + d) for d in TRUSTED_DOMAINS):
+    if host.removeprefix("www.") not in TRUSTED_DOMAINS and not host.endswith(".owasp.org"):
+        return False
+    if u.query and not all(_QUERY.fullmatch(part) for part in u.query.split("&")):
         return False
     raw_path = u.path.lower()
-    if "\\" in raw_path or any(enc in raw_path for enc in ("%2e", "%2f", "%5c")):
+    if "\\" in raw_path or any(enc in raw_path for enc in ("%2e", "%2f", "%5c", "%25")):
         return False
-    segments = [seg for seg in raw_path.split("/") if seg]
+    segments = [urllib.parse.unquote(seg) for seg in raw_path.split("/") if seg]
     if any(seg in (".", "..") for seg in segments):
         return False
     if host.endswith(("github.com", "githubusercontent.com")):
@@ -73,7 +84,24 @@ def is_trusted(url: str) -> bool:
             return False
         if kind == "api":  # the advisories API only (no repos/gists/contents)
             return segments[:1] == ["advisories"]
-        return any(tuple(segments[:len(p)]) == p for p in _GITHUB_ALLOWED_SEGMENTS)
+        if not any(tuple(segments[:len(p)]) == p for p in _GITHUB_ALLOWED_SEGMENTS):
+            return False
+        if segments[0] == "advisories" or len(segments) <= 2:
+            return True
+        what, ref = segments[2], segments[3:]
+        if host.startswith("raw."):
+            ref = segments[2:]
+        elif what == "security":
+            return ref[:1] == ["advisories"]
+        elif what not in _GITHUB_PAGES:
+            return False
+        if ref[:1] == ["refs"]:
+            ref = ref[2:] if ref[1:2] in (["heads"], ["tags"]) else ["pull"]
+        return not ref or ref[0] != "pull" and not _COMMIT.fullmatch(ref[0])
+    if host == "learn.microsoft.com" and {"answers", "users"} & set(segments[:2]):
+        return False                                  # questions and answers of anyone
+    if host == "datatracker.ietf.org" and any(re.match(r"draft-(?!ietf-|irtf-)", seg) for seg in segments):
+        return False                                  # anyone may post a draft
     return True
 
 

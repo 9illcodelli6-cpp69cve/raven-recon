@@ -31,10 +31,13 @@ from typing import Optional
 # console window in the frozen windowed app. Guarded so the fail-closed security
 # core stays importable even if the runtime package cannot load for any reason.
 try:
-    from .runtime.process_executor import hidden_process_kwargs as _hidden_process_kwargs
+    from .runtime.process_executor import child_env, hidden_process_kwargs as _hidden_process_kwargs
 except Exception:  # pragma: no cover - keep the bridge importable in isolation
     def _hidden_process_kwargs(group: bool = False) -> dict:  # type: ignore[misc]
         return {}
+
+    def child_env() -> dict:  # type: ignore[misc]
+        return {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "TEMP", "TMP") if k in os.environ}
 
 IPC_SCHEMA_VERSION = 1
 
@@ -187,6 +190,7 @@ def evaluate_action(
             capture_output=True,
             timeout=timeout_seconds,
             shell=False,  # Never shell=True
+            env=child_env(),
             **_hidden_process_kwargs(),  # hidden window in the frozen app
         )
     except (subprocess.TimeoutExpired, OSError, FileNotFoundError) as exc:
@@ -301,6 +305,7 @@ def health_check() -> bool:
             capture_output=True,
             timeout=5.0,
             shell=False,
+            env=child_env(),
             **_hidden_process_kwargs(),  # hidden window in the frozen app
         )
         if result.returncode != 0:

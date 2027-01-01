@@ -105,6 +105,11 @@ class ObservationLog:
             return None
         return self._kept.get(oid) or (self._read(self._folder / f"{oid}.json") if self._folder else None)
 
+    def all(self) -> List[Observation]:
+        with self._lock:
+            ids = list(self._lines)
+        return [seen for seen in map(self.get, ids) if seen]
+
     def repeats(self, seen: Observation) -> List[Observation]:
         """The other times exactly this request was sent."""
         ids = self._same.get(json.dumps(seen.request, sort_keys=True), [])

@@ -11,6 +11,8 @@ import time
 from dataclasses import dataclass
 from typing import List, Optional
 
+from ..runtime.process_executor import child_env
+
 
 @dataclass
 class WslResult:
@@ -63,7 +65,7 @@ class WslBridge:
         try:
             r = subprocess.run(
                 ["wsl", "--list", "--quiet"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=10, env=child_env(),
             )
             if r.returncode == 0:
                 distros = [d.strip().replace('\x00', '') for d in r.stdout.splitlines() if d.strip()]
@@ -109,7 +111,7 @@ class WslBridge:
 
         try:
             proc = subprocess.run(
-                args, capture_output=True, text=True, timeout=timeout_s,
+                args, capture_output=True, text=True, timeout=timeout_s, env=child_env(),
             )
             duration = int(time.time() * 1000) - t0
             return WslResult(
@@ -159,7 +161,7 @@ class WslBridge:
         try:
             r = subprocess.run(
                 ["wsl", "--list", "--quiet"],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=10, env=child_env(),
             )
             if r.returncode == 0:
                 return [d.strip().replace('\x00', '') for d in r.stdout.splitlines() if d.strip()]

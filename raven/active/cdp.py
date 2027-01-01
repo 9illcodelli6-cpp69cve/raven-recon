@@ -52,6 +52,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
 from ..analysis import clean
+from ..runtime.process_executor import child_env
 from ..security.redaction import redact
 from .http import Req, Resp, StopScan, is_credential
 
@@ -64,7 +65,6 @@ WORKERS = 6
 IDLE = 0.5                              # a page is idle when nothing was in flight for this long
 START_SECONDS, CALL_SECONDS, WRITE_SECONDS, CLOSE_SECONDS = 30.0, 15.0, 10.0, 3.0
 
-_SECRET_ENV = re.compile(r"token|secret|passw|api_?key|credential|cookie|private_?key", re.I)
 _MEDIA = frozenset(("Image", "Media", "Font", "TextTrack"))
 _NOT_FORWARDED = frozenset(("host", "content-length", "transfer-encoding", "connection", "accept-encoding", "cookie",
                             "proxy-authorization"))
@@ -646,11 +646,7 @@ class Browser:
         if root:
             self.notes.append("running as root (uid 0): the browser's own sandbox is off (--no-sandbox). "
                               "Use an ordinary user for sites you do not trust")
-        env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k) and not k.lower().endswith("_proxy")}
-        if getattr(sys, "frozen", False):           # the packaged app's libraries are not the browser's
-            env.pop("LD_LIBRARY_PATH", None)
-            if "LD_LIBRARY_PATH_ORIG" in env:
-                env["LD_LIBRARY_PATH"] = env["LD_LIBRARY_PATH_ORIG"]
+        env = child_env(display=True, proxy=False)
         argv = [path, *browser_flags(profile, self._tripwire.port, pipe=pipe, root=root)]
         try:
             transport = self._over_pipe(argv, env, log) if pipe else self._over_port(argv, env, log, profile)

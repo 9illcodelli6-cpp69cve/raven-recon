@@ -21,15 +21,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from ..runtime.process_executor import child_env
 
-# Environment variables that must never be passed to child processes.
-SENSITIVE_ENV_VARS = frozenset({
-    "RAVEN_API_KEY", "RAVEN_SESSION_TOKEN", "RAVEN_SECRET",
-    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GITHUB_TOKEN", "GH_TOKEN",
-    "BUGCROWD_TOKEN", "HACKERONE_TOKEN",
-})
 
 # Shell metacharacters — any arg containing these is rejected.
 SHELL_METACHARACTERS = re.compile(r'[;&|`$><\n\r\\]')
@@ -109,12 +102,6 @@ class SafeProcessLauncher:
                         f"Argument {arg!r} not permitted by spec '{name}'"
                     )
 
-        # Build safe environment (filter out sensitive vars)
-        safe_env = {
-            k: v for k, v in os.environ.items()
-            if k not in SENSITIVE_ENV_VARS
-        }
-
         timeout = min(spec.max_timeout_s, MAX_ALLOWED_TIMEOUT_S)
         timed_out = False
         truncated = False
@@ -124,7 +111,7 @@ class SafeProcessLauncher:
                 [spec.executable_path] + args,
                 capture_output=True,
                 timeout=timeout,
-                env=safe_env,
+                env=child_env(),
                 shell=False,   # NEVER shell=True
             )
             raw_stdout = result.stdout

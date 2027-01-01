@@ -133,7 +133,7 @@ def main():
                 else:
                     records = store.runs()
                 if args.json:
-                    print(json.dumps(records, indent=2, ensure_ascii=False))
+                    print(json.dumps(records, indent=2))            # escapes, so no control character reaches the terminal
                 else:
                     for record in records:
                         print(clean(record.get("host") or record.get("url") or json.dumps(record, ensure_ascii=False), 10000))

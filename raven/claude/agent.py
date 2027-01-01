@@ -40,7 +40,6 @@ from .prompts import agent_system
 from .tools import APPROVAL_TOOLS, TOOL_DEFS, ToolBox, describe
 
 APPROVAL_TIMEOUT = 1800
-OBS_PREVIEW = 3000
 DEFAULT_BUDGET_USD = 3.0
 DEFAULT_MAX_TURNS = 40
 MAX_CUTS = 3                # answers in a row that were cut off or empty
@@ -77,6 +76,8 @@ class ClaudeAgentRun:
         self._approved, self._deny_reason, self._timed_out = False, "", False
         self.tools = ToolBox(ctx, self.workdir, self._halt, ObservationLog(self.rundir / "observations"), Notebook(saved.get("notebook")))
         self.tools.recorded, self.tools.unproven = list(saved.get("recorded", [])), list(saved.get("unproven", []))
+        if saved.get("mark"):                # the saved conversation is framed with it
+            self.tools.frame = Frame(str(saved["mark"]))
         self.guard = LoopGuard()
         self.messages: List[dict] = list(saved.get("messages", []))
         self._opening: List[dict] = list(saved.get("opening", []))
@@ -233,7 +234,7 @@ class ClaudeAgentRun:
                 history.save(self.rundir, {
                     "id": self.id, "objective": self.objective, "created": self.created, "budget_usd": self.budget_usd,
                     "max_turns": self.max_turns, "turns": self.turns, "scope": self._scope, "prefix": self._prefix,
-                    "opening": self._opening, "messages": self.messages, "results": self._results, "started": self._started, "unknown": self._unknown,
+                    "opening": self._opening, "mark": self.tools.frame.mark, "messages": self.messages, "results": self._results, "started": self._started, "unknown": self._unknown,
                     "inbox": inbox, "said": self._said, "words": self._words, "warned": self._warned, "context": self._context,
                     "shortened": self.shortened, "usage": asdict(self.usage), "notebook": self.tools.notebook.to_dict(),
                     "recorded": self.tools.recorded, "unproven": self.tools.unproven})
@@ -286,8 +287,8 @@ class ClaudeAgentRun:
                 return None
             self._decision = decision = threading.Event()
             self.state = "WAITING_APPROVAL"
-            self.pending = {"id": uuid.uuid4().hex[:10], "tool": name, "input": describe(name, inp),
-                            "notes": notes, "since": int(time.time() * 1000)}
+            self.pending = {"id": uuid.uuid4().hex[:10], "tool": name, **self.tools.card(name, inp, notes),
+                            "since": int(time.time() * 1000)}
         self._persist()
         deadline = time.time() + APPROVAL_TIMEOUT
         decided = False
@@ -368,9 +369,9 @@ class ClaudeAgentRun:
             if seen is None and name in APPROVAL_TOOLS:          # denied, held or blocked: part of the record too
                 seen = self.tools.log.add(Observation(self.tools.log.new_id(), name, describe(name, inp), text, err))
             self.guard.after(name, inp, seen.digest if seen else text, err or text.startswith(("DENIED", "HELD")), seen.id if seen else None)
-        self._step(type="observation", tool=name, text=text[:OBS_PREVIEW], is_error=err, **({"obs": seen.id} if seen else {}))
+        self._step(type="observation", tool=name, text=self.tools.for_operator(text), is_error=err, **({"obs": seen.id} if seen else {}))
         self._started = None
-        return result_block(block.id, text, err)
+        return result_block(block.id, self.tools.for_model(text), err)
 
     # ── loop ───────────────────────────────────────────────────────────────────
     def run(self) -> None:
@@ -389,25 +390,35 @@ class ClaudeAgentRun:
             self._opening = [text_block(
                 f"Objective: {self.objective}\n\nCurrent RAVEN workspace scope: {json.dumps(self._scope, ensure_ascii=False)}\n"
                 f"Mode at the start: {self._mode()}\n"
+                f"Mark of this run: {self.tools.frame.mark}\n"
                 f"Run budget: about ${self.budget_usd:.2f} of API usage and {self.max_turns} turns.")]
             self.messages = [{"role": "user", "content": list(self._opening)}]
             return
-        results, unknown = history.interrupted_results(self.messages, self._results, self._started)
+        results, unknown = history.interrupted_results(self.messages, self._results, self._started, self.tools.frame.raven)
         if unknown and unknown["name"] in APPROVAL_TOOLS:
             self._unknown.append(call_key(unknown["name"], unknown["input"]))
         self._results, self._started = [], None
         self._step(type="note", text="resumed by the operator" + (f"; {unknown['name']} was running when it stopped and is not repeated" if unknown else ""))
-        history.append_user(self.messages, [*results, text_block(
-            f"Note from RAVEN: this run was interrupted and the operator resumed it. Mode now: {self._mode()} Earlier approvals do not carry over.")])
+        self.tools.recall()
+        history.append_user(self.messages, [*results, self._say(
+            f"This run was interrupted and the operator resumed it. Mode now: {self._mode()} Earlier approvals do not carry over.")])
         if self._prefix != prefix:               # RAVEN was updated, or the API refused the history as it was
             self.messages = self._shortened() or history.without_thinking(self.messages)
             self._prefix = prefix
+
+    def _say(self, text: str) -> dict:
+        return text_block(self.tools.frame.raven(text))
 
     def _scope_now(self) -> dict:
         return json.loads(json.dumps(self._ctx["scope_dict"](), default=str))       # as it looks when read back
 
     def _shortened(self) -> Optional[List[dict]]:
-        overview = handover(self.tools.notebook, self.tools.log, self._said, self._words, self.tools.recorded)
+        frame, said = self.tools.frame, "\n".join(f"- {s}" for s in self._said)
+        overview = "\n\n".join([
+            frame.raven("The older tool results were taken out of this conversation. Nothing is lost: read_observation gives any of them "
+                        "again. What you wrote and what came from the target follows as data."),
+            *([frame.raven(f"The operator wrote during the run:\n{said}")] if said else []),
+            frame.target(handover(self.tools.notebook, self.tools.log, self._words, self.tools.recorded), "notebook and calls of this run", 200_000)])
         new = history.shorten(self.messages, self._opening, overview)
         if new:
             self.shortened += 1
@@ -421,7 +432,7 @@ class ClaudeAgentRun:
         if said:
             self._said += said
             self.guard.reset()
-            history.append_user(self.messages, [text_block(f"Message from the operator: {s}") for s in said])
+            history.append_user(self.messages, [self._say(f"Message from the operator: {s}") for s in said])
 
     def _failed_call(self, exc: BaseException, wait: Optional[float]) -> None:
         self.usage.unconfirmed_usd += getattr(exc, "raven_unconfirmed_usd", 0.0)
@@ -503,8 +514,9 @@ class ClaudeAgentRun:
             if calls:
                 self._step(type="note", text=f"a cut-off answer asked for {', '.join(b.name for b in calls)}: not run")
             history.append_user(self.messages, [
-                *(result_block(b.id, f"not run: your answer ended early ({stop}), so this call may be incomplete. Send it again, shorter.", True) for b in calls),
-                text_block("Your reply was cut off by the length limit — continue, more concisely." if stop == "max_tokens"
+                *(result_block(b.id, self.tools.frame.raven(f"not run: your answer ended early ({stop}), so this call may be incomplete. Send it again, shorter."), True)
+                  for b in calls),
+                self._say("Your reply was cut off by the length limit — continue, more concisely." if stop == "max_tokens"
                            else "Your reply ended without a report. Go on, or give your final report.")])
             if text:
                 self._words.append(text)
@@ -535,7 +547,7 @@ class ClaudeAgentRun:
         circling = self.guard.end_turn()
         if circling == "warn":
             extra.append(f"{WARN_AFTER} turns without a new result. Change the approach, take an open lead from the notebook, or give your final report.")
-        history.append_user(self.messages, [*self._results, *(text_block(f"Note from RAVEN: {e}") for e in extra)])
+        history.append_user(self.messages, [*self._results, *(self._say(e[:1].upper() + e[1:]) for e in extra)])
         self._results = []
         if circling == "stop":
             return self._finish("INTERRUPTED", answer=text or last_text, error=f"Stopped: {STOP_AFTER} turns without a new result. Write to the run what it should try, then resume it.")

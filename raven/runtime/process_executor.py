@@ -22,7 +22,7 @@ Design invariants enforced here:
   ``SYSTEM``) construct their own argv (e.g. ``["powershell","-Command", ...]``)
   and are not metachar-filtered — but still never use ``shell=True``.
 * Hidden window by default (CREATE_NO_WINDOW + STARTUPINFO/SW_HIDE on Windows).
-* Scrubbed environment (``SENSITIVE_ENV_VARS`` never reach the child).
+* Scrubbed environment (``child_env``: an allow-list; no secret reaches the child).
 * Output byte caps, hard timeout, cancel, and process-tree termination.
 * An emergency-stop predicate is checked **before** every spawn.
 * Every execution emits an :class:`~raven.runtime.execution.ExecutionRecord`
@@ -80,6 +80,41 @@ SENSITIVE_ENV_VARS = frozenset({
 # Any argv element containing one of these is rejected for agent tiers / allowlist
 # mode (migrated from security.process_guard.SHELL_METACHARACTERS).
 SHELL_METACHARACTERS = re.compile(r"[;&|`$><\n\r\\]")
+
+# What a child process may know of this process's environment: an allow-list, because nobody can list the names of
+# all secrets. ``RAVEN_TOOL_ENV=NAME,NAME`` adds names for external tools that read a key from the environment.
+_CHILD_ENV = frozenset((
+    "PATH", "PATHEXT", "HOME", "USER", "LOGNAME", "USERNAME", "USERDOMAIN", "COMPUTERNAME", "SHELL", "TERM", "COLORTERM", "TZ",
+    "TMPDIR", "TEMP", "TMP", "LANG", "LANGUAGE",
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA",
+    "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE", "OS",
+    "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS",
+    "PYTHONUTF8", "PYTHONIOENCODING", "PYTHONHASHSEED", "LD_LIBRARY_PATH",
+))
+_PROXY_ENV = frozenset(("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"))
+_DISPLAY_ENV = frozenset(("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"))
+
+
+def child_env(extra: Optional[Dict[str, str]] = None, *, tool: bool = False, display: bool = False, proxy: bool = True) -> Dict[str, str]:
+    """The environment for a child process. ``extra`` is added as it is. ``tool``: an external collector, which also
+    gets the variables the operator named in ``RAVEN_TOOL_ENV``, never RAVEN's own or a model provider's key.
+    ``display``: it opens windows. ``proxy``: proxy settings go along, unless they hold a password."""
+    named = {n.strip().upper() for n in os.environ.get("RAVEN_TOOL_ENV", "").split(",")} - SENSITIVE_ENV_VARS if tool else set()
+    allowed = _CHILD_ENV | named | (_DISPLAY_ENV if display else frozenset())
+    env = {}
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if upper in allowed or upper.startswith("LC_") or proxy and upper in _PROXY_ENV and "@" not in value:
+            env[name] = value
+    if getattr(sys, "frozen", False):                # the packaged app's libraries are not the child's
+        env.pop("LD_LIBRARY_PATH", None)
+        if "LD_LIBRARY_PATH_ORIG" in os.environ:
+            env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH_ORIG"]
+    env.update(extra or {})
+    return env
+
 
 # A minimal, non-secret env used by env_mode="minimal" (filtered to what exists).
 _MINIMAL_ENV_KEYS = (
@@ -153,7 +188,7 @@ def terminate_process_tree(proc: "subprocess.Popen", timeout: float = 2.0,
             subprocess.run(
                 ["taskkill", "/PID", str(pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                timeout=timeout, **hidden_process_kwargs(),
+                timeout=timeout, env=child_env(), **hidden_process_kwargs(),
             )
         except (OSError, subprocess.SubprocessError):
             pass
@@ -550,9 +585,7 @@ class ProcessExecutor:
             env = {k: os.environ[k] for k in _MINIMAL_ENV_KEYS if k in os.environ}
             env.update(spec.env_overrides)
         else:  # scrubbed_inherit (default)
-            env = {k: v for k, v in os.environ.items()
-                   if k not in SENSITIVE_ENV_VARS}
-            env.update(spec.env_overrides)
+            env = child_env(spec.env_overrides)
         # Never let an override smuggle a scrubbed secret back in.
         for secret in SENSITIVE_ENV_VARS:
             if secret in env and secret not in spec.env_overrides:

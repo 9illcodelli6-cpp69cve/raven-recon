@@ -14,7 +14,7 @@ Inside the chat:
     /reset               forget the conversation        /quit   exit
 
 Same model, prompts, knowledge base and safety rules as the app: target requests only to
-in-scope hosts and only after you approve each one; shell commands run in the offline
+in-scope hosts and only after you approve each one (the terminal has no Auto); shell commands run in the offline
 bubblewrap sandbox; research reads only allowlisted trusted sources.
 """
 from __future__ import annotations
@@ -33,12 +33,16 @@ from typing import List, Optional
 from urllib.parse import urlsplit
 
 from ..active.http import TimedResponse
+from ..security.show import gutter, one_line, visible
 from . import paths
 
 _TTY = sys.stdout.isatty()
 
 
-def _c(code: str, text: str) -> str:
+def _c(code: str, text) -> str:
+    """``text`` in colour. Nothing that a target, a page or a model wrote reaches the terminal but through
+    ``visible``: an escape code in it could clear the screen and draw an approval of its own."""
+    text = visible(text)
     return f"\033[{code}m{text}\033[0m" if _TTY else text
 
 
@@ -227,13 +231,13 @@ def ask(llm, history: list, question: str, out=sys.stdout) -> str:
         out.write(_c(BOLD, "From the trusted sources (verbatim):\n"))
         for i, h in enumerate(hits, 1):
             head = h["title"] + (f" — {h['heading']}" if h.get("heading") else "")
-            out.write(_c(CYAN, f"\n[{i}] {head}\n") + _c(DIM, h["url"] + "\n") + _excerpt(h["text"]) + "\n")
+            out.write(_c(CYAN, f"\n[{i}] {head}\n") + _c(DIM, h["url"] + "\n") + visible(_excerpt(h["text"])) + "\n")
         out.write(_c(BOLD, "\n── RAVEN-Sec summary (model-written — verify before use) ──\n"))
         out.flush()
     t, parts = time.time(), []
     for piece in llm.stream(msgs):
         parts.append(piece)
-        out.write(piece)
+        out.write(visible(piece))
         out.flush()
     text = "".join(parts).strip()
     from .llm import answer_is_empty
@@ -244,7 +248,7 @@ def ask(llm, history: list, question: str, out=sys.stdout) -> str:
         parts = []
         for piece in llm.stream(alone):
             parts.append(piece)
-            out.write(piece)
+            out.write(visible(piece))
             out.flush()
         text = "".join(parts).strip()
     if answer_is_empty(text) and not hits:
@@ -330,12 +334,13 @@ def run_agent(objective: str, scope, allow_private: bool = False, inp=input, eng
             shown = len(snap["steps"])
             if snap["state"] == "WAITING_APPROVAL" and snap["pending"]:
                 p = snap["pending"]
-                print(_c(YELLOW, f"\n⚠ approval needed — {p['tool']}:"))
-                print(_c(BOLD, "  " + p["input"].replace("\n", "\n  ")))
-                for n in p.get("notes") or []:
-                    print(_c(YELLOW, f"  • {n}"))
+                _print_card(p)
+                whole = (p.get("hidden") or {}).get("file")
                 try:
-                    ans = inp("Approve this exact action? [y/N, or type a reason to deny] ").strip()
+                    ans = inp("Approve this exact action? [y/N, " + ("'all' to see all of it, " if whole else "") + "or type a reason to deny] ").strip()
+                    if whole and ans.lower() == "all":
+                        print(gutter(_read_file(run.workdir / whole)))
+                        ans = inp("Approve this exact action? [y/N, or type a reason to deny] ").strip()
                 except EOFError:
                     ans = ""
                 ok = ans.lower() in ("y", "yes", "نعم", "اه", "اي")
@@ -345,10 +350,10 @@ def run_agent(objective: str, scope, allow_private: bool = False, inp=input, eng
                 for st in run.snapshot()["steps"][shown:]:
                     _print_step(st)
                 if snap["state"] != "DONE":
-                    print(_c(RED, f"\n[{snap['state']}] {snap.get('error') or ''}"))
+                    print(_c(RED, f"\n[{snap['state']}]\n" + gutter(snap.get("error") or "")))
                 else:
                     print(_c(GREEN, "\n── ANSWER ──"))
-                    print(snap["answer"])
+                    print(gutter(snap["answer"], "  "))
                 u = snap.get("usage")
                 if u:
                     print(_c(DIM, f"[≈${u['cost_usd']} · {u['requests']} requests · "
@@ -362,21 +367,43 @@ def run_agent(objective: str, scope, allow_private: bool = False, inp=input, eng
         return None
 
 
+def _print_card(p: dict) -> None:
+    """RAVEN's lines start at the edge. What the model wrote stands behind a bar on every line, wrapped ones too,
+    so it cannot draw a note, a question or an answer of its own."""
+    print(_c(YELLOW, f"\n⚠ approval needed — {p['tool']}:"))
+    print(_c(BOLD, gutter(p["input"])))
+    for n in p.get("notes") or []:
+        print(_c(YELLOW, gutter(n, "  • ", "  ┆ ")))
+
+
+def _read_file(path) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, encoding="utf-8", errors="replace") as fh:
+            return fh.read(2_000_000)
+    except OSError as exc:
+        return f"(cannot be read: {exc.strerror})"
+
+
+def _short(text, n: int) -> str:
+    text = str(text)
+    return text if len(text) <= n else text[:n] + f"… ({len(text) - n} more characters)"
+
+
 def _print_step(st: dict) -> None:
     kind = st.get("type")
     if kind == "action":
         tag = " (auto)" if st.get("auto") else ""
-        print(_c(CYAN, f"→ {st.get('tool')}{tag}: ") + str(st.get("input", ""))[:300])
+        print(_c(CYAN, f"→ {st.get('tool')}{tag}:") + "\n" + gutter(_short(st.get("input", ""), 300)))
     elif kind == "observation":
-        txt = str(st.get("text", ""))
-        print(_c(DIM, "  " + txt[:700].replace("\n", "\n  ") + ("…" if len(txt) > 700 else "")))
+        print(_c(DIM, gutter(_short(st.get("text", ""), 700))))
     elif kind == "decision":
         verdict = _c(GREEN, "approved") if st.get("approved") else _c(RED, "denied")
-        print(f"  {verdict} {st.get('reason') or ''}")
+        print(f"  {verdict}" + ("\n" + gutter(one_line(st["reason"], 600), "  ┆ ") if st.get("reason") else ""))
     elif kind == "note" and st.get("role") == "claude":
-        print(_c(BOLD, "Claude: ") + str(st.get("text", "")))
+        print(_c(BOLD, "Claude:") + "\n" + gutter(st.get("text", "")))
     elif kind == "note":
-        print(_c(YELLOW, f"  · {st.get('text')}"))
+        print(_c(YELLOW, gutter(st.get("text"), "  · ", "  ┆ ")))
 
 
 # ── Entry point ────────────────────────────────────────────────────────────────
@@ -408,7 +435,7 @@ def ask_claude(chat: "ClaudeChat", history: list, question: str, out=sys.stdout)
     ref = cl.refusal_info(resp)
     if ref:
         text = (text + "\n" if text else "") + f"[declined — safety category: {ref['category']}]"
-    out.write(text + _c(DIM, f"\n[{time.time() - t:.1f}s · ≈${u.cost_usd} · session ≈${chat.cost:.3f}]\n"))
+    out.write(visible(text) + _c(DIM, f"\n[{time.time() - t:.1f}s · ≈${u.cost_usd} · session ≈${chat.cost:.3f}]\n"))
     return text
 
 
@@ -445,13 +472,13 @@ def repl(llm, scope_hosts: List[str], allow_private: bool) -> int:
             continue
         if line.startswith("/search "):
             from . import research
-            print(research.format_results(research.search(line[8:], 5), 400))
+            print(visible(research.format_results(research.search(line[8:], 5), 400)))
             continue
         if line.startswith("/read "):
             from . import research
             try:
                 p = research.read(line[6:].strip(), max_chars=3000)
-                print(_c(BOLD, p["title"]) + "\n" + p["url"] + "\n\n" + p["text"])
+                print(_c(BOLD, p["title"]) + "\n" + visible(p["url"] + "\n\n" + p["text"]))
             except Exception as exc:
                 print(_c(RED, f"{type(exc).__name__}: {exc}"))
             continue

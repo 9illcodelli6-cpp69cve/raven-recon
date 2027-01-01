@@ -286,10 +286,10 @@ def run_tool(args, timeout=90, actor=None):
     if not binary:
         return None
     try:
-        from ..runtime.process_executor import hidden_process_kwargs
+        from ..runtime.process_executor import child_env, hidden_process_kwargs
         proc = subprocess.run([binary, *args[1:]], capture_output=True, text=True,
                               timeout=timeout, encoding="utf-8", errors="replace",
-                              **hidden_process_kwargs())
+                              env=child_env(tool=True), **hidden_process_kwargs())
         return proc.stdout.splitlines()
     except (OSError, subprocess.SubprocessError):
         return []
@@ -342,7 +342,7 @@ class ExternalToolCollector:
         return _server._run_tool(argv, timeout)
 
     def _run_via_executor(self, argv, timeout):
-        from ..runtime.process_executor import ProcessSpec
+        from ..runtime.process_executor import ProcessSpec, child_env
         from ..runtime.execution import ActorKind
         binary = shutil.which(argv[0])
         if not binary:
@@ -350,6 +350,7 @@ class ExternalToolCollector:
         spec = ProcessSpec(
             argv=[binary, *argv[1:]],
             timeout_s=float(timeout),
+            env_mode="explicit", env_overrides=child_env(tool=True),
             actor=ActorKind.RESEARCHER,
             tool_id=f"recon.external.{argv[0]}",
         )

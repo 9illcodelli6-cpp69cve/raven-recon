@@ -380,6 +380,8 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_FAILS", str(tmp_path / "fails"))
     monkeypatch.setattr(cdp.tempfile, "tempdir", str(home))
     monkeypatch.setattr(cdp, "IDLE", 0.05)
+    real = cdp.child_env                        # an allow-list: the settings of the fake need a way through
+    monkeypatch.setattr(cdp, "child_env", lambda **kw: {**real(**kw), **{k: v for k, v in os.environ.items() if k.startswith("FAKE_")}})
 
     class Fake:
         path, temp = str(script), home
@@ -519,7 +521,7 @@ def test_launch_load_close(fake, monkeypatch, pipe):
         launch = fake.log()[0]
         assert paths(lab) == ["/"] and s.client.sent == 1
     assert gone(launch["pid"])
-    assert "MY_API_TOKEN" not in launch["env"] and "HTTPS_PROXY" not in launch["env"]
+    assert "MY_API_TOKEN" not in launch["env"] and "RAVEN_BROWSER" not in launch["env"] and "PATH" in launch["env"] and "HTTPS_PROXY" not in launch["env"]
     root = os.geteuid() == 0
     assert ("--no-sandbox" in launch["argv"]) == root == any("--no-sandbox" in n for n in b.notes)
     assert b.conn.faults == 0

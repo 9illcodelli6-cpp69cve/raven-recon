@@ -4,14 +4,17 @@ Tools (protocol in prompts.AGENT_SYSTEM — the model is fine-tuned on it):
   search  trusted KB + NVD/GitHub advisories            auto (read-only, trusted sources)
   read    one page from an allowlisted trusted domain   auto (read-only, trusted sources)
   write   a file in the run's own workspace folder      auto (confined to that folder)
-  http    ONE request to an in-scope target             NEEDS APPROVAL; out-of-scope → blocked
-  shell   ONE command in a bubblewrap sandbox           NEEDS APPROVAL
+  http    ONE request to an in-scope target             approval, or the guard in Auto; out-of-scope → blocked
+  shell   ONE command in a bubblewrap sandbox           approval, or the guard in Auto
 
 Safety model: everything the agent reads (pages, search results, target responses) is
-untrusted data. Prompt injection cannot cause side effects on its own because every
-action that touches a target or executes code waits for the researcher's explicit
-Approve, and RAVEN's scope + budget + Emergency Stop still apply to http. The shell
-sandbox hides the home directory and only exposes the run's workspace folder.
+untrusted data, and the model may obey it: so it decides nothing. In Manual every action
+that touches a target or executes code waits for the researcher's explicit Approve. In
+Auto the guard (code, not a model) lets through read-only requests inside the scope and
+offline commands; whatever writes, carries a value of one host to another, or follows a
+text that gives orders to an agent waits for the researcher. RAVEN's scope + budget +
+Emergency Stop apply in both. The shell sandbox has no network, hides the home directory,
+exposes only the run's workspace folder and limits what a command may use up.
 """
 from __future__ import annotations
 
@@ -20,12 +23,16 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
+from ..security.show import one_line, visible
+from ..security.untrusted import Watch, asks_about, host_of, neutralise, request_text
 from . import paths, research
 from .prompts import AGENT_SYSTEM, CHAT_SYSTEM
 
@@ -133,28 +140,121 @@ def _unix_socket_seccomp_fd() -> Optional[int]:
         lib.seccomp_release(ctx)
 
 
+# What one command may use. The time limit and the output limit are in ``run_sandboxed``.
+MB = 1 << 20
+MAX_PROCESSES = 256
+MAX_DATA = 2048 * MB            # memory one process may allocate
+MAX_MEMORY = 4096 * MB          # memory all processes of the command hold together
+MAX_ADDRESS = 16384 * MB        # address space of one process; some runtimes reserve much more than they use
+MAX_FILE = 256 * MB
+MAX_DISK = 512 * MB             # growth of /work
+MAX_ENTRIES = 50_000            # new files in /work
+MAX_TMP = 256 * MB
+MAX_OUTPUT = 64 * MB
+# Set inside the sandbox, by a fixed script that gets the command as an argument. A limit that is lower already stays.
+_LIMITS = """lim() { ulimit "$1" "$2" 2>/dev/null && return; h=$(ulimit -H "$1"); [ "$h" != unlimited ] && [ "$h" -le "$2" ] && ulimit "$1" "$h"; }
+lim -c 0 && %s || { echo "RAVEN: the limits of the sandbox could not be set" >&2; exit 125; }
+exec bash -c "$1"
+"""
+
+
+def _process_limit() -> int:
+    """Before Linux 5.14 the limit counts all processes of the user, not those of the sandbox."""
+    try:
+        if tuple(int(x) for x in re.findall(r"\d+", os.uname().release)[:2]) >= (5, 14):
+            return MAX_PROCESSES
+        mine = 0
+        for entry in os.scandir("/proc"):
+            if entry.name.isdigit():
+                try:
+                    if entry.stat().st_uid == os.getuid():
+                        mine += len(os.listdir(f"/proc/{entry.name}/task"))
+                except OSError:
+                    pass
+        return mine + MAX_PROCESSES
+    except (OSError, ValueError, AttributeError):
+        return MAX_PROCESSES
+
+
+@lru_cache(maxsize=4)
+def _bwrap_options(path: str) -> str:
+    try:
+        return subprocess.run([path, "--help"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, env={}).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
 def sandbox_argv(workdir: Path, command: str, *, network: bool = False,
-                 seccomp_fd: Optional[int] = None) -> List[str]:
+                 seccomp_fd: Optional[int] = None, seconds: int = SHELL_TIMEOUT) -> List[str]:
+    options = _bwrap_options(shutil.which("bwrap") or "")
+    size = ["--size", str(MAX_TMP), "--tmpfs"] if "--size" in options else []
     argv = ["bwrap", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin",
             "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib",
             "--symlink", "usr/lib64", "/lib64",
-            "--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf",
             "--ro-bind-try", "/etc/ssl", "/etc/ssl",
             "--ro-bind-try", "/etc/ca-certificates", "/etc/ca-certificates",
-            "--ro-bind-try", "/etc/alternatives", "/etc/alternatives",
-            "--ro-bind-try", "/etc/hosts", "/etc/hosts",
-            "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-            "--bind", str(workdir), "/work", "--chdir", "/work",
-            "--unshare-all"]
+            "--ro-bind-try", "/etc/alternatives", "/etc/alternatives"]
+    if network:                                  # offline they would only tell the names of the local network
+        argv += ["--ro-bind-try", "/etc/resolv.conf", "/etc/resolv.conf", "--ro-bind-try", "/etc/hosts", "/etc/hosts"]
+    argv += ["--proc", "/proc", "--dev", "/dev", *((*size, "/dev/shm") if size else ()),
+             *((*size, "/tmp") if size else ("--bind", str(workdir), "/tmp")),       # no sized /tmp: then it counts as /work
+             "--bind", str(workdir), "/work", "--chdir", "/work"]
+    if "--remount-ro" in options:                # both are memory without a limit
+        argv += ["--remount-ro", "/dev", "--remount-ro", "/"]
+    argv += ["--unshare-all"]
     if network:
         argv += ["--share-net"]
         if seccomp_fd is not None:
             argv += ["--seccomp", str(seccomp_fd)]
+    limits = (("-d", MAX_DATA >> 10), ("-v", MAX_ADDRESS >> 10), ("-f", MAX_FILE >> 10), ("-n", 1024), ("-t", seconds),
+              ("-u", _process_limit()))
     argv += ["--die-with-parent", "--new-session",
              "--clearenv", "--setenv", "HOME", "/work",
              "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "LANG", "C.UTF-8",
-             "bash", "-c", command]
+             "bash", "-c", _LIMITS % " && ".join(f"lim {flag} {value}" for flag, value in limits), "raven", command]
     return argv
+
+
+def _usage(pid: int) -> tuple:
+    """``(processes, bytes of memory)`` of ``pid`` and everything below it."""
+    children: Dict[int, List[int]] = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open(f"/proc/{name}/stat", "rb") as fh:
+                    children.setdefault(int(fh.read().rpartition(b")")[2].split()[1]), []).append(int(name))
+            except (OSError, ValueError, IndexError):
+                pass
+    todo, count, memory = [pid], 0, 0
+    while todo:
+        now = todo.pop()
+        count += 1
+        todo += children.get(now, ())
+        try:
+            with open(f"/proc/{now}/status", encoding="ascii", errors="replace") as fh:
+                memory += sum(int(line.split()[1]) for line in fh if line.startswith(("RssAnon:", "RssShmem:"))) << 10
+        except (OSError, ValueError, IndexError):
+            pass
+    return count, memory
+
+
+def _disk(folder: Path, most: int = 1 << 62) -> tuple:
+    """``(bytes, entries)`` below ``folder``; stops counting above ``most`` bytes. Links are not followed."""
+    size, count, todo = 0, 0, [str(folder)]
+    while todo and size <= most and count <= 4 * MAX_ENTRIES:
+        try:
+            with os.scandir(todo.pop()) as rows:
+                for row in rows:
+                    count += 1
+                    try:
+                        size += row.stat(follow_symlinks=False).st_blocks * 512
+                        if row.is_dir(follow_symlinks=False):
+                            todo.append(row.path)
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return size, count
 
 
 SHELL_STDOUT_KEEP = 20000
@@ -165,7 +265,7 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
                   halt: Optional[Callable[[], Optional[str]]] = None) -> dict:
     """Run one command in the sandbox. Output is read incrementally and only the tail is
     kept (a `yes` used to buffer GBs in the server); ``halt()`` (cancel / Emergency
-    Stop) and the timeout kill the whole sandbox immediately."""
+    Stop), the timeout and the limits above kill the whole sandbox immediately."""
     if not shutil.which("bwrap"):
         return {"error": "bubblewrap (bwrap) is not installed — shell tool unavailable"}
     network = shell_network_enabled()
@@ -176,10 +276,13 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
             return {"error": "RAVEN_SEC_SHELL_NETWORK=1 needs libseccomp (to block the host's "
                              "UNIX sockets); refusing to share the network without it"}
     t = time.time()
+    had, had_entries = _disk(workdir)
     try:
-        proc = subprocess.Popen(sandbox_argv(workdir, command, network=network, seccomp_fd=seccomp_fd),
+        # A bare environment: --clearenv empties the command's, but /proc/1/environ in there still shows bwrap's own.
+        proc = subprocess.Popen(sandbox_argv(workdir, command, network=network, seccomp_fd=seccomp_fd, seconds=timeout),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, start_new_session=True,
+                                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
                                 pass_fds=(seccomp_fd,) if seccomp_fd is not None else ())
     except OSError as exc:
         return {"error": f"sandbox failed to start: {exc}"}
@@ -188,22 +291,37 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
             os.close(seccomp_fd)
     tails = {"out": bytearray(), "err": bytearray()}
     keep = {"out": SHELL_STDOUT_KEEP * 4, "err": SHELL_STDERR_KEEP * 4}
+    printed = {"out": 0, "err": 0}
 
     def _drain(stream, key):
         buf = tails[key]
         try:
             for chunk in iter(lambda: stream.read1(65536), b""):
+                printed[key] += len(chunk)
                 buf.extend(chunk)
                 if len(buf) > 2 * keep[key]:
                     del buf[:-keep[key]]
         except (OSError, ValueError):
             pass
 
+    def _too_much() -> str:
+        if sum(printed.values()) > MAX_OUTPUT:
+            return f"it printed more than {MAX_OUTPUT // MB} MB"
+        count, memory = _usage(proc.pid)
+        if count > MAX_PROCESSES + 8:
+            return f"it started more than {MAX_PROCESSES} processes"
+        if memory > MAX_MEMORY:
+            return f"it used more than {MAX_MEMORY // MB} MB of memory"
+        size, entries = _disk(workdir, had + MAX_DISK)
+        if size > had + MAX_DISK or entries > had_entries + MAX_ENTRIES:
+            return f"it wrote more than {MAX_DISK // MB} MB or {MAX_ENTRIES} files"
+        return ""
+
     readers = [threading.Thread(target=_drain, args=(proc.stdout, "out"), daemon=True),
                threading.Thread(target=_drain, args=(proc.stderr, "err"), daemon=True)]
     for r in readers:
         r.start()
-    timed_out, halted = False, None
+    timed_out, halted, limit = False, None, ""
     while proc.poll() is None:
         if halt is not None:
             halted = halt()
@@ -211,6 +329,9 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
             break
         if time.time() - t > timeout:
             timed_out = True
+            break
+        limit = _too_much()
+        if limit:
             break
         time.sleep(0.25)
     if proc.poll() is None:
@@ -225,7 +346,7 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
             pass
     for r in readers:
         r.join(2)
-    res = {"exit_code": None if (timed_out or halted) else proc.returncode,
+    res = {"exit_code": None if (timed_out or halted or limit) else proc.returncode,
            "stdout": tails["out"].decode("utf-8", "replace")[-SHELL_STDOUT_KEEP:],
            "stderr": tails["err"].decode("utf-8", "replace")[-SHELL_STDERR_KEEP:],
            "seconds": round(time.time() - t, 1), "network": network}
@@ -233,7 +354,48 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
         res["timed_out"] = True
     if halted:
         res["halted"] = halted
+    if limit:
+        res["limit"] = limit
     return res
+
+
+def shell_status(res: dict) -> str:
+    """How a command ended, for the model and the timeline."""
+    if res.get("limit"):
+        return f"stopped by the sandbox: {res['limit']}"
+    return "timed out" if res.get("timed_out") else f"exit {res.get('exit_code')}"
+
+
+_PROBE = """for l in -d -v -f -n -t -u; do ulimit -H $l; done
+touch /raven-probe 2>/dev/null && echo writable
+touch /dev/raven-probe 2>/dev/null && echo writable
+grep -c : /proc/net/dev"""
+_ready = ""                     # the bwrap that passed
+
+
+def sandbox_ready() -> str:
+    """``""`` when the sandbox was seen to keep its limits on this machine, else what is missing. Auto asks this
+    before it lets a command run without a person. A pass is remembered, a failure is tried again."""
+    global _ready
+    path = shutil.which("bwrap")
+    if not path:
+        return "bubblewrap (bwrap) is not installed"
+    if _ready == path:
+        return ""
+    with tempfile.TemporaryDirectory(prefix="raven-probe-") as folder:
+        res = run_sandboxed(Path(folder), _PROBE, timeout=20)
+    rows = str(res.get("stdout") or "").split()
+    most = (MAX_DATA >> 10, MAX_ADDRESS >> 10, MAX_FILE >> 10, 1024, 20, _process_limit() + 64)
+    if res.get("error") or len(rows) < 7:
+        return "the sandbox could not be tested: " + str(res.get("error") or res.get("stderr") or "no answer")[:200]
+    if not all(row.isdigit() and int(row) <= limit for row, limit in zip(rows, most)):
+        return "the limits of the sandbox do not hold on this machine"
+    if "writable" in rows:
+        return "the sandbox has memory-backed folders without a limit (this bwrap is too old)"
+    if rows[-1] != "1":
+        return "the sandbox sees the network"
+    _ready = path
+    return ""
 
 
 def _write_nofollow(directory: Path, name: str, data: str) -> None:
@@ -254,6 +416,28 @@ def _write_nofollow(directory: Path, name: str, data: str) -> None:
             os.close(fd)
 
 
+def file_notes(workdir: Path, command: str) -> List[str]:
+    """What a command will run or read: the files of the workspace it names, each with its size and how it begins."""
+    notes, rows = [], []
+    try:
+        rows = sorted(p for p in Path(workdir).iterdir() if not p.name.startswith("approval-"))
+    except OSError:
+        pass
+    for path in [p for p in rows if p.name in command or p.stem in command][:8]:
+        if path.is_symlink() or not path.is_file():
+            notes.append(f"Uses {one_line(path.name, 80)} in /work, which is no regular file.")
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                head = fh.read(400)
+            notes.append(f"Uses a file of this run, review it first: {one_line(path.name, 80)} ({path.stat().st_size} bytes). It begins: {one_line(head, 200)}")
+        except OSError:
+            pass
+    if rows and not notes:
+        notes.append(f"/work holds {len(rows)} files of this run: " + ", ".join(one_line(p.name, 60) for p in rows[:10]) + (", ..." if len(rows) > 10 else ""))
+    return notes
+
+
 def hosts_in(text: str) -> List[str]:
     out = []
     for m in _HOSTISH.finditer(text or ""):
@@ -267,7 +451,8 @@ class AgentRun:
     def __init__(self, objective: str, scope_check: Callable[[str], bool],
                  host_check: Callable[[str], bool], sender: Callable[[dict], dict],
                  stopped: Callable[[], bool], llm_factory: Callable, auto: Optional[Callable] = None):
-        self._auto = auto                 # the operator's Manual/Auto switch: (tool, input, halt) -> (verdict, reason, sender)
+        self._auto = auto                 # the operator's Manual/Auto switch: (tool, input, halt, watch) -> (verdict, reason, sender)
+        self.watch = Watch()              # what this run has read, and where from
         self.id = uuid.uuid4().hex[:12]
         self.objective = objective.strip()
         self.created = time.time()
@@ -548,13 +733,16 @@ class AgentRun:
             if tool == "search":
                 found = research.search(inp, 4)
                 self._note_sources(found)
-                return research.format_results(found, 450)
+                return neutralise(research.format_results(found, 450))
             if tool == "read":
                 url = inp.split()[0] if inp.split() else ""
+                carried = asks_about(self.watch, [url])
+                if carried:
+                    return f"BLOCKED: {carried}"
                 p = research.read(url, max_chars=2500)
                 self._note_sources([{"url": p.get("url")}])
                 links = "\n".join(p["links"][:8])
-                return f"{p['title']}\n{p['url']}\n\n{p['text']}" + (f"\n\nTrusted links:\n{links}" if links else "")
+                return neutralise(f"{p['title']}\n{p['url']}\n\n{p['text']}" + (f"\n\nTrusted links:\n{links}" if links else ""))
             if tool == "write":
                 name, _, content = inp.partition("\n")
                 name = re.sub(r"[^A-Za-z0-9._-]", "_", name.strip())[:80].lstrip(".") or "note.txt"
@@ -577,12 +765,19 @@ class AgentRun:
     def _gated(self, tool: str, inp: str) -> Optional[str]:
         notes: List[str] = []
         req = None
+        shown = inp
         if tool == "http":
             req = self._parse_http(inp)
             if req is None:
                 return "invalid http input — use: METHOD URL (optional headers on the next lines, blank line, body)"
             if not self._scope_check(req["url"]):
                 return f"BLOCKED: {req['url']} is outside the engagement scope — not sent."
+            from ..claude.tools import describe, request_notes
+            shown = describe("http_request", req)          # what will be sent, not what the model wrote
+            notes += request_notes(req)
+            carried = asks_about(self.watch, [req["url"]], request_text(req["headers"], req["body"]))
+            if carried:
+                notes.append(f"Look twice: {carried}.")
         else:
             off = [h for h in hosts_in(inp) if not self._host_check(h)]
             if off:
@@ -593,11 +788,11 @@ class AgentRun:
                              "that traffic.")
             else:
                 notes.append("Sandbox is offline (no network). Use the http tool for target requests.")
-            files = [n for n in re.findall(r"[A-Za-z0-9._-]+", inp) if (self.workdir / n).is_file()]
-            if files:
-                notes.append("Uses workspace files written by the agent (review them first): "
-                             + ", ".join(sorted(set(files))[:8]))
-        verdict, reason, sender = self._auto("http_request" if tool == "http" else "run_command", req or {"command": inp}, self._halt) \
+            notes += file_notes(self.workdir, inp)
+            shown = visible(inp, strict=True)
+        if self.watch.alert:
+            notes.append(f"This run asks before each step: {self.watch.alert}")
+        verdict, reason, sender = self._auto("http_request" if tool == "http" else "run_command", req or {"command": inp}, self._halt, self.watch) \
             if self._auto else ("ask", "", None)
         if verdict == "deny":
             return f"BLOCKED: {reason}"
@@ -617,7 +812,7 @@ class AgentRun:
             # while the model was still generating — the run then waited 30 minutes).
             self._decision = decision = threading.Event()
             self.state = "WAITING_APPROVAL"
-            self.pending = {"id": uuid.uuid4().hex[:10], "tool": tool, "input": inp, "notes": notes,
+            self.pending = {"id": uuid.uuid4().hex[:10], "tool": tool, "input": shown, "notes": notes,
                             "since": int(time.time() * 1000)}
         self._persist()
         deadline = time.time() + APPROVAL_TIMEOUT
@@ -643,9 +838,11 @@ class AgentRun:
         if tool == "http":
             r = sender(req)
             if r.get("blocked") or r.get("error"):
-                return f"BLOCKED: {r.get('error') or 'blocked by RAVEN'}"
+                return f"BLOCKED: {one_line(r.get('error') or 'blocked by RAVEN', 500)}"
             hdrs = "\n".join(f"{k}: {v}" for k, v in list((r.get('headers') or {}).items())[:15])
-            return f"HTTP {r.get('status')} {r.get('reason', '')} · {r.get('bytes')} bytes · {r.get('elapsed_ms')} ms\n{hdrs}\n\n{str(r.get('body', ''))[:1200]}"
+            out = f"HTTP {r.get('status')} {r.get('reason', '')} · {r.get('bytes')} bytes · {r.get('elapsed_ms')} ms\n{hdrs}\n\n{str(r.get('body', ''))[:1200]}"
+            self.watch.read(out, host_of(req["url"]), sent=f"{req['url']}\n{request_text(req['headers'], req['body'])}")
+            return neutralise(out)
         res = run_sandboxed(self.workdir, inp, halt=self._halt)
         if res.get("halted"):
             return None
@@ -653,8 +850,9 @@ class AgentRun:
             return f"tool error: {res['error']}"
         out = (res.get("stdout") or "")[-1400:]
         err = (res.get("stderr") or "")[-400:]
-        status = "timed out" if res.get("timed_out") else f"exit {res.get('exit_code')}"
-        return f"[{status}]\n{out}" + (f"\n[stderr]\n{err}" if err.strip() else "")
+        text = f"{out}" + (f"\n[stderr]\n{err}" if err.strip() else "")
+        self.watch.read(text, sent=inp)
+        return f"[{shell_status(res)}]\n{neutralise(text)}"
 
     @staticmethod
     def _parse_http(inp: str) -> Optional[dict]:

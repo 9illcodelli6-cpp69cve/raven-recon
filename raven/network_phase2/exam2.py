@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
+from raven.runtime.process_executor import child_env
+
 from raven.network_fundamentals.observation import NetworkObservation, NetworkResponse
 from raven.network_phase2.browser import (
     CookieAttributes, CookieDecision, CorsAnalysis, CorsState,
@@ -1429,7 +1431,7 @@ def run_cross_process_determinism() -> ExamCategory:
         try:
             result = subprocess.run(
                 [sys.executable, "-c", script],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=30, env=child_env(),
             )
             if result.returncode != 0:
                 errors.append(f"Process {i} error: {result.stderr[:200]}")
