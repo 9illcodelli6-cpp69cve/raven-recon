@@ -31,7 +31,7 @@ from ..active.http import Req, is_credential
 from ..active.idledger import IdLedger, Known
 from ..active.model import Finding
 from .guard import Audit, Guard
-from .rules import Rules, restored
+from .rules import GRAPHQL, Rules, restored
 
 VERSION = 1
 MAX_FILE = 500 * 1024 * 1024
@@ -167,6 +167,8 @@ class Saved:
         requests, seconds = self._spent()
         requests = max(requests, int(state.get("requests") or 0)) or sum(row.get("event") == "request" for row in _lines(guard.audit.path or Path("-")))
         guard.carry(requests=requests, seconds=max(seconds, float(state.get("seconds") or 0)), paused=state.get("paused"), held=state.get("held") or ())
+        if GRAPHQL in guard.rules.allow:                         # the log has each one, the state only those before its last copy
+            guard.queries = sum(row.get("event") == "graphql query" for row in _lines(guard.audit.path or Path("-")))
         guard.audit.write("resumed", requests=guard.requests, auto_seconds=round(guard.auto_seconds), cut_bytes=guard.audit.cut, was=self.header.get("state"))
         self._rules(guard)
         self.header.update(state="running", why="")
@@ -447,6 +449,7 @@ def dump(h) -> dict:
         "proof": [[list(k), v] for k, v in h._proof.items()], "specs": specs,
         "spec_of": [[list(k), specs.index(v)] for k, v in h._spec_of.items()],
         "replays": [[at(k), {**v, "with": sorted(v["with"])}] for k, v in h._replays.items()], "signals": list(h._signals.values()),
+        "follow": {"asked": h._asked, "headers": h._by_script, "words": sorted(h._id_words), "forms": h._form_at, "better": [[at(k), n] for k, n in h._better.items() if n]},
         "ids": _ids(h._ledger), "session_ids": _ids(getattr(h.session, "ledger", None)),
         "number": h._number, "round": h._round_at, "elapsed": h._elapsed(), **{name: sorted(h._kept(getattr(h, name))) for name in _SETS},
         "result": {name: getattr(h.result, name) for name in _RESULT},
@@ -506,6 +509,9 @@ def load(h, saved: Saved, seeds: Iterable[Req]) -> None:
         h._proof.update({tuple(k): v for k, v in data["proof"]})
         h._spec_of.update({tuple(k): data["specs"][i] for k, i in data["spec_of"]})
         h._replays.update({key(i): {**v, "with": set(v["with"])} for i, v in data["replays"]})
+        kept = data.get("follow") or {}
+        h._asked.update(kept.get("asked") or {}), h._by_script.update(kept.get("headers") or {}), h._id_words.update(kept.get("words") or ())
+        h._form_at.update(kept.get("forms") or {}), h._better.update({key(i): n for i, n in kept.get("better") or ()})
         for row in data["signals"]:
             group_signal(h._signals, row)
         _learned(h._ledger, data["ids"]), _learned(getattr(h.session, "ledger", None), data["session_ids"])

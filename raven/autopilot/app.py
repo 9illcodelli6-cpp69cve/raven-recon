@@ -30,11 +30,11 @@ from ..security.show import one_line
 from ..security.untrusted import Watch, asks_about, request_text
 from .guard import AUTO, MANUAL, MODES, Audit, Guard
 from .hunt import Hunt, Options, Step
-from .rules import DEFAULT_MINUTES, DEFAULT_RATE, DEFAULT_REQUESTS, MAX_MINUTES, MAX_RATE, MAX_REQUESTS, Rules, both, with_policy
+from .rules import DEFAULT_MINUTES, DEFAULT_RATE, DEFAULT_REQUESTS, GRAPHQL, MAX_MINUTES, MAX_RATE, MAX_REQUESTS, Rules, both, with_policy
 from .saved import Saved, overview, tightening
 
 ASK_TIMEOUT = 1800                                  # then the hunt is put aside, to be resumed
-_MODE_KEYS = {"mode", "reviewed", "policy", "rate", "max_requests", "max_minutes", "intrusive", "deny_paths", "headers",
+_MODE_KEYS = {"mode", "reviewed", "policy", "rate", "max_requests", "max_minutes", "intrusive", "graphql_read", "deny_paths", "headers",
               "window", "respect_robots", "exclude"}
 _START_KEYS = {"urls", "import_text", "import_format", "headers", "identities", "session_all_hosts", "max_pages", "rounds",
                "subdomains", "sweep", "browser", "resume", "notify"}
@@ -177,7 +177,7 @@ def _guard_for(context, payload: Optional[dict] = None) -> Guard:
         max_requests=min(_number(payload, "max_requests", DEFAULT_REQUESTS), active._limits(context)["max_budget"], MAX_REQUESTS),
         max_minutes=_number(payload, "max_minutes", DEFAULT_MINUTES),
         reviewed=active._bool(payload, "reviewed"),
-        allow=("safe", "intrusive") if active._bool(payload, "intrusive") else ("safe",),
+        allow=("safe", *(risk for risk in ("intrusive", GRAPHQL) if active._bool(payload, risk))),
         deny_paths=tuple(active._strings(payload, "deny_paths", 500, 500)),
         headers=tuple(headers.items()), window=window, respect_robots=active._bool(payload, "respect_robots", True))
     policy = active._text(payload, "policy", 2_000_000)
@@ -339,7 +339,7 @@ def _start(payload: dict, context) -> dict:
 def _plan(payload: dict, rules: Rules, limits: dict):
     return active._common("hunt", {**{k: payload[k] for k in ("headers", "identities", "session_all_hosts") if k in payload},
                                    "rate": min(rules.rate, limits["max_rate"]), "budget": min(rules.max_requests, limits["max_budget"]),
-                                   "allow": [r for r in rules.allow if r != "safe"], "confirm_intrusive": True})
+                                   "allow": [r for r in rules.allow if r not in ("safe", GRAPHQL)], "confirm_intrusive": True})
 
 
 def _seeds(payload: dict) -> list:

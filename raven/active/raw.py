@@ -319,8 +319,11 @@ class RawSender:
     @contextlib.contextmanager
     def logins(self, reqs: list):
         """Claim the login attempts in ``reqs`` from the client's guard for the time of one send. The caller puts the answers
-        into the list this yields, in order; what has none was not sent. Raises ``LoginHeld``."""
+        into the list this yields, in order; what has none was not sent. Raises ``LoginHeld``, also for what ``client.vet`` refuses."""
         answers: list = []
+        why = self.client.vet(reqs) if self.client.vet is not None else ""
+        if why:
+            raise LoginHeld(why)
         ticket = self.client.logins.claim(reqs, self.client.stop)
         try:
             yield answers

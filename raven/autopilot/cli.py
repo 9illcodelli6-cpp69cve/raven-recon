@@ -25,9 +25,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from ..analysis import clean
+from . import nextsteps
 from .guard import AUTO, MANUAL, Audit, Guard
 from .hunt import Hunt, Options, Step
-from .rules import DEFAULT_MINUTES, MAX_PROFILE_CHARS, Rules, both, load_profile, looser, with_policy
+from .rules import DEFAULT_MINUTES, GRAPHQL, MAX_PROFILE_CHARS, Rules, both, load_profile, looser, with_policy
 
 FOLDER = "resume"                                   # below --out, readable by the owner only
 HELP = "recon, skills, checks and proof in one run: Manual asks before each step, Auto works alone inside your scope"
@@ -91,7 +92,7 @@ def rules_from(args) -> Rules:
 def _with_flags(rules: Rules, args) -> Rules:
     from ..active.cli import RISK_FLAGS
     change = {"reviewed": rules.reviewed or args.rules_reviewed,
-              "allow": tuple(dict.fromkeys((*rules.allow, *(RISK_FLAGS[a] for a in args.allow)))),
+              "allow": tuple(dict.fromkeys((*rules.allow, *({**RISK_FLAGS, "graphql-read": GRAPHQL}[a] for a in args.allow)))),
               "deny_paths": (*rules.deny_paths, *args.deny_path)}
     change.update({k: v for k, v in (("rate", args.rate), ("max_requests", args.budget), ("max_minutes", args.minutes)) if v is not None})
     policy = _read(args.policy, 2_000_000) if args.policy else ""
@@ -362,12 +363,17 @@ def _run(args, log, saved, made=None) -> int:
         if session is not None:
             session.oob.close()
     _across_runs(args, result, hunt, earlier, _enter)
+    if out and not args.dry_run:
+        nextsteps.place(result["next_steps"], out)
     state = guard.snapshot()
     report = to_markdown(result, state)
     data = {**result, "guard": state}
     text = json.dumps(data, indent=2, ensure_ascii=False, default=str)
     files = [(out / "report.md", report), (out / "result.json", text),
-             (out / "capsules.json", json.dumps(result["capsules"], indent=2, ensure_ascii=False))] if out else []
+             (out / "capsules.json", json.dumps(result["capsules"], indent=2, ensure_ascii=False)),
+             *((out / s["file"], s["request"]) for s in result["next_steps"] if s.get("file"))] if out else []
+    if out and any(s.get("file") for s in result["next_steps"]):
+        (out / nextsteps.FOLDER).mkdir(mode=0o700, exist_ok=True)
     for path, content in [*files, *((p, c) for p, c in ((args.json, text), (args.md, report)) if p)]:
         try:
             _write(path, content)
@@ -407,6 +413,10 @@ def _run(args, log, saved, made=None) -> int:
                 + (f" (stopped: {result['stopped']})" if result["stopped"] else ""), 500))
     for line in summary_lines(result):
         print(clean(line, 500))
+    for s in result["next_steps"][:3]:
+        print(clean(f"NEXT     {s['title']}: {'; '.join(s['could_show'][:1] or s.get('by_hand', [])[:1])}", 300))
+    if len(result["next_steps"]) > 3:
+        print(f"         and {len(result['next_steps']) - 3} more held for you, with the commands in the report")
     if out:
         print(f"written to {out}")
     return code

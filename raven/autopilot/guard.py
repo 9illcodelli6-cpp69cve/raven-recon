@@ -11,6 +11,8 @@ pinned sender and the raw sockets ask it as well), ``before`` is called by the c
 
 What Auto never does: write (POST, PUT, PATCH, DELETE), state-changing checks, leave the scope, work past its
 time, request or path limits, follow a link that looks destructive, or push on after a host starts to refuse.
+``judge`` decides by what a step says it will do. ``vet`` looks at each whole request that a step of Auto really sends:
+GET, HEAD and OPTIONS pass. One GraphQL query by POST passes too when the operator allowed it (``graphql_read``).
 Auto ends by itself when its time is over, the rules change, or the operator switches back to Manual.
 """
 from __future__ import annotations
@@ -28,11 +30,12 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 from urllib.parse import unquote, urlsplit
 
+from ..active.gqlread import OVERRIDES, asked_for, not_a_read, writes_by_get
 from ..active.http import READ_METHODS, StopScan, is_credential
 from ..active.pace import RESET, block_page, retry_after
 from ..scope import canonical_url, hostname, matches
 from ..security.redaction import redact
-from .rules import Rules, looser
+from .rules import GRAPHQL, Rules, looser
 
 MANUAL, AUTO = "manual", "auto"
 MODES = (MANUAL, AUTO)
@@ -46,6 +49,7 @@ MAX_ROBOTS_LINES, MAX_ROBOTS_RULES = 20_000, 5000
 MAX_DELAY = 60.0
 MAX_DECODES = 5                 # a path that is still encoded after this is refused
 REFUSED = frozenset({429, 503})
+ALONE = frozenset({"GET", "HEAD", "OPTIONS"})    # all that Auto sends by itself
 POSTING = frozenset({"smuggling.timing"})       # checks that send a POST although their risk class is not state_changing
 AGENTS = frozenset({"raven", "raven-recon", "ravenrecon", "raven-sec", "raven-sec-cli"})      # names in our User-Agent
 
@@ -333,6 +337,7 @@ class Guard:
         self._paused: Dict[str, str] = {}
         self._next: Dict[str, float] = {}
         self.requests = 0
+        self.queries = 0                        # GraphQL queries by POST that Auto sent
         self.held: List[dict] = []
         self._held_keys: set = set()
 
@@ -516,6 +521,25 @@ class Guard:
                 raise StopScan(f"request budget reached ({self.rules.max_requests})")
             self.requests += 1
 
+    def vet(self, reqs) -> str:
+        """Why these requests must not leave, when Auto alone let the running step through ("" = they may). Asked by every
+        sender with the whole request: whatever a check or a tool makes of its step, no write goes out."""
+        if not self._alone:
+            return ""
+        for req in reqs:
+            turned = next((v for k, v in req.headers if k.lower() in OVERRIDES and v.strip().upper() not in ALONE), "")
+            if req.method in ALONE and not turned and not writes_by_get(req):
+                continue
+            why = "a header or the address turns it into a write" if req.method in ALONE else not_a_read(req) if GRAPHQL in self.rules.allow \
+                else "Auto sends GET, HEAD and OPTIONS only"
+            u = urlsplit(req.url)
+            if why:
+                self.hold(f"{req.method} {u.netloc}{u.path}", f"not sent: {why}", urls=[req.url], risk="state_changing")
+                return f"held by Auto: {why}"
+            self.queries += 1
+            self.audit.write("graphql query", url=req.url, fields=asked_for(req))
+        return ""
+
     def ended(self) -> str:
         """Why a step that Auto let through must stop, for work that sends no request (DNS lookups)."""
         return self.check_time() or (self.reason or "Auto was switched off" if self._alone and not self.is_auto() else "")
@@ -574,7 +598,10 @@ class Guard:
             return "deny", late
         if not self.is_auto():
             return "ask", self.reason or "Manual"
-        if str(method).upper() not in READ_METHODS or risk == "state_changing" or POSTING & set(checks):
+        if risk == GRAPHQL:
+            if GRAPHQL not in self.rules.allow:
+                return "hold", "it sends GraphQL queries by POST: allow graphql-read, or start it yourself"
+        elif str(method).upper() not in READ_METHODS or risk == "state_changing" or POSTING & set(checks):
             return "hold", "it can change data on the target: yours to start"
         if risk not in self.rules.allow:
             return "hold", f"risk class {risk} was not allowed for Auto"
@@ -596,7 +623,7 @@ class Guard:
     def snapshot(self) -> dict:
         auto = self.is_auto()
         return {"mode": AUTO if auto else MANUAL, "reason": self.reason, "seconds_left": self.seconds_left if auto else 0,
-                "requests": self.requests, "max_requests": self.rules.max_requests, "paused": dict(self._paused),
+                "requests": self.requests, **({"graphql_queries": self.queries} if GRAPHQL in self.rules.allow else {}), "max_requests": self.rules.max_requests, "paused": dict(self._paused),
                 "held": len(self.held), "rules": self.rules.to_dict(), "blockers": self.rules.auto_blockers(),
                 "audit_error": self.audit.failed, "audit": {"lines": self.audit.count, "head": self.audit.head}}
 

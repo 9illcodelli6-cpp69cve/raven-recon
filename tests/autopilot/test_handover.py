@@ -13,6 +13,7 @@ from raven.active.seeds import parse
 from raven.active.session import ToolResult
 from raven.active.tools import apitest, discover
 from raven.active.tools.apitest import Api, located, run_api_tests
+from raven.autopilot import follow
 from raven.autopilot import rules as rules_module
 from raven.autopilot.hunt import _outcomes
 from raven.autopilot.report import signal_rows, summary_lines, to_markdown
@@ -207,6 +208,7 @@ def project_lab(bad=True, shared=False):
 def test_ownership_is_judged_again_at_the_end(only, monkeypatch, bad, shared):  # noqa: F811
     only(skill("idor", "has:two-accounts", tools="authz"), skill("more", tools="discover"))
     monkeypatch.setattr(registry.tools()["discover"], "run", lambda session, params: ToolResult(urls=[params["url"].split("/api")[0].rstrip("/") + "/api/projects"]))
+    monkeypatch.setattr(follow, "further", lambda *a: ())      # it would ask for the list above the object before the first replay
     lab = project_lab(bad, shared)
     out, _, _ = two_accounts(lab)
     first = [s for s in out["steps"] if s["title"].startswith("Replay")]

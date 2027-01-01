@@ -122,13 +122,14 @@ class Surface:
         self.given: set = set()                       # true for the whole run (operator input)
 
     # ── filling ──────────────────────────────────────────────────────────────
-    def add(self, req: Req) -> bool:
+    def add(self, req: Req, better: bool = False) -> bool:
         """Remember a request worth testing. True when it is new, or says more than the one that stood for its
-        endpoint (a header such as ``X-Tenant-Id``, without which the endpoint only answers 400)."""
+        endpoint (a header such as ``X-Tenant-Id``, without which the endpoint only answers 400). ``better``: it is for an
+        object that exists, the one before was not."""
         key = request_key(req)
         with self._lock:
             old = self.requests.get(key)
-            if old is not None and own_headers(req) > own_headers(old):
+            if old is not None and (better and own_headers(req) >= own_headers(old) or own_headers(req) > own_headers(old)):
                 self.requests[key] = req
                 self.richer.add(key)
                 return True
