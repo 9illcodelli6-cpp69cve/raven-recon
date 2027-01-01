@@ -358,6 +358,9 @@ class Hunt:
                 break
         self._judge_again()
         if self.opt.sweep:
+            self._sweep(only_serious=True)
+        self._long_lists()
+        if self.opt.sweep:
             self._sweep()
 
     def _start(self, targets: list, seeds: list) -> list:
@@ -936,12 +939,15 @@ class Hunt:
         elif name == "params":
             # Lists of the account first: what nobody documents (user_id, debug) is most telling there.
             mine = [r.url for r in self._of_the_account()]
-            for url in self._new(name, sorted(dict.fromkeys([*self._reads(surface.requests_with("has:params")), *mine]), key=lambda u: u not in mine), 5):
+            urls = self._one_per_path(sorted(dict.fromkeys([*self._reads(surface.requests_with("has:params")), *mine]), key=lambda u: u not in mine))
+            for path in self._new(name, urls, 5):
+                url = urls[path]
                 quota = max(LEAST_PARAMS, self._share(0.03))
                 if self.client.remaining - self._floor < LEAST_PARAMS:
                     self.result.not_tested.append(f"Hidden parameters of {_path(url)}: left out, the rest of the budget is for the checks")
                     continue
-                go(name, f"Look for hidden parameters of {_path(url)}", quota, urls=[url], url=url, max_requests=quota)
+                go(name, f"Look for hidden parameters of {_path(url)}", quota, urls=[url], url=url, names="likely", max_requests=quota,
+                   whose=request_key(Req(url)) not in self._replays)       # the replay has shown whose data it is
         elif name == "history":
             for host in dict.fromkeys(r.removeprefix("*.") for r in self.session.scope.include[:5]):
                 if re.fullmatch(r"[\d.]+|.*:.*|[^.]+", host):
@@ -1000,6 +1006,50 @@ class Hunt:
             self._authz(skills)
         elif name in OPERATOR_TOOLS:
             self.guard.hold(f"Tool {name}", "needs your data or a write: yours to start", skills=list(skills))
+
+    @staticmethod
+    def _one_per_path(urls: Iterable[str]) -> Dict[str, str]:
+        out: Dict[str, str] = {}
+        for url in urls:
+            out.setdefault(url.partition("?")[0], url)
+        return out
+
+    def _long_lists(self) -> None:
+        """The rest of the parameter names, for endpoints that had the short look: most of them find nothing, so the strong
+        checks come first."""
+        from ..active.session import ToolResult
+        module = registry.tools().get("params")
+        urls = self._one_per_path(self._reads(self.surface.requests.values()))
+        todo = [p for p in self._seen.get("params", ()) if p in urls]
+        while module is not None and todo and self.client.remaining >= LEAST_PARAMS:
+            with self._entire():
+                paths = self._new("params, the rest", sorted(todo), 5)
+                if not paths:
+                    return
+                some = [urls[p] for p in paths]
+
+                def work(some=some):
+                    out = ToolResult(data={})
+                    for url in some:
+                        try:
+                            got = module.run(self.session, coerce_params(module, {"url": url, "names": "rest", "whose": False, "max_requests": 100}))
+                        except StopScan as exc:
+                            got, self.session.partial = self.session.stopped_result(exc), lambda: out
+                            _join(out, got, url)
+                            raise
+                        except ValueError as exc:    # no usable answer there
+                            out.lines.append(f"{_path(url)}: {exc}")
+                            continue
+                        _join(out, got, url)
+                    return out
+
+                def take(got):
+                    self._found(got.findings)
+                    for url in got.urls:
+                        if not self.guard.refuses(url):
+                            self._add(Req(url))
+                self._step(f"Look for less usual hidden parameters of {len(some)} endpoint(s)", work, urls=some, requests=self._share(40 * len(some)),
+                           tags=("params",), why="The long list of names, after the short one.", take=take)
 
     def _closed(self, url: str) -> bool:
         """Nothing may be sent there, or its robots.txt is not read (in a dry run nothing is)."""
@@ -1254,8 +1304,10 @@ class Hunt:
         self._marks |= mine - theirs
 
     # ── checks ───────────────────────────────────────────────────────────────
-    def _scan(self, plan: Dict[tuple, set], who: Dict[str, set], label: str) -> None:
-        """One step per group of requests that get the same checks; host checks once per origin."""
+    def _scan(self, plan: Dict[tuple, set], who: Dict[str, set], label: str, together: bool = False) -> None:
+        """One step per group of requests that get the same checks; host checks once per origin. ``together``: one step, and
+        so one scan, for all groups of a risk class, each request with its own checks. Its breadth-first order then holds over
+        all of them, so that no request waits for the long tests of another. What is refused or gone keeps its step at the end."""
         from ..active.tools.crawl import dangerous
         known = registry.load()
         uses = {r["name"]: set(_csv(r["checks"])) for r in self._index()} if who else {}
@@ -1287,15 +1339,29 @@ class Hunt:
                 part = tuple(sorted(c for c in ids - host_ids if known[c].info.risk == risk))
                 if part:
                     groups.setdefault((part, req.state_changing, worth[key] < 0), []).append((key, req))
-        merged: Dict[tuple, list] = {}
-        for (base, _), settled in by_host.items():
-            merged.setdefault(tuple(sorted(settled)), []).append((set().union(*settled.values()), Req(base)))
-        jobs = [(ids, False, rows) for ids, rows in merged.items()]
-        jobs += [(ids, writes, [({(c, key) for c in ids}, req) for key, req in rows]) for (ids, writes, _), rows in groups.items()]
+        jobs: list = []                              # (check ids, writes, [(what it settles, request)], the checks per request)
+        if together:
+            parts: Dict[tuple, dict] = {}
+            for (base, risk), settled in by_host.items():
+                parts.setdefault((risk, False, False), {})[("GET", base, ())] = (set().union(*settled.values()), Req(base), tuple(settled))
+            for (ids, writes, refused), rows in groups.items():
+                part = parts.setdefault((known[ids[0]].info.risk, writes, refused), {})
+                for key, req in rows:
+                    had = part.get(key, (set(), req, ()))
+                    part[key] = (had[0] | {(c, key) for c in ids}, req, (*had[2], *ids))
+            for (_, writes, _), part in parts.items():
+                each = {key: frozenset(ids) for key, (_, _, ids) in part.items()}
+                jobs.append((tuple(sorted(set().union(*each.values()))), writes, [(marks, req) for marks, req, _ in part.values()], each))
+        else:
+            merged: Dict[tuple, list] = {}
+            for (base, _), settled in by_host.items():
+                merged.setdefault(tuple(sorted(settled)), []).append((set().union(*settled.values()), Req(base)))
+            jobs += [(ids, False, rows, None) for ids, rows in merged.items()]
+            jobs += [(ids, writes, [({(c, key) for c in ids}, req) for key, req in rows], None) for (ids, writes, _), rows in groups.items()]
         worst = {cid: RANK[c.info.severity] for cid, c in known.items()}
         value = lambda row: max((worth[k] for c, k in row[0] if k in worth), default=0.0) if row[1].url not in self._met else _value(row[1].url)  # noqa: E731
         jobs.sort(key=lambda j: (max(map(value, j[2])) < 0, known[j[0][0]].info.risk != "safe", -max(map(value, j[2])), min(worst[c] for c in j[0])))
-        for at, (ids, writes, rows) in enumerate(jobs):
+        for at, (ids, writes, rows, each) in enumerate(jobs):
             rows = [r for r in rows if not self._closed(r[1].url)]       # one host paused meanwhile must not close the others
             if not rows:
                 continue
@@ -1306,8 +1372,8 @@ class Hunt:
             tags = {t for c in ids for t in known[c].info.tags}
             marks = set().union(*(m for m, _ in rows))
 
-            def work(ids=ids, reqs=reqs):
-                return _Telling(self, ScanOptions(checks=ids, workers=self.opt.workers, oob_wait=self.opt.oob_wait, known=self._known())).run(reqs)
+            def work(ids=ids, reqs=reqs, each=each):
+                return _Telling(self, ScanOptions(checks=ids, workers=self.opt.workers, oob_wait=self.opt.oob_wait, known=self._known(), wanted=each)).run(reqs)
 
             def take(report, ids=ids, names=names, marks=marks, rows=rows):
                 if not hasattr(report, "signals"):
@@ -1321,13 +1387,17 @@ class Hunt:
                     self._ran.setdefault(name, set()).update(uses.get(name, set()) & set(ids))
                 self._settle(report, rows)
             shown = ", ".join(ids[:6]) + (f" and {len(ids) - 6} more" if len(ids) > 6 else "")
-            title = f"{label}: {shown} on {len(reqs)} request(s)"
+            title, why = f"{label}: {shown} on {len(reqs)} request(s)", ""
+            if each is not None:
+                title = f"{label}: {len(ids)} check(s) on {len(reqs)} request(s)" + (", which were refused or gone" if value(rows[0]) < 0 else "")
+                why = f"{'These requests may write. ' if writes else 'Reads only. ' if risk == 'safe' else f'Risk class {risk}. '}What no earlier step ran: {_classes(ids)}. " \
+                      "Every request gets the quick checks before any gets the long ones."
             try:
                 with self._entire():
                     self._claim(self._tested, marks)
                     for pair in marks:
                         self._why.setdefault(pair, "the step was declined, held or did not finish")
-                    self._step(title, work, urls=[r.url for r in reqs], risk=risk, checks=ids, tags=tags, skills=names,
+                    self._step(title, work, why=why, urls=[r.url for r in reqs], risk=risk, checks=ids, tags=tags, skills=names,
                                requests=self.client.remaining, take=take)
             except StopScan as exc:
                 self.result.not_tested.append(f"{title}: not finished, {exc}"[:400])
@@ -1404,18 +1474,15 @@ class Hunt:
         from ..claude import skills
         return skills.index()
 
-    def _sweep(self) -> None:
+    def _sweep(self, only_serious: bool = False) -> None:
         """Whatever the run may use, on every request it has not been used on."""
         self._meet()
         infos = [c.info for c in registry.load().values() if self._may(c.info)]
-        for label, wanted in (                       # the budget may end in between
-                ("Sweep, one look at each", lambda i: i.scope == "request" and RANK[i.severity] <= 2),       # sent once per request, not once per input
-                ("Sweep, the worst first", lambda i: RANK[i.severity] == 0),
-                ("Sweep", lambda i: RANK[i.severity] <= 1 or i.id == "exposure.files"),
-                ("Sweep, lesser checks", lambda i: True)):
+        for label, wanted in (("Sweep", lambda i: RANK[i.severity] <= 1 or i.scope == "request" and RANK[i.severity] <= 2 or i.id == "exposure.files"),
+                              ("Sweep, lesser checks", lambda i: True))[:1 if only_serious else 2]:      # two questions in Manual; the scanner orders what is in each
             ids = [i.id for i in infos if wanted(i)]
             self._scan({key: left for key in list(self.surface.requests)
-                        if (left := {cid for cid in ids if (cid, key) not in self._tested})}, {}, label)
+                        if (left := {cid for cid in ids if (cid, key) not in self._tested})}, {}, label, together=True)
 
     # ── proof ────────────────────────────────────────────────────────────────
     def _prove(self) -> None:
@@ -1574,6 +1641,7 @@ class Hunt:
             row = f.to_dict()
             row["proof"] = self._proof.get(f.key()) or {"verdict": "not_run", "reason": "found by a tool or not reached: confirm by hand"}
             res.findings.append(row)
+        self._review_writes()
         rank = {"high": 0, "medium": 1, "low": 2}
         res.signals = sorted(self._signals.values(), key=lambda s: (not serious(s), rank.get(s.get("severity"), 3)))[:500]
         try:
@@ -1606,16 +1674,29 @@ class Hunt:
         res.requests_sent = min(self._sent_before + self.client.sent, self.guard.requests - self._others)      # the client counts a refused one, too
         self.guard.audit.write("end", findings=len(res.findings), requests=res.requests_sent, stopped=res.stopped)
 
-    def _next_steps(self) -> list:
-        """Requests that were not sent because they may write, and what else was held, with the commands that test them."""
+    def _writes(self) -> list:
+        """Requests that were not sent because they may write."""
         sent = {key for cid, key in self._tested if isinstance(key, tuple) and (cid, key) not in self._why}
-        writes = [r for key, r in self.surface.requests.items() if r.state_changing and key not in sent and not self.guard.refuses(r.url)]
+        return [r for key, r in self.surface.requests.items() if r.state_changing and key not in sent and not self.guard.refuses(r.url)]
+
+    def _review_writes(self) -> None:
+        """What the requests that were held back say by themselves: a price, an amount, a short code (``logic.*`` signals). The
+        scanner sees only those it is given."""
+        observer = PassiveObserver()
+        for req in self._writes():
+            observer.review(req, None, "has:session" in self.surface.given)
+        for row in observer.signals():
+            self._signal(row)
+
+    def _next_steps(self) -> list:
+        """What was not sent because it may write, and what else was held, with the commands that test it."""
         worth = self._worth(self.surface.requests)
         reads = [r.url for key, r in sorted(self.surface.requests.items(), key=lambda kr: -worth.get(kr[0], 0))
                  if r.method == "GET" and worth.get(key, 0) >= 0 and self._reads([r])]
         checks = registry.load()
-        return nextsteps.build(self.result.held, writes, [u for u in reads if "?" in u] or reads, self.session, self.guard.rules, self._ledger, self._form_at,
-                               self._hide, lambda cid: checks[cid].info.title if cid in checks else cid)
+        return nextsteps.build(self.result.held, self._writes(), [u for u in reads if "?" in u] or reads, self.session, self.guard.rules, self._ledger, self._form_at,
+                               self._hide, lambda cid: checks[cid].info.title if cid in checks else cid,
+                               [s for s in self._signals.values() if str(s.get("kind")).startswith("logic.")])
 
     def _endpoints(self) -> dict:
         """Requests that were found but on which no check of their own came to a result, and those that were tried as one
@@ -1818,6 +1899,18 @@ def _turn(tool: str) -> int:
 
 def _csv(value: str) -> List[str]:
     return [v.strip() for v in str(value or "").split(",") if v.strip()]
+
+
+def _join(out, got, url: str) -> None:
+    out.findings += got.findings
+    out.urls += got.urls
+    out.lines += [f"{_path(url)}: {line}" for line in got.lines[:1]]
+
+
+def _classes(ids: Iterable[str]) -> str:
+    """``sqli (2), xss (4), host``: what a long list of checks looks for."""
+    kinds = Counter(i.partition(".")[0] for i in ids)
+    return ", ".join(f"{k} ({n})" if n > 1 else k for k, n in kinds.items())
 
 
 def _host(url: str) -> str:

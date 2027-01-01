@@ -16,7 +16,8 @@ When something is a finding
       fields that differ between A and the other account on a page without ids (``/me``);
     * an id of A in the request;
     * a collection in the same capture (``/orders``) that lists the object for A and not for
-      the other identity (or refuses an anonymous caller).
+      the other identity (or refuses an anonymous caller): an entry of a JSON list, or a link of an
+      HTML one to an object that no answer named to the other identity.
 
     * a captured route that refuses the same object to the same identity.
 
@@ -42,7 +43,8 @@ Objects
     Every answer is read for ids (``IdLedger``). An object that only A's lists show, and that the capture never opened, is
     opened as A and then replayed like a captured one (at most twelve routes). Ids that only B was given are
     what A asks for (swap), and what is mixed with A's in nested requests: B's own project with A's invoice, A's project
-    with B's own invoice, wherever the ids stand (path, query, header, body).
+    with B's own invoice, wherever the ids stand (path, query, header, body). Where no answer gave B such an id, one of
+    ``other_ids`` with the same shape is taken.
 
 Traffic
     Only ids you supplied, that occur in the capture or that an account was given by an answer are requested, plus one
@@ -55,8 +57,8 @@ Traffic
 
 Writes (POST, PUT, PATCH, and GETs whose name or ``action`` parameter says so) need
 ``include_writes`` and the state_changing permission, and are replayed only when they address an
-object of A or an admin path. DELETE, destructive actions, payments, messages to people, logout,
-login and token-refresh requests are never replayed. GraphQL queries count as reads. A captured write whose object is gone is
+object of A or an admin path. DELETE, destructive actions, payments, messages to people (a forgotten
+password and a newsletter included), logout, login and token-refresh requests are never replayed. GraphQL queries count as reads. A captured write whose object is gone is
 aimed at an object that only A was given, with the values that object has now, so that it changes nothing.
 
 ``prove_writes`` (by hand only) settles whether an accepted write took effect: B writes a marker into one free-text field
@@ -86,7 +88,7 @@ from ...security.redaction import redact, register_secret
 from .. import csrf_swap as csrf
 from ..compare import normalise, similarity
 from ..http import CREDENTIAL_HEADERS, Req, Resp, StopScan
-from ..idledger import _is_id_field, noun
+from ..idledger import _is_id_field, noun, page_links
 from ..login import Identity, _pairs
 from ..model import Finding
 from ..session import Param, Session, ToolResult, asks_for_login
@@ -121,6 +123,8 @@ _WRITE_PATH = re.compile(r"/(?:delete|remove|destroy|deactivate|disable|unsubscr
 # Replaying these would destroy A's data, move money or reach other people, whoever sends it.
 _NEVER_PATH = re.compile(r"/(?:delete|remove|destroy|deactivate|purge|wipe|pay|payments?|charge|refund|transfers?|withdraw(?:al)?s?|"
                          r"payouts?|checkout|purchase|send|invite|invitations?|notify)(?:[-_/.]|$)", re.I)
+# Writes that send mail to somebody, or lock an account out: a forgotten password, a newsletter. Reading such a page is harmless.
+_MAIL_PATH = re.compile(r"/(?:forgot(?:ten)?(?:[-_]?passw\w{0,5})?|recover(?:y)?|reset[-_]?passw\w{0,5}|passw\w{0,5}[-_/]?reset|newsletters?|subscribe)(?:[-_/.]|$)", re.I)
 _ACTION_PARAMS = frozenset({"action", "act", "do", "op", "operation", "cmd", "command", "method", "task"})
 _ACTION_VALUE = re.compile(r"(?:^|[-_ ])(?:delete|del|remove|destroy|deactivate|disable|unsubscribe|cancel|reset|purge|update|save|"
                            r"add|create|edit|set|pay|send|approve|put|patch|post)", re.I)
@@ -471,6 +475,7 @@ class View:
     paths: dict = field(default_factory=dict)
     listed: set = field(default_factory=set)
     public: bool = False
+    links: set = field(default_factory=set)         # addresses an HTML page links to, as written
     n: int = 0                       # how many requests the run had sent when this answer came
 
     @property
@@ -561,6 +566,7 @@ def look(resp: Resp) -> View:
     except (JsonDiffError, RecursionError):
         chunks = [" ".join(c.split()) for c in re.split(r"<[^<>]{0,2000}>|[\r\n]+", _without_scripts(view.text))]
         view.leaves = {c[:500]: {""} for c in chunks if c}
+        view.links = set(page_links(view.text))
         head = view.text[:20_000].lower()
         if re.search(r"type=[\"']?password", head) and re.search(r"<(?:title|h1|h2)[^>]{0,200}>[^<]{0,80}(?:log|sign) ?in", head):
             view.kind = "login"
@@ -587,7 +593,7 @@ def alike(a: View, b: View) -> float:
 def _common(a: View, b: View) -> View:
     """``a`` reduced to what ``b`` has too (two answers to the same request)."""
     return View(a.resp, a.kind, a.doc, a.is_json, {v: k for v, k in a.leaves.items() if v in b.leaves},
-                {p: v for p, v in a.paths.items() if b.paths.get(p) == v}, a.listed & b.listed, a.public)
+                {p: v for p, v in a.paths.items() if b.paths.get(p) == v}, a.listed & b.listed, a.public, a.links & b.links)
 
 
 def private_kinds(view: View, values: set) -> tuple:
@@ -763,7 +769,7 @@ class Matrix:
             return "login, logout or token request"
         if r.method == "DELETE" or write and self._overridden(r):
             return "DELETE is never replayed"
-        if (write or _WRITE_PATH.search(path)) and _NEVER_PATH.search(path) and self.writes:
+        if self.writes and ((write or _WRITE_PATH.search(path)) and _NEVER_PATH.search(path) or write and _MAIL_PATH.search(path)):
             return "destroys data, moves money or contacts people (test it by hand)"
         if (write or _WRITE_PATH.search(path)) and not self.writes:
             return "may change data (include_writes plus the state_changing permission)"
@@ -1198,22 +1204,42 @@ class Matrix:
     def _seen_by(row: Row, label: str) -> Optional[View]:
         return row.ref if label == OWNER else row.views.get(label)
 
+    @staticmethod
+    def _listed(row: Row, view: View) -> set:
+        """Ids of the objects that the list ``view`` names: entries of a JSON list, or in HTML what it links to right below its
+        own address (``/orders/1001`` on ``/orders``)."""
+        if view.is_json or not view.links:
+            return view.listed
+        here, out = urlsplit(row.req.url), set()
+        below = _path(row.req) + "/"
+        for link in view.links:
+            try:
+                u = urlsplit(urljoin(row.req.url, link))
+            except ValueError:
+                continue
+            oid = unquote(u.path[len(below):].partition("/")[0])
+            if (u.scheme, u.netloc) == (here.scheme, here.netloc) and u.path.startswith(below) and _is_object_id(oid):
+                out.add(oid)
+        return out
+
     def _collection(self, req: Req, attacker: str, victim: str = OWNER) -> bool:
         """The victim's own list holds the object of ``req`` and the attacker's list does not."""
         for row, oid in self._parents(req):
             got, theirs = self._seen_by(row, attacker), self._seen_by(row, victim)
-            if got is None or theirs is None or oid not in theirs.listed:
+            if got is None or theirs is None or oid not in (held := self._listed(row, theirs)):
                 continue
             if attacker == ANON:
                 return got.kind in ("denied", "login", "soft-denied")
-            # Overlapping lists mean shared or paged data: no proof of ownership.
-            return got.ok and not got.listed & theirs.listed
+            # Overlapping lists mean shared or paged data: no proof of ownership. A page also links to what it recommends, so
+            # no other answer may have named the object to the attacker either.
+            return got.ok and not self._listed(row, got) & held and (theirs.is_json or not any(
+                self.ledger.given(attacker, noun(s.name), oid) for s in object_ids(req) if s.value == oid))
         return False
 
     def _entitled(self, req: Req, attacker: str, own: Iterable[str] = ()) -> bool:
         """The attacker's own list shows the object, so the application shares it on purpose
         (a list that leaks everything is reported as its own endpoint). ``own``: ids it put there itself."""
-        return any((view := self._seen_by(row, attacker)) is not None and oid in view.listed and oid not in own
+        return any((view := self._seen_by(row, attacker)) is not None and oid in self._listed(row, view) and oid not in own
                    for row, oid in self._parents(req))
 
     def _refused_elsewhere(self, req: Req, attacker: str) -> bool:
@@ -1501,6 +1527,14 @@ class Matrix:
 
     # -- nested objects: one id of each account -----------------------------------
 
+    def _named_for(self, slot: Slot, taken: set) -> str:
+        """The id in ``other_ids`` that fits ``slot``: the same shape, no other kind of object as far as an answer told, the
+        nearest number first (ids of one table lie together). A wrong guess ends with a 404."""
+        like = [o for o in self.supplied_other - taken if id_kind(o) == id_kind(slot.value)
+                and not any(k.noun != noun(slot.name) for who in self.people for k in self.ledger.owned_only(who) if k.value == o)]
+        near = lambda o: abs(int(o) - int(slot.value)) if o.isdigit() and slot.value.isdigit() else 0  # noqa: E731
+        return min(like, key=lambda o: (abs(len(o) - len(slot.value)), near(o), o), default="")
+
     def mixes(self, req: Req, label: str) -> list:
         """``[(request, control, foreign ids, label's ids), ...]``, at most four: the ids of ``req`` with some of
         them replaced by ``label``'s own. First its own parents around A's object, then A's parents around its own
@@ -1509,6 +1543,9 @@ class Matrix:
         values, own = [s.value for s in objects], self._typed(label, objects)
         if len(values) < 2:
             return out
+        for s in objects:                            # no answer gave it one: what the tester named for the other account
+            if s.value not in own and (o := self._named_for(s, {*own.values(), *values})):
+                own[s.value] = o
         last = values[-1]
         for swap in ({v: own[v] for v in values[:-1] if v in own}, {v: own[v] for v in (last,) if v in own},
                      *({v: own[v]} for v in values[:-1] if v in own)):

@@ -19,7 +19,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from itertools import islice, zip_longest
-from typing import Iterable, Iterator, Optional
+from typing import Iterable, Iterator, Mapping, Optional
 from urllib.parse import urlsplit
 
 from ..analysis import family
@@ -44,6 +44,7 @@ STAGES = (("xss.reflected", "sqli.error", "xss.dom_params"),
            "xss.path_echo", "lfi.normalisation"),
           ("sqli.",), ("exposure.files",))
 RARE = ("ldapi.", "xpathi.", "esi.")        # few targets have what these look for
+LAST = len(STAGES) + 5                      # the lists of ``stages``: one look at each, critical, high, lesser, unsafe or rare, exclusive
 
 
 @dataclass
@@ -57,6 +58,7 @@ class ScanOptions:
     max_points: int = 40                # per request
     oob_wait: float = 10.0
     known: Optional[Coverage] = None    # an earlier run: what was clean there is not sent again
+    wanted: Optional[Mapping] = None    # request key -> ids of the checks it gets, a host: ("GET", origin, ()); None: all of them
 
 
 @dataclass
@@ -222,15 +224,22 @@ def merge_findings(findings: Iterable[Finding]) -> list:
 
 
 def stages(checks: Iterable[Check]) -> list:
-    """``checks`` in the order they are run: lists that each go over all targets before the next one starts."""
+    """``checks`` in the order they are run: lists that each go over all targets before the next one starts. What is sent once
+    per request comes early, and of the long tail the severe ones first: one class on every input tells more than all on a few."""
     def stage(check):
         i = check.info
-        named = next((n for n, ids in enumerate(STAGES) if i.id.startswith(ids)), None)
         if i.exclusive:
-            return len(STAGES) + 2
-        return named if named is not None and i.risk == "safe" else len(STAGES) + (i.risk != "safe" or i.id.startswith(RARE))
+            return LAST
+        if i.risk != "safe" or i.id.startswith(RARE):
+            return LAST - 1
+        named = next((n for n, ids in enumerate(STAGES) if i.id.startswith(ids)), None)
+        if named is not None:
+            return named + (named > 0)
+        if i.scope == "request" and i.severity in ("medium", "high", "critical"):
+            return 1
+        return len(STAGES) + {"critical": 1, "high": 2}.get(i.severity, 3)
 
-    out = [[] for _ in range(len(STAGES) + 3)]
+    out = [[] for _ in range(LAST + 1)]
     for check in sorted(checks, key=lambda c: (-SEVERITIES.index(c.info.severity), c.info.id)):
         out[stage(check)].append(check)
     return out
@@ -342,10 +351,15 @@ class Scanner:
         t.normal = Normal(t.base, t.req.url)    # again each time: a session can end during the scan
 
     def _all_of(self, t: _Target, outcome: str, reason: str) -> None:
-        self._coverage.fill(self._ids("request", "point"), [t.place(ANY)], outcome, reason)
+        self._coverage.fill(self._ids(t, "request", "point"), [t.place(ANY)], outcome, reason)
 
-    def _ids(self, *scopes: str) -> list:
-        return [c.info.id for c in self._checks if c.info.scope in scopes]
+    def _ids(self, t: _Target, *scopes: str) -> list:
+        return [c.info.id for c in self._for(t, self._checks) if c.info.scope in scopes]
+
+    def _for(self, t: _Target, checks: list) -> list:
+        """Those of ``checks`` that the caller wants on ``t``."""
+        wanted = self.options.wanted
+        return checks if wanted is None or not checks else [c for c in checks if c.info.id in wanted.get(t.key, ())]
 
     # ── what to run, in which order ──────────────────────────────────────────
     def _points(self, t: _Target) -> list:
@@ -368,7 +382,7 @@ class Scanner:
             over = [p.label() for p in (*found[most:], *found.cut)]
             if found.unlisted:
                 over.append("(more inputs than were listed)")
-            self._coverage.fill(self._ids("point"), map(t.place, over), "cut", f"over the limit of {most} inputs per request")
+            self._coverage.fill(self._ids(t, "point"), map(t.place, over), "cut", f"over the limit of {most} inputs per request")
         return t.points
 
     def _units(self, targets: list, hosts: list, order: list) -> Iterator[tuple]:
@@ -379,22 +393,23 @@ class Scanner:
             for checks in order:
                 by = {s: [c for c in checks if c.info.scope == s] for s in ("host", "request", "point")}
                 if by["host"] and not repeated:
-                    yield from ((h, None, by["host"]) for h in hosts)
+                    yield from ((h, None, mine) for h in hosts if (mine := self._for(h, by["host"])))
                 alive, turn = targets, 0
                 while alive:
                     more = []
                     for t in alive:
-                        if turn == 0 and by["request"] and not repeated:
-                            yield t, None, by["request"]
+                        if turn == 0 and not repeated and (mine := self._for(t, by["request"])):
+                            yield t, None, mine
                         if t.first is None:
                             self._points(t)
-                        numbers = (t.again if repeated else t.first) if by["point"] else []
+                        mine = self._for(t, by["point"])
+                        numbers = (t.again if repeated else t.first) if mine else []
                         if turn < len(numbers):
-                            yield t, numbers[turn], by["point"]
+                            yield t, numbers[turn], mine
                             more.append(t)
                     alive, turn = more, turn + 1
         # The passive analyzers want every page, also one that no check had a use for.
-        yield from ((t, None, []) for t in targets if not t.normal and not t.dead)
+        yield from ((t, None, []) for t in targets if not t.normal and not t.dead and (self.options.wanted is None or self._for(t, self._checks)))
 
     def _where(self, unit: tuple) -> tuple:
         t, number, _ = unit
@@ -609,19 +624,20 @@ class Scanner:
 
     def _fill(self, targets: list, hosts: list, reason: str) -> None:
         """A cell for everything that the end of the scan left undone."""
-        cov, inputs = self._coverage, self._ids("point")
+        cov = self._coverage
         for t, number, checks in (u for part in self._later for u in part):     # not looked at again: still what it was
             _, where = self._where((t, number, checks))
             self._reuse(where, {c: self.options.known.settled(c.info.id, where) for c in checks if not cov.get(c.info.id, where)})
             t.points = []
-        cov.fill(self._ids("host"), [h.place(HOST) for h in hosts], "cut", reason)
+        for h in hosts:
+            cov.fill(self._ids(h, "host"), [h.place(HOST)], "cut", reason)
         for t in targets:
             if t.normal is None:
                 if not t.dead:
                     self._all_of(t, "cut", reason)
                 continue
-            cov.fill(self._ids("request"), [t.place(REQUEST)], "cut", reason)
-            cov.fill(inputs, [t.place(p.label()) for p in self._points(t)], "cut", reason)
+            cov.fill(self._ids(t, "request"), [t.place(REQUEST)], "cut", reason)
+            cov.fill(self._ids(t, "point"), [t.place(p.label()) for p in self._points(t)], "cut", reason)
             t.points = []
         blind = {c.info.id for c in self._checks if c.info.needs_oob}       # nobody waited for their callbacks
         for check, where in [(c, w) for c, w, m in cov.rows() if c in blind and m.outcome == "clean"] if blind else ():

@@ -12,9 +12,11 @@ from ``wordlist`` or, without one, the built-in list, then snake/camel/kebab var
 action ("delete", "logout") are left out unless state_changing is allowed. Header and cookie runs add a random
 cache-busting query parameter so that a shared cache never stores a probed page for others.
 
-Requests: up to 12 to learn the endpoint, one per group of up to 100 names (one per name if the endpoint rejects
-unknown parameters), then per reacting name about 2*log2(group) to isolate and 3 to 6 to verify. ``max_requests``
-(default 400) is a hard cap on all of it; hitting it returns the results so far.
+Requests: 6 to 12 to learn the endpoint, one per group of up to 100 names (one per name if the endpoint rejects
+unknown parameters), two more for typed values, then per reacting name about 2*log2(group) to isolate and 3 to 6 to verify. ``max_requests``
+(default 400) is a hard cap on all of it; hitting it returns the results so far. ``names`` = ``likely`` is the short
+look, about 10 requests where nothing is found: the page's own names, those met most often and every debug switch.
+``rest`` are the others, for a second run.
 
 Names that say whose data is wanted (``user_id``, ``account_id``, ``tenant_id``, ``X-User-Id``) ignore a random text, so
 they are also tried with an id of your other test account: one you give (``other_ids``), one from its token, or one that
@@ -30,6 +32,7 @@ import re
 import string
 from collections import deque
 from dataclasses import dataclass
+from typing import Optional
 from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
 from ...analyzers.param_miner import Param as SeenParam, classify_param
@@ -53,11 +56,15 @@ PARAMS = (
     Param("body_format", "Where the names go", kind="choice", default="query", choices=WHERE),
     Param("body", "Base request body the names are added to", kind="text"),
     Param("wordlist", "Own list of names, one per line (replaces the built-in list)", kind="text", file=True),
+    Param("names", "Which built-in names: all, only the likely ones (a short look), or the rest of them", kind="choice", default="all",
+          choices=("all", "likely", "rest")),
     Param("max_requests", "Hard cap on requests", kind="int", default=400),
     Param("other_ids", "Ids of your other test account, tried in names such as user_id (needs --identity)", kind="list"),
+    Param("whose", "Try names such as user_id with an id of the other account", kind="bool", default=True),
 )
 
-GROUP = {"query": 80, "form": 100, "json": 100, "header": 30, "cookie": 40}        # names per request
+LIKELY = 60                      # of the built-in names, which are sorted by how often they are met
+GROUP = {"query": 90, "form": 100, "json": 100, "header": 30, "cookie": 40}        # names per request
 CHARS = {"query": 2000, "form": 6000, "json": 6000, "header": 3000, "cookie": 2500}
 MAX_WORDS = 20_000
 MAX_PAGE_WORDS = 800
@@ -353,9 +360,12 @@ class _Miner:
         resp, unique = self._fetch(with_params(self.req, self.where, [*pairs, *pads]), sent)
         return _Probe(resp, list(pairs), pads, unique)
 
-    def calibrate(self, first: bool = True) -> None:
+    def calibrate(self, first: bool = True, seen: Optional[Resp] = None) -> None:
+        """``seen``: an answer to the unchanged request that the caller has already."""
+        full = None
         if first:
-            plain = [_Probe(r, [], [], u) for r, u in (self._fetch(self.req) for _ in range(2))]
+            plain = [_Probe(seen, [], [], [])] if seen else []
+            plain += [_Probe(r, [], [], u) for r, u in (self._fetch(self.req) for _ in range(2 - len(plain)))]
             one, ref = self.probe([], 1), _Control()
             for p in plain:
                 ref.learn(p)
@@ -364,15 +374,19 @@ class _Miner:
             self.strict = bool({"status", "content_type"} & set(diff)) or (
                 bool(ref.stable) and kept < 0.5 and not any(v in one.haystack for v in one.values))
             self.size = 1 if self.strict else self.size
+            full = one if self.size == 1 else None
             while self.size > 1:
                 try:
-                    if self.probe([]).resp.status == one.resp.status:
+                    full = self.probe([])
+                    if full.resp.status == one.resp.status:
                         break
                 except _NoAnswer:
                     pass
-                self.size, self.chars = self.size // 3 or 1, max(self.chars // 3, 200)
+                self.size, self.chars, full = self.size // 3 or 1, max(self.chars // 3, 200), None
         self.control = _Control()
-        for _ in range(3):
+        for p in filter(None, [full]):
+            self.control.learn(p)
+        for _ in range(2 if full else 3):
             self.control.learn(self.probe([]))
 
     def _twins(self, pairs):
@@ -531,8 +545,8 @@ def _follow_up(row: dict) -> str:
     return "; ".join(list(dict.fromkeys(todo))[:3]) or "add it to the request and scan that request"
 
 
-def mine(session, req: Req, words, where: str = "query", max_requests: int = 400) -> dict:
-    """Test ``words`` as parameter names of ``req``. Reusable core of the tool.
+def mine(session, req: Req, words, where: str = "query", max_requests: int = 400, seen: Optional[Resp] = None) -> dict:
+    """Test ``words`` as parameter names of ``req``. Reusable core of the tool. ``seen``: an answer to ``req`` itself, if there is one.
 
     Returns a dict: ``params`` (one row per confirmed name; the private keys ``_req``/``_resp`` hold the proof),
     ``baseline_status``, ``strict``, ``group``, ``tested``, ``untested``, ``requests``, ``stopped``, ``notes``.
@@ -576,17 +590,19 @@ def mine(session, req: Req, words, where: str = "query", max_requests: int = 400
         return _result(req.url, req.method, summary())
     session.partial = so_far
     try:
-        m.calibrate()
+        m.calibrate(seen=seen)
     except (_Halt, _NoAnswer) as exc:
         m.stopped = str(exc) or "the target does not answer"
     else:
         lost = m.left = m.run(names, lambda n: fresh_value())
         switches = [n for n in names if _SWITCH.search(_snake(n))]
-        numbers = [n for n in names if _NUMBER.search(_snake(n)) and n not in switches]
-        for subset, value in ((switches, 1), (switches, "true" if where != "json" else True), (numbers, 2)):
+        is_switch = set(switches)
+        numbers = [n for n in names if _NUMBER.search(_snake(n)) and n not in is_switch]
+        true = "true" if where != "json" else True
+        for subset, value, told in (((*switches, *numbers), lambda n: 1 if n in is_switch else 2, "1 and 2"), (switches, lambda n: true, "true")):
             todo = [n for n in subset if all(r["kind"] == "reflected" for r in m.found.get(n, {"reasons": []})["reasons"])]
-            if todo and not m.stopped and m.run(todo, lambda n, v=value: v):
-                m.notes.append(f"typed values ({value}) were not tried on every name")
+            if todo and not m.stopped and m.run(todo, value):
+                m.notes.append(f"typed values ({told}) were not tried on every name")
     return summary()
 
 
@@ -622,13 +638,17 @@ def page_words(resp: Resp, url: str = "") -> list:
     return list(dict.fromkeys([*out, *(s.word for s in stats)]))[:MAX_PAGE_WORDS]
 
 
-def candidate_words(where: str, page=(), custom: str = "") -> list:
-    """Page names, then the operator's or the built-in list, then style variants of names with several parts."""
+def candidate_words(where: str, page=(), custom: str = "", names: str = "all") -> list:
+    """Page names, then the operator's or the built-in list, then style variants of names with several parts. ``names``: which
+    part of the built-in list, ``likely`` or ``rest`` (that one without the names of the page)."""
     from .. import wordlists
     if custom.strip():
         base = [w for w in (ln.strip() for ln in custom.splitlines()) if w and not w.startswith("#")]
     else:
-        base = wordlists.headers() if where == "header" else wordlists.params()
+        base = list(wordlists.headers() if where == "header" else wordlists.params())
+        if names != "all":
+            likely = {*base[:LIKELY], *(w for w in base if _SWITCH.search(_snake(w)))}
+            base, page = ([w for w in base if w in likely], page) if names == "likely" else ([w for w in base if w not in likely], ())
     if where == "header":
         return list(dict.fromkeys(base))                     # case-insensitive, no styles
     words = [*page, *base]
@@ -777,10 +797,12 @@ def run(session, params: dict) -> ToolResult:
     first = session.send(req if method == "GET" else Req(url))
     if first.blocked:
         raise ValueError(f"{url}: {first.error}")
-    words = candidate_words(where, page_words(first, url) if first.ok else (), params["wordlist"] or "")
-    whose = override(session, req, where, words, params["other_ids"] or (), params["max_requests"] // 3)
+    words = candidate_words(where, page_words(first, url) if first.ok else (), params["wordlist"] or "", params.get("names") or "all")
+    whose = override(session, req, where, words, params["other_ids"] or (), params["max_requests"] // 3) if params.get("whose", True) \
+        else {"rows": [], "findings": [], "requests": 0, "notes": []}
+    seen = first if method == "GET" and where == "query" and first.ok and first.status != 429 else None
     try:
-        result = mine(session, req, words, where, max(1, params["max_requests"] - 1 - whose["requests"]))
+        result = mine(session, req, words, where, max(1, params["max_requests"] - 1 - whose["requests"]), seen)
     except StopScan:
         rest = session.partial                               # the other account's ids were tried before: keep what they showed
         session.partial = lambda: _with_override(rest(), whose) if rest else ToolResult(findings=whose["findings"])

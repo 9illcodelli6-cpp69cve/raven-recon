@@ -37,7 +37,7 @@ def test_segments_and_ids():
 
 def test_routes_exist_and_only_the_token_helper_is_used():
     routes = set(re.findall(r"/api/[\w/-]*", JS))
-    assert routes == {"/api/jobs/", "/api/v7/active/jobs/", *("/api/v7/autopilot/" + r for r in ("status", "mode", "start", "decide", "resume-host"))}
+    assert routes == {"/api/jobs/", "/api/v7/active/jobs/", *("/api/v7/autopilot/" + r for r in ("status", "mode", "start", "decide", "resume-host", "tighten"))}
     for word in ("RAVEN_TOKEN", "fetch(", "XMLHttpRequest", "localStorage", "sessionStorage", "document.cookie", "window.", "sendBeacon",
                  "location.", "console."):
         assert word not in JS, word
@@ -134,7 +134,7 @@ const open=async()=>{$('navAutopilot').click();await tick();};
 def run_page(scenario, status=None, tmp=None):
     guard = {"mode": "manual", "reason": "Manual is the default", "seconds_left": 0, "requests": 0, "max_requests": 3000, "paused": {}, "held": 0,
              "blockers": ["say that you read the program's rules"], "audit_error": "", "audit": {"lines": 0, "head": "0"}, "log": [],
-             "held_items": [], "max_minutes_allowed": 1440, "run": None,
+             "held_items": [], "max_minutes_allowed": 1440, "run": None, "resumable": [],
              "rules": {"include": ["a.test"], "exclude": [], "ports": [443], "rate": 3.0, "max_requests": 3000, "max_minutes": 120,
                        "automation": "unknown", "reviewed": False, "allow": ["safe"], "deny_paths": [], "deny_checks": [], "headers": [],
                        "window": None, "respect_robots": True, "blockers": [], "notes": []}}
@@ -179,7 +179,7 @@ def test_auto_needs_a_yes_sends_the_limits_and_goes_back():
   assert.strictEqual(confirms.length,1);assert.strictEqual(posts().length,0);assert.strictEqual(S.mode,'manual');assert.strictEqual($('ap-auto').attrs['aria-checked'],'false');
   answer=true;$('ap-auto').click();$('ap-auto').click();await tick();
   assert.strictEqual(posts().length,1);assert.strictEqual(confirms.length,2);
-  assert.deepStrictEqual(posts()[0][2],{mode:'auto',reviewed:true,intrusive:false,respect_robots:true,policy:'Be nice.',exclude:['b.a.test'],deny_paths:['/x','/y'],
+  assert.deepStrictEqual(posts()[0][2],{mode:'auto',reviewed:true,intrusive:false,graphql_read:false,respect_robots:true,policy:'Be nice.',exclude:['b.a.test'],deny_paths:['/x','/y'],
     rate:2.5,max_requests:3000,max_minutes:120,window:'08:00-18:00',headers:{'X-Bug-Bounty':'me:1','User-Agent':'me'}});
   assert.strictEqual($('ap-auto').attrs['aria-checked'],'true');assert.strictEqual($('ap-nav-mode').textContent,'AUTO');has('ap-use','About 10 min left');
   assert.strictEqual($('ap-limits').disabled,true);assert.ok(!$('ap-manual').disabled);has('rsMode','Auto: runs alone inside the scope');
@@ -402,6 +402,74 @@ def test_limits_come_back_after_a_reload_and_nothing_crosses_scopes():
 
 
 @node
+def test_graphql_queries_need_their_own_tick():
+    assert "checked" not in BY_ID["ap-graphql"] and "cannot tell" in VIEW[VIEW.index('id="ap-graphql-note"'):][:400]
+    run_page(r"""
+  await open();on.mode=setMode;assert.ok(!$('ap-graphql').checked);
+  $('ap-auto').click();await tick();assert.strictEqual(posts()[0][2].graphql_read,false);assert.ok(!confirms[0].includes('GraphQL'));
+  $('ap-manual').click();await tick();$('ap-graphql').checked=true;$('ap-auto').click();await tick();
+  assert.strictEqual(posts()[2][2].graphql_read,true);assert.ok(confirms[1].includes('GraphQL queries go out by POST'));
+  S.rules.allow=['safe','graphql_read'];await open();has('ap-use','GraphQL queries by POST are allowed');
+  // another scope sets the field to what the server holds
+  S.rules=Object.assign(clone(S.rules),{include:['b.test'],allow:['safe']});await open();assert.ok(!$('ap-graphql').checked);""")
+
+
+@node
+def test_limits_are_tightened_while_a_hunt_runs():
+    run_page(r"""
+  await open();assert.strictEqual($('ap-tighten').hidden,true);
+  S.mode='auto';S.run=clone(RUN);await open();assert.strictEqual($('ap-tighten').hidden,false);assert.strictEqual($('ap-limits').disabled,true);
+  $('ap-t-go').click();await tick();has('ap-msg','at least one limit');assert.strictEqual(document.active,$('ap-t-rate'));
+  $('ap-t-max').value='1.5';$('ap-t-go').click();await tick();has('ap-msg','whole number');assert.strictEqual(posts().length,0);
+  $('ap-t-max').value='500';$('ap-t-deny').value=' /pay \n\n/x';
+  on.tighten=()=>({error:'limits can only get stricter while a hunt runs: 500 requests instead of 100'});$('ap-t-go').click();await tick();
+  has('ap-msg','The limits did not change: limits can only get stricter');assert.strictEqual($('ap-t-max').value,'500');
+  on.tighten=()=>{S.rules.max_requests=500;return S;};$('ap-t-go').click();await tick();
+  assert.deepStrictEqual(posts().map(c=>[c[1],c[2]]),Array(2).fill(['/api/v7/autopilot/tighten',{max_requests:500,deny_paths:['/pay','/x']}]));
+  has('ap-msg','Tightened. In scope: a.test');has('ap-msg','500 requests');assert.strictEqual($('ap-t-max').value+$('ap-t-deny').value,'');assert.strictEqual(S.mode,'auto');
+  on.tighten=()=>new Error('x');$('ap-t-rate').value='1';$('ap-t-go').click();await tick();has('ap-msg','not certain that the limits changed');
+  S.run.state='DONE';await open();assert.strictEqual($('ap-tighten').hidden,true);""")
+
+
+@node
+def test_a_saved_hunt_is_resumed_with_its_accounts():
+    run_page(r"""
+  S.resumable=[{id:'hunt-1',state:'interrupted',why:X,targets:['https://a.test/'],accounts:{headers:['cookie'],identities:['bob'],login:false}},
+    {id:'hunt-2',state:'stopped',why:'',targets:[],accounts:{headers:[],identities:[],login:false}},{id:'hunt-3',state:'waiting',why:'',targets:[],accounts:{headers:[],identities:['b','c']}}];
+  await open();const box=$('ap-saved'),b=i=>buttons(box,'Resume')[i];
+  has('ap-saved','needs again: cookie, second account');has('ap-saved',X);has('ap-saved','starts in Manual');assert.strictEqual(box.all(n=>n.tagName==='img').length,0);
+  const kept=b(0);await open();assert.strictEqual(b(0),kept);
+  b(0).click();await tick();has('ap-msg','had a session (cookie)');assert.strictEqual(document.active,$('ap-session'));
+  $('ap-session').value='Cookie: s=1';b(0).click();await tick();has('ap-msg','had a second account');assert.strictEqual(document.active,$('ap-second'));
+  b(2).click();await tick();has('ap-msg','had 2 more accounts');assert.strictEqual(posts().length,0);
+  $('ap-second').value='Cookie: s=2';on.start=()=>({error:'another process works on this hunt'});b(0).click();b(0).click();await tick();has('ap-msg','another process');assert.ok(!b(0).disabled);
+  on.start=()=>{S.run=clone(RUN);S.resumable=[];return {job_id:'abc123',state:'QUEUED',mode:'manual'};};b(0).click();await tick();
+  assert.deepStrictEqual(posts().map(c=>[c[1],c[2]]),Array(2).fill(['/api/v7/autopilot/start',{resume:'hunt-1',headers:{Cookie:'s=1'},identities:{bob:{Cookie:'s=2'}}}]));
+  assert.strictEqual(box.textContent,'');assert.strictEqual($('ap-start').disabled,true);""")
+
+
+@node
+def test_next_steps_are_shown_with_commands_to_copy():
+    evil = "<img src=x onerror=alert(1)>"
+    steps = [{"title": "POST /order " + evil, "reason": "it may write", "url": "https://a.test/order", "method": "POST", "value": 87, "could_show": ["a lower price"], "before": ["use your own order"],
+              "by_hand": ["change the price"], "commands": ["raven-active race --request next/01-post-order.txt " + evil, "raven-active scan"], "request": "curl -X POST 'https://a.test/order' \u202e" + evil, "file": "next/01-post-order.txt"},
+             {"title": "POST /big", "reason": "r", "commands": ["c" * 1500], "before": [], "by_hand": [], "could_show": [], "request": "r" * 3000, "file": "next/02-big.txt"}]
+    res = HuntResult(next_steps=steps)
+    small = app._small({k: v for k, v in res.to_dict().items() if k != "steps"})
+    assert small["next_steps"][1]["commands"][0].endswith("...")
+    run_page("const FULL=" + json.dumps({"result": res.to_dict()}) + ";S.run=Object.assign(clone(RUN),{state:'DONE',result:" + json.dumps(small) + r"""});
+  const was=_RAV.get;_RAV.get=p=>{if(!p.includes('/active/jobs/'))return was(p);calls.push(['JOB',p]);return Promise.resolve(clone(FULL));};
+  await open();const out=$('ap-out'),folds=t=>out.all(n=>n.tagName==='details'&&n.children[0].textContent.includes(t)),show=d=>{d.open=true;d.fire('toggle');};
+  show(folds('Next steps for you (2)')[0]);const one=folds('1. POST /order')[0];show(one);
+  for(const w of ['Why it waits: it may write','Could show: a lower price','First: use your own order','By hand: change the price','Save this request as next/01-post-order.txt','your sessions where it says <...>',X,'⟨U+202E⟩'])assert.ok(one.textContent.includes(w),w+one.textContent);
+  assert.strictEqual(out.all(n=>n.tagName==='img').length,0);assert.strictEqual(calls.filter(c=>c[0]==='JOB').length,0);
+  const c=buttons(one,'Copy');assert.deepStrictEqual(c.map(b=>b.attrs['aria-label']),['Copy the request','Copy command 1','Copy command 2']);
+  c[1].click();await tick();assert.strictEqual(copied,FULL.result.next_steps[0].commands[0]);c[0].click();await tick();assert.strictEqual(copied,FULL.result.next_steps[0].request);
+  const two=folds('2. POST /big')[0];show(two);await tick();assert.strictEqual(calls.filter(c=>c[0]==='JOB').length,1);
+  buttons(two,'Copy')[1].click();await tick();assert.strictEqual(copied.length,1500);assert.strictEqual(posts().length,0);""")
+
+
+@node
 def test_the_agent_page_shows_the_same_switch():
     run_page(r"""
   show('view-ravensec');S.mode='auto';await _apLook();await tick();has('rsMode','Auto: runs alone inside the scope, set on the Autopilot page');
@@ -428,7 +496,7 @@ def test_the_page_drives_the_real_app(live):  # noqa: F811
     """Manual with limits, one yes, Auto takes the running hunt over, result, Manual again. Loopback only."""
     from raven.active import registry
     live.lab.routes["/robots.txt"] = lambda r: (404, {}, "")
-    live.lab.routes["/"] = lambda r: '<html><a href="/p?q=2">b</a><a href="/pay/now">pay</a></html>'
+    live.lab.routes["/"] = lambda r: '<html><a href="/p?q=2">b</a><a href="/pay/now">pay</a><form method="post" action="/order"><input name="price" value="30"></form></html>'
     del registry._CHECKS["t.slow"]
     scenario = r"""
   show('');$('navAutopilot').click();await until(()=>text('ap-state').includes('Manual'),'status');
@@ -438,15 +506,23 @@ def test_the_page_drives_the_real_app(live):  # noqa: F811
   $('ap-urls').value=ROOT;$('ap-sub').checked=$('ap-browser').checked=false;$('ap-session').value='X-Session: '+OWNER;$('ap-second').value='X-Session: '+OTHER;
   $('ap-start').click();await until(()=>text('ap-ask').includes('Read robots.txt'),'first question');
   press($('ap-ask-more'),'Approve');await until(()=>text('ap-ask').includes('Fingerprint'),'second question');
+  $('ap-t-deny').value='/never';$('ap-t-rate').value='19';$('ap-t-go').click();await until(()=>text('ap-msg').includes('Tightened')&&text('ap-use').includes('/never'),'tightened');
+  $('ap-t-rate').value='20';$('ap-t-go').click();await until(()=>text('ap-msg').includes('can only get stricter'),'a wider limit');
   $('ap-rate').value='7';$('ap-auto').click();await until(()=>text('ap-msg').includes('other limits'),'other limits');
   $('ap-rate').value='20';$('ap-auto').click();await until(()=>text('ap-nav-mode')==='AUTO','auto');
   await until(()=>text('ap-status')==='DONE','end');assert.ok(text('ap-out').includes('Echoed <input>'),text('ap-out'));
   assert.ok(text('ap-out').includes('tests really ran')&&text('ap-out').includes('Compared with earlier runs: '),text('ap-out'));
   const x=$('ap-out').all(n=>n.tagName==='details'&&n.textContent==='The recorded exchange')[0];x.open=true;x.fire('toggle');
   await until(()=>x.textContent.includes('SHA-256'),'exchange');assert.ok(/Proof, sent as /.test(x.textContent)&&/HTTP 200/.test(x.textContent)&&!x.textContent.includes('...'),x.textContent);
+  const open=d=>{d.open=true;d.fire('toggle');},fold=t=>$('ap-out').all(n=>n.tagName==='details'&&n.children[0].textContent.includes(t))[0];
+  open(fold('Next steps for you'));open(fold('POST /order'));assert.ok(/The price comes from the browser/.test(fold('POST /order').textContent)&&/raven-active scan/.test(fold('POST /order').textContent),fold('POST /order').textContent);
   $('ap-manual').click();await until(()=>text('ap-nav-mode')==='','manual');
+  // a hunt that is stopped can be resumed from the list
+  $('ap-start').click();await until(()=>text('ap-ask').includes('Read robots.txt'),'second hunt');press($('ap-ask-more'),'Approve');await until(()=>text('ap-ask').includes('Fingerprint'),'its next step');
+  press($('ap-ask-more'),'Stop the hunt');await until(()=>text('ap-saved').includes('Resume'),'the list');press($('ap-saved'),'Resume');
+  await until(()=>text('ap-ask').includes('Read robots.txt')&&text('ap-saved')==='','resumed');press($('ap-ask-more'),'Stop the hunt');await until(()=>!$('ap-start').disabled,'the end');
   assert.ok(Object.values(byId).every(n=>!n.textContent.includes(OWNER)&&!n.textContent.includes(OTHER)));
-  assert.deepStrictEqual(calls.filter(c=>c[3]!==200).map(c=>[c[1].split('/').pop(),c[3]]),[['mode',400],['mode',400]]);"""
+  assert.deepStrictEqual(calls.filter(c=>c[3]!==200).map(c=>[c[1].split('/').pop(),c[3]]),[['mode',400],['tighten',400],['mode',400]]);"""
     values = {"PORT": live.port, "TOKEN": server.SESSION_TOKEN, "ROOT": live.root_url, "OWNER": "owner-session-value-123456",
               "OTHER": "other-session-value-654321"}
     source = PAGE.replace("__TAGS__", json.dumps(TAGS)) + "".join(f"const {k}={json.dumps(v)};" for k, v in values.items()) + LIVE + PARTS + JS \

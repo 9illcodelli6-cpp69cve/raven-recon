@@ -257,7 +257,9 @@ def test_every_real_check_has_a_place_in_the_order():
     order = stages(checks)
     assert sorted(c.info.id for part in order for c in part) == sorted(registry.load())
     assert all(any(c.info.id.startswith(name) for c in checks) for part in engine.STAGES + (engine.RARE,) for name in part)
-    assert all(c.info.risk == "safe" for part in order[:len(engine.STAGES) + 1] for c in part)
+    assert all(c.info.risk == "safe" for part in order[:-2] for c in part)
+    at = {c.info.id: n for n, part in enumerate(order) for c in part}
+    assert at["xss.reflected"] < at["host.reflection"] < at["ssti.eval"] < at["sqli.boolean"] < at["cmdi.echo"] < at["nosqli.error"] < at["ldapi.error"]
 
 
 # ── going on where the last scan ended ───────────────────────────────────────

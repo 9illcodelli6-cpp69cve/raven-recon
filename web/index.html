@@ -1110,6 +1110,9 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
 .ap-step span,.ap-mode{min-width:0;overflow-wrap:anywhere}
 .ap-step small{color:var(--txt2)}
 #view-autopilot fieldset{min-width:0}
+#ap-saved{max-width:760px}
+.ap-step .pv-btn{flex:none;margin-left:auto}
+#ap-out .ap-next{border-left:2px solid var(--border);padding-left:10px;margin:6px 0;font-size:12px;overflow-wrap:anywhere}
 #ap-state,#ap-use,#ap-msg,#ap-blockers,#ap-pending{max-width:760px;overflow-wrap:anywhere}
 #ap-steps summary{cursor:pointer;color:var(--txt2);font-size:12px;margin:8px 0}
 #navAutopilot .ap-on{margin-left:auto;font-size:10px;color:var(--orange)}
@@ -1970,6 +1973,8 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
           </div>
           <label class="ac-check"><input type="checkbox" id="ap-reviewed"><span>I read the program's rules. They allow automated testing of this scope.</span></label>
           <label class="ac-check"><input type="checkbox" id="ap-intrusive"><span>Also allow intrusive checks: unusual or slow requests, never changes to data</span></label>
+          <label class="ac-check"><input type="checkbox" id="ap-graphql" aria-describedby="ap-graphql-note"><span>Also let Auto send GraphQL queries, one per request by POST, never a mutation</span></label>
+          <div class="pv-form-hint" id="ap-graphql-note">Off unless you tick it. A server can change data on a query, and if the query's name does not say so, RAVEN cannot tell. Tick it only when you know this API or the program allows it.</div>
           <label class="ac-check"><input type="checkbox" id="ap-robots" checked><span>Honour robots.txt</span></label>
           <div class="ac-row">
             <div class="pv-form-row"><label class="pv-form-lbl" for="ap-rate">Requests per second, in total</label><input id="ap-rate" class="pv-form-input" type="number" min="0.01" max="20" step="any" value="3"></div>
@@ -2002,6 +2007,21 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
           <button type="button" class="pv-btn primary" id="ap-start">Start the hunt</button>
           <button type="button" class="pv-btn danger" id="ap-cancel" disabled>Stop the hunt</button>
           <span id="ap-status" class="pv-form-hint" role="status"></span> <span id="ap-count" class="pv-form-hint"></span>
+        </fieldset>
+        <div id="ap-saved"></div>
+        <fieldset class="ac-set" id="ap-tighten" hidden>
+          <legend>Tighten the limits of this hunt</legend>
+          <div class="pv-form-hint">Takes effect before the next request, and Auto stays on. Limits can only get stricter here; fields you leave empty stay as they are.</div>
+          <div class="ac-row">
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-t-rate">Requests per second</label><input id="ap-t-rate" class="pv-form-input" type="number" min="0.01" max="20" step="any"></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-t-max">Most requests</label><input id="ap-t-max" class="pv-form-input" type="number" min="1"></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-t-minutes">Most minutes</label><input id="ap-t-minutes" class="pv-form-input" type="number" min="1"></div>
+          </div>
+          <div class="ac-row">
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-t-exclude">More hosts to leave out, one per line</label><textarea id="ap-t-exclude" class="pv-form-input mono" rows="2" spellcheck="false"></textarea></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-t-deny">More paths to leave out, one per line</label><textarea id="ap-t-deny" class="pv-form-input mono" rows="2" spellcheck="false"></textarea></div>
+          </div>
+          <button type="button" class="pv-btn ghost" id="ap-t-go">Tighten</button>
         </fieldset>
         <div id="ap-pending" role="group" aria-labelledby="ap-ask" tabindex="-1" hidden><strong id="ap-ask" role="alert"></strong><div id="ap-ask-more"></div></div>
         <div id="ap-steps"></div>
@@ -4032,7 +4052,7 @@ var CUT=3000,CAP=100,END=['DONE','FAILED','CANCELLED'],OWN=['Manual is the defau
   PROOF={__proto__:null,reproduced:'proven again',cannot_confirm:'not confirmed',not_reproduced:'not seen again',not_run:'not re-run'},
   LOST='Could not reach the local API. ';
 var st=null,timer=0,epoch=0,open=0,modeNo=0,lastMode='',asking=false,checkNo=0,starting=false,touched=false,scope='',shownJob='',
-  pendingId='',shownAt=0,answered=false,listed='',heldOpen=true,saved=null;
+  pendingId='',shownAt=0,answered=false,listed='',heldOpen=true,saved=null,offered='';
 function $(id){return document.getElementById(id);}
 function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
 function clear(n){n.textContent='';return n;}
@@ -4060,7 +4080,7 @@ function number(id,what,whole){
 }
 function guarded(fn){try{return fn();}catch(e){if(!Array.isArray(e))throw e;say(e[1]);e[0].focus();return null;}}
 function limits(){
-  var b={mode:'auto',reviewed:$('ap-reviewed').checked,intrusive:$('ap-intrusive').checked,respect_robots:$('ap-robots').checked,
+  var b={mode:'auto',reviewed:$('ap-reviewed').checked,intrusive:$('ap-intrusive').checked,graphql_read:$('ap-graphql').checked,respect_robots:$('ap-robots').checked,
     policy:$('ap-policy').value,exclude:lines('ap-exclude'),deny_paths:lines('ap-deny')},v;
   if((v=number('ap-rate','The rate')))b.rate=v;
   if((v=number('ap-max','Most requests',true)))b.max_requests=v;
@@ -4073,7 +4093,7 @@ function limits(){
    typed for the old scope may stay, least of all an account's session. */
 function fill(r,moved){
   $('ap-rate').value=r.rate;$('ap-max').value=r.max_requests;$('ap-minutes').value=r.max_minutes;$('ap-window').value=r.window||'';
-  $('ap-intrusive').checked=list(r.allow).indexOf('intrusive')>=0;$('ap-robots').checked=r.respect_robots!==false;
+  $('ap-intrusive').checked=list(r.allow).indexOf('intrusive')>=0;$('ap-graphql').checked=list(r.allow).indexOf('graphql_read')>=0;$('ap-robots').checked=r.respect_robots!==false;
   $('ap-exclude').value=list(r.exclude).join('\n');$('ap-deny').value=list(r.deny_paths).join('\n');
   $('ap-header').value=list(r.headers).map(function(h){return list(h).join(': ');}).join('\n');
   $('ap-reviewed').checked=!!(st&&st.mode==='auto');
@@ -4097,7 +4117,8 @@ function mode(name){
   if(auto){
     if(asking&&lastMode==='auto')return;
     b=guarded(limits);
-    if(!b||!confirm('Auto sends requests without asking you, until the time or request limit, inside this scope only. Go on?'))return;
+    if(!b||!confirm('Auto sends requests without asking you, until the time or request limit, inside this scope only.'+
+      (b.graphql_read?' GraphQL queries go out by POST as well.':'')+' Go on?'))return;
     asking=true;
   }
   say('');blockers([]);n=++modeNo;lastMode=name;
@@ -4131,6 +4152,7 @@ function check(quiet){
 function summary(r){
   return 'In scope: '+cut(list(r.include).join(', '))+(list(r.exclude).length?' except '+cut(list(r.exclude).join(', ')):'')+'. At most '+r.rate+' requests per second, '+
     r.max_requests+' requests, '+r.max_minutes+' minutes.'+(r.window?' Only '+cut(r.window)+' UTC.':'')+
+    (list(r.allow).indexOf('graphql_read')>=0?' GraphQL queries by POST are allowed.':'')+
     (list(r.deny_checks).length?' Closed by the rules: '+cut(r.deny_checks.join(', '))+'.':'')+
     (list(r.deny_paths).length?' Paths left out: '+cut(r.deny_paths.join(', '))+'.':'');
 }
@@ -4164,7 +4186,8 @@ function draw(d){
   put('ap-state',(auto?'Auto is on: it works alone inside the scope and the limits.':'Manual: you approve each step before it is sent.'+
     (d.reason&&OWN.indexOf(d.reason)<0?' Auto ended: '+cut(d.reason)+'.':''))+(d.audit_error?' The log could not be written: '+cut(d.audit_error):''));
   put('ap-use',(auto?'About '+Math.ceil((Number(d.seconds_left)||0)/60)+' min left. ':'')+d.requests+' of '+d.max_requests+' requests used. '+summary(r));
-  $('ap-start').disabled=starting||live(d);$('ap-cancel').disabled=!live(d);
+  $('ap-start').disabled=starting||live(d);$('ap-cancel').disabled=!live(d);$('ap-tighten').hidden=!live(d);
+  resumable(list(d.resumable));
   put('ap-status',run&&run.state||'');put('ap-count',run?(run.requests||0)+' requests':'');
   if(!live(d))answered=false;
   pending(live(d)&&run.pending);
@@ -4226,6 +4249,55 @@ function decide(id,answer,row){
     pendingId='?';load();
   });
 }
+/* Stricter limits for the hunt that runs. The server refuses a wider one; only what was filled in is sent. */
+function tighten(){
+  var b=guarded(function(){
+    var x={},v;
+    if((v=number('ap-t-rate','The rate')))x.rate=v;
+    if((v=number('ap-t-max','Most requests',true)))x.max_requests=v;
+    if((v=number('ap-t-minutes','Most minutes',true)))x.max_minutes=v;
+    if((v=lines('ap-t-exclude')).length)x.exclude=v;
+    if((v=lines('ap-t-deny')).length)x.deny_paths=v;
+    if(!keys(x).length)throw[$('ap-t-rate'),'Fill in at least one limit to tighten'];
+    return x;});
+  if(!b)return;
+  say('');$('ap-t-go').disabled=true;
+  send('/api/v7/autopilot/tighten',b,function(d){
+    $('ap-t-go').disabled=false;
+    if(d.error)say(d.lost?LOST+'It is not certain that the limits changed.':'The limits did not change: '+cut(d.error));
+    else{['ap-t-rate','ap-t-max','ap-t-minutes','ap-t-exclude','ap-t-deny'].forEach(function(id){$(id).value='';});say('Tightened. '+summary(d.rules||{}));}
+    load();
+  });
+}
+/* Hunts that did not come to their end. Session values are never saved, so they are typed again into the fields above. */
+function resumable(rows){
+  var sig=JSON.stringify(rows),box;
+  if(sig===offered)return;
+  offered=sig;box=clear($('ap-saved'));
+  if(!rows.length)return;
+  box.appendChild(el('strong','','Hunts you can resume'));
+  box.appendChild(el('div','pv-form-hint','A resumed hunt starts in Manual, inside its old limits, and repeats nothing that is done. Type the session headers it used into the fields above first.'));
+  rows.forEach(function(h){
+    var row=el('div','ap-step'),what=el('span','',cut(list(h.targets).join(', ')||'the hosts of the scope')),a=h.accounts||{},who=list(a.headers).slice(),b;
+    if(list(a.identities).length)who.push('second account');
+    what.appendChild(el('small','',' '+cut(String(h.id))+(h.why?' · '+cut(h.why):'')+(who.length?' · needs again: '+cut(who.join(', ')):'')));
+    row.appendChild(badge('paused',cut(h.state)));row.appendChild(what);
+    b=btn('Resume','ghost',function(){resume(h,b);});b.setAttribute('aria-label','Resume '+cut(h.id));row.appendChild(b);box.appendChild(row);});
+}
+function resume(h,b){
+  if(starting||live(st))return;
+  var a=h.accounts||{},names=list(a.identities),x=guarded(function(){
+    var x={resume:h.id},v;
+    if(names.length>1)throw[$('ap-second'),'This hunt had '+names.length+' more accounts, and this page takes one. Resume it on the command line or over the API'];
+    if((v=header('ap-session','The session header',lines('ap-session'))))x.headers=v;
+    if(list(a.headers).length&&!v)throw[$('ap-session'),'This hunt had a session ('+cut(a.headers.join(', '))+'). Type the header in again first'];
+    if((v=header('ap-second','The second account',lines('ap-second')))){x.identities={};x.identities[names[0]||'second']=v;}
+    if(names.length&&!v)throw[$('ap-second'),'This hunt had a second account. Type its header in again first'];
+    return x;});
+  if(!x)return;
+  say('');starting=true;b.disabled=$('ap-start').disabled=true;
+  send('/api/v7/autopilot/start',x,function(d){starting=false;b.disabled=false;if(d.error||!d.job_id)say(cut(d.error||'The local API gave no valid answer'));load();});
+}
 /* A Manual hunt keeps to the limits below as well, and Auto can only take over a hunt that runs under the same ones. */
 function start(){
   if(starting||asking)return;
@@ -4249,13 +4321,16 @@ function cancel(){
 }
 /* The status shortens long texts. Half a command would do something else, so it is left out. */
 function command(c){c=String(c);return c.length>1000&&/\.\.\.$/.test(c)?'(too long to show here, it is in the saved result)':c;}
-/* The status holds shortened findings; the saved result has the whole record, and is read only when one is opened. */
-function whole(job,f,i,done){
+/* The status holds shortened entries; the saved result has the whole record, and is read only when one is opened. */
+function whole(job,pick,done){
   if(!saved||saved[0]!==job)saved=[job,_RAV.get('/api/v7/active/jobs/'+encodeURIComponent(job))];
-  saved[1].then(function(d){
-    var g=list(d&&d.result&&d.result.findings)[i],same=g&&g.check_id===f.check_id&&String(g.url).slice(0,900)===String(f.url).slice(0,900);
-    done(same?(g.detail||{}).exchange:{error:'The saved result does not hold this record.'});
-  },function(){saved=null;done({error:LOST+'Close this and open it again to retry.'},true);});
+  saved[1].then(function(d){done(pick(d&&d.result||{})||{error:'The saved result does not hold this record.'});},
+    function(){saved=null;done({error:LOST+'Close this and open it again to retry.'},true);});
+}
+function exchange(f,i){
+  return function(r){
+    var g=list(r.findings)[i],same=g&&g.check_id===f.check_id&&String(g.url).slice(0,900)===String(f.url).slice(0,900);
+    return same&&((g.detail||{}).exchange||{error:'It holds no recorded exchange.'});};
 }
 function finding(f,i,job){
   var box=el('div','ac-find'),head=el('div','ac-head'),proof=f.proof||{},state=_Parts.ledger(f);
@@ -4265,10 +4340,47 @@ function finding(f,i,job){
   box.appendChild(el('div','ac-url',cut((f.method||'')+' '+f.url+(f.param?'  ['+f.param+']':''))));
   box.appendChild(el('div','','Evidence: '+cut(f.evidence)));
   if(proof.reason)box.appendChild(el('div','pv-form-hint','Second look: '+cut(proof.reason)));
-  _Parts.extras(box,f,function(done){whole(job,f,i,done);});
+  _Parts.extras(box,f,function(done){whole(job,exchange(f,i),done);});
   if(list(f.reproduce).length)box.appendChild(el('pre','tk-pre',_Parts.plain(f.reproduce.map(command).join('\n'))));
   if(f.remediation)box.appendChild(el('div','pv-form-hint','Fix: '+cut(f.remediation)));
   return box;
+}
+/* What Auto held, as commands for the operator. Shortened ones are read from the saved result when the entry is opened. */
+function nextStep(s,i,job){
+  var d=_Parts.fold((i+1)+'. '+cut(s.title),function(box,redo){
+    function fill(s){
+      box.className='ap-next';
+      box.appendChild(el('div','','Why it waits: '+cut(s.reason)));
+      if(list(s.could_show).length)box.appendChild(el('div','','Could show: '+cut(s.could_show.join('; '))));
+      list(s.before).forEach(function(t){box.appendChild(el('div','','First: '+cut(t)));});
+      list(s.by_hand).forEach(function(t){box.appendChild(el('div','','By hand: '+cut(t)));});
+      if(s.request){
+        box.appendChild(el('div','','Save this request as '+cut(s.file)+' in the folder you run the commands from:'));
+        box.appendChild(el('pre','tk-pre',cut(s.request)));box.appendChild(copyBtn(s.request,'Copy the request'));}
+      if(list(s.commands).length)box.appendChild(el('div','pv-form-hint','Put your sessions where it says <...>. Each command runs in Manual and may change data: use your own test accounts.'));
+      list(s.commands).forEach(function(c,n){box.appendChild(el('pre','tk-pre',_Parts.plain(c)));box.appendChild(copyBtn(c,'Copy command '+(n+1)));});
+    }
+    if([s.request].concat(list(s.commands)).every(function(c){return !c||!(c.length>1000&&/\.\.\.$/.test(c));})){fill(s);return;}
+    box.textContent='Reading\u2026';
+    whole(job,function(r){var g=list(r.next_steps)[i];return g&&g.title===s.title&&g;},function(g,failed){
+      clear(box);if(g.error){box.appendChild(el('div','pv-form-hint',g.error));if(failed)redo();}else fill(g);});});
+  return d;
+}
+function nextSteps(out,rows,job){
+  if(!rows.length)return;
+  out.appendChild(_Parts.fold('Next steps for you ('+rows.length+(rows.length>=CAP?', more may be in the saved result':'')+')',function(box){
+    box.appendChild(el('div','pv-form-hint','Not sent, because it may change data or is yours to decide. What it could show is a guess from names, the likely most valuable first.'));
+    rows.forEach(function(s,i){box.appendChild(nextStep(s,i,job));});}));
+}
+function copyBtn(text,label){
+  var b=btn('Copy','ghost',function(){
+    function note(t){b.textContent=t;setTimeout(function(){b.textContent='Copy';},1500);}
+    function old(){
+      var ta=el('textarea','',text);document.body.appendChild(ta);ta.select();
+      try{note(document.execCommand('copy')?'Copied':'Copy failed');}catch(x){note('Copy failed');}
+      document.body.removeChild(ta);}
+    if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).then(function(){note('Copied');},old);else old();});
+  b.setAttribute('aria-label',label);return b;
 }
 function chain(c){
   return c.title+' ('+c.severity_before+' to '+c.severity_after+', '+c.confidence+')\n  Gives: '+c.gives+'\n  To prove it: '+c.prove+'\n  Against it: '+c.refute+
@@ -4287,6 +4399,7 @@ function result(run){
   if(sorted[2])out.appendChild(el('div','pv-form-hint',sorted[2]));
   sorted[0].forEach(add(out));
   if(sorted[1].length)out.appendChild(_Parts.fold('Dismissed by you ('+sorted[1].length+')',function(b){sorted[1].forEach(add(b));}));
+  nextSteps(out,list(r.next_steps),run.job_id);
   if((box=_Parts.signals(r.signals,'Signals worth a look'+(list(r.signals).length>=CAP?', more may be in the saved result':''))))out.appendChild(box);
   more(out,'Hosts taken over from answers',list(r.named_hosts).map(function(h){return h.origin+': named by '+h.source;}));
   more(out,'Possible chains, not proven',list(r.chains).map(chain),'\n\n');
@@ -4312,6 +4425,7 @@ $('ap-refresh').addEventListener('click',load);
 $('ap-check').addEventListener('click',function(){check(false);});
 $('ap-start').addEventListener('click',start);
 $('ap-cancel').addEventListener('click',cancel);
+$('ap-t-go').addEventListener('click',tighten);
 $('rsModeGo').addEventListener('click',function(){nav.click();});
 return load;
 })();

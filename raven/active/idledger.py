@@ -44,6 +44,11 @@ _VALUE = re.compile(r"[\w.@:+-]{1,128}")
 _EXTENSION = re.compile(r"\.(?:json|xml|pdf|csv|html?|php|aspx?|jsp|do)$", re.I)
 
 
+def page_links(text: str) -> list:
+    """The addresses an HTML page links to, as written."""
+    return [html.unescape(a or b or c) for a, b, c in _LINK.findall(text[:1_000_000])[:MAX_LINKS]]
+
+
 def _split(name: str) -> list:
     return [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", str(name)[:200])]
 
@@ -135,8 +140,7 @@ class IdLedger:
         found = self._links(req.url, [resp.header("location")], where + " (Location)") if resp.header("location") else []
         if resp.status < 300:
             if resp.is_html:
-                links = [html.unescape(a or b or c) for a, b, c in _LINK.findall(resp.body[:1_000_000])[:MAX_LINKS]]
-                found += self._links(req.url, links, where + " (link)")
+                found += self._links(req.url, page_links(resp.body), where + " (link)")
             else:
                 try:
                     found += self._json(req, json.loads(resp.body), where)

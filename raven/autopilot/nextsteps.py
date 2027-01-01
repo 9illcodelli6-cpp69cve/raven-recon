@@ -32,6 +32,9 @@ signup registration person employee""".split())
 _TEXT = _FREE_TEXT | frozenset("text message review question answer content body feedback reply post address street city".split())
 _SHARED = frozenset("product item category sku plan article page post country currency store shop tag topic template".split())      # nobody's own
 _MONEY = frozenset("price amount total cost discount quantity qty currency fee subtotal".split())
+PAY = "Change the price or the quantity in the file (lower, 0, negative), send it once and look at what you are asked to pay. RAVEN has no check for this."
+_ABOUT_MONEY = ("logic.client-price", "logic.amount")
+_LEADS = {"logic.client-price": 87, "logic.code-attempts": 80, "logic.amount": 78}       # analyzers.logic_leads, by what they are worth
 _ADDRESS = frozenset("url uri webhook callback link href endpoint feed hook".split())
 _RESET = re.compile(r"/[^/]*(?:forgot|reset|recover|magic)[^/]*(?:/|$)", re.I)
 _LOGIN = re.compile(r"/(?:log-?in|sign-?in|auth|session|token)(?:/|$)", re.I)
@@ -182,7 +185,7 @@ def _tries(req: Req, file: str, page: str, cmd: _Commands, ledger=None) -> tuple
         add(79, f"your text comes back as markup on another page ({', '.join(have(_TEXT)[:4])})", "stored", req.url, "--request", file, "--read-urls",
             page or req.url, allow=WRITE, second=True)
     if have(_MONEY):
-        hand.append(f"Change {', '.join(have(_MONEY)[:4])} in the file (lower, 0, negative), send it once and look at what you are asked to pay. RAVEN has no check for this.")
+        hand.append(PAY)
     if fields and req.content_type == "application/x-www-form-urlencoded" and not re.search(r"PUT-YOUR-[\w-]*(?:CSRF|XSRF|TOKEN)", req.body):
         add(58, "another site can send this form for a signed-in visitor (CSRF)", "scan", req.url, "--import", file, "--check", "csrf.token", allow=WRITE)
     add(62 if _READS.search(u.path) else 40, f"injection through its {len(fields)} field(s)" if fields else "what its handler does with unexpected input", "scan", req.url,
@@ -225,13 +228,17 @@ def _others(held: Iterable[dict], reads: List[str], cmd: _Commands, known: Calla
 
 
 def build(held: List[dict], writes: List[Req], reads: List[str], session, rules, ledger=None, pages: Optional[dict] = None,
-          hide: Callable = lambda value: value, known: Callable[[str], object] = str) -> List[dict]:
+          hide: Callable = lambda value: value, known: Callable[[str], object] = str, leads: Iterable[dict] = ()) -> List[dict]:
     """Entries, the most promising first. ``writes``: requests of the surface that were not sent; ``reads``: addresses worth a noisy
-    check; ``pages``: address of a form -> page it stands on."""
+    check; ``pages``: address of a form -> page it stands on; ``leads``: ``logic.*`` signals about the writes."""
     cmd, ids, out = _Commands(session, rules), _Ids(ledger) if ledger is not None else None, []
     reads = [u for u in reads if mask(u) == u]              # an address with a token in it is not written down
     why = {(str(h.get("title")).partition(" ")[0], u.partition("?")[0]): h["reason"] for h in held for u in h.get("urls") or ()}
     more = Counter(r.url.partition("?")[0] for r in writes if graphql_path(r.url))
+    told: dict = {}
+    for row in leads:
+        for url in row.get("urls") or ():
+            told.setdefault((row.get("method"), url), []).append(row)
     for req in writes[:500]:
         here = req.url.partition("?")[0]
         if here in more:                                # one review covers the endpoint, however many operations were captured
@@ -243,6 +250,10 @@ def build(held: List[dict], writes: List[Req], reads: List[str], session, rules,
         slug = re.sub(r"[^a-z0-9]+", "-", f"{clean.method}-{u.path}".lower()).strip("-")[:60]
         page = (pages or {}).get(req.url.partition("?")[0], "")
         tries, before, hand = _tries(clean, "{file}", page if mask(page) == page else "", cmd, ledger)
+        ideas = told.get((req.method, req.url), ())
+        if any(row["kind"] in _ABOUT_MONEY for row in ideas):
+            hand = [h for h in hand if h != PAY]
+        hand = [*(f"{row['title']} ({row['location']}): {'; '.join(row['detail']['try_by_hand'])}." for row in ideas), *hand]
         if not any(" authz " in t[2] for t in tries):
             before = [b for b in before if not b.startswith(("The id (", "Account B must"))]
         if "PUT-YOUR-" in clean.url + clean.body:
@@ -252,7 +263,7 @@ def build(held: List[dict], writes: List[Req], reads: List[str], session, rules,
         if not tries and not hand:
             continue
         out.append({"title": f"{clean.method} {u.path or '/'}", "reason": why.get((req.method, req.url.partition("?")[0]), "a request that may write data: yours to start"),
-                    "url": clean.url, "method": clean.method, "value": max([t[0] for t in tries] + [76 if "pay" in h else 20 for h in hand]), "could_show": [t[1] for t in tries], "commands": [t[2] for t in tries],
+                    "url": clean.url, "method": clean.method, "value": max([t[0] for t in tries] + [76 if h == PAY else 20 for h in hand] + [_LEADS.get(row["kind"], 0) for row in ideas]), "could_show": [t[1] for t in tries], "commands": [t[2] for t in tries],
                     "before": before, "by_hand": hand, "slug": slug, "request": _as_file(clean) if len(clean.body) <= MAX_BODY else ""})
     out += _others(held, reads, cmd, known)
     out.sort(key=lambda s: -s["value"])

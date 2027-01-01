@@ -53,6 +53,10 @@ def serious(signal: dict) -> bool:
         str(signal.get("kind", "")).startswith(("secrets.", "debug_endpoints.", "error_leak.", "pii.")) or signal.get("severity") == "high")
 
 
+def _is_lead(signal: dict) -> bool:
+    return str(signal.get("kind", "")).startswith("logic.")
+
+
 def signal_rows(result: dict) -> tuple:
     """``(serious signals, one per kind and address; {kind: count} of the others that are at least medium)``."""
     rows, others = {}, {}
@@ -61,7 +65,7 @@ def signal_rows(result: dict) -> tuple:
             continue
         if serious(s):
             rows.setdefault((s.get("kind"), str(s.get("url", "")).partition("?")[0], (s.get("detail") or {}).get("fingerprint")), s)
-        elif s.get("severity") in ("medium", "high"):
+        elif s.get("severity") in ("medium", "high") and not _is_lead(s):
             others[s.get("kind")] = others.get(s.get("kind"), 0) + 1
     return list(rows.values()), dict(sorted(others.items(), key=lambda kv: -kv[1]))
 
@@ -161,6 +165,11 @@ def to_markdown(result: dict, guard: dict) -> str:
                 for s in signals[:40]]
         out += [f"- {len(signals) - 40} more like these are in result.json"] if len(signals) > 40 else []
         out += [f"- Others, medium: {_t(', '.join(f'{k} ({n})' for k, n in others.items()), 600)}"] if others else []
+        out.append("")
+    if leads := [s for s in result.get("signals") or () if _is_lead(s)]:
+        out += ["## Business logic to try by hand", "", "The shape of these requests raises the question. A sound endpoint has the same shape, so this is no finding.", ""]
+        out += [f"- **{_t(s.get('title'))}**: {_t(s.get('evidence'), 400)} {_t('; '.join((s.get('detail') or {}).get('try_by_hand') or ()), 500)}" for s in leads[:20]]
+        out += [f"- {len(leads) - 20} more are in result.json"] if len(leads) > 20 else []
         out.append("")
     if result["chains"]:
         out += ["## Chains worth trying", "", "Suggestions: the links were seen separately.", ""]
