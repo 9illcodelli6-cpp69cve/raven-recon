@@ -38,6 +38,7 @@ HOST, REQUEST = "(host)", "(request)"   # where a check that has no single input
 NOTHING = "the check found nothing to send here"
 SILENT = "the request itself got no answer"
 UNDECIDED = "no verdict: "
+PROVEN = "already confirmed on this input by "     # no gap: a second proof by other means was left out
 CRASH = "failed in RAVEN itself: "      # the scan lists these with their text among its errors
 MAX_PLACES = 100_000
 MAX_MARKS = 5_000                       # distinct results; a target that invents reasons gets a common one
@@ -307,7 +308,7 @@ class Coverage:
             places = [p for p in places if p.endpoint != ANY]
             for check, mark in cells if places else ():
                 if mark.outcome in (*TESTED, "held") or mark.reason in (NOTHING, SILENT) or mark.reason in told \
-                        or mark.reason.startswith(CRASH):
+                        or mark.reason.startswith((CRASH, PROVEN)):
                     continue
                 group = groups.setdefault((mark.outcome, mark.reason), [0, {}, {}])
                 group[0] += len(places)

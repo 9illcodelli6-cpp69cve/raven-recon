@@ -435,3 +435,24 @@ def test_public_and_broken_key_sets_are_quiet(keys):
 def test_host_without_a_key_set():
     found, lab = jwks_scan([])
     assert found == [] and len(lab.hits) == 4
+
+
+def test_another_service_behind_the_same_gateway_gets_a_route_of_its_own():
+    """The first routes use up the limit; /media has its own code for tokens and is still looked at, once."""
+    good, bad = api().routes["/me"], api("none").routes["/me"]
+    lab = Lab({**{f"/rest/r{i}": good for i in range(5)}, "/media/v1/lists": bad, "/media/v1/songs": bad, "/print/v1/sheets": good})
+    with lab.session(headers={"Authorization": "Bearer " + issue()}) as s:
+        paths = [*(f"/rest/r{i}" for i in range(5)), "/media/v1/lists", "/media/v1/songs", "/print/v1/sheets"]
+        found = [f.url for p in paths for f in run_check(s, j.AlgNone(), Req(lab.url(p)))]
+    asked = [h.path for h in lab.hits]
+    assert found == [lab.url("/media/v1/lists")]
+    assert asked.count("/rest/r4") == asked.count("/media/v1/songs") == 2          # only the normal answer
+
+
+def test_many_folders_do_not_mean_many_tests():
+    lab = Lab({"/s*": api().routes["/me"]})
+    with lab.session(headers={"Authorization": "Bearer " + issue()}) as s:
+        for i in range(25):
+            run_check(s, j.AlgNone(), Req(lab.url(f"/s{i}/me")))
+    tested = {h.path for h in lab.hits if sum(g.path == h.path for g in lab.hits) > 2}
+    assert len(tested) == j.MAX_ROUTES + j.MAX_AREAS

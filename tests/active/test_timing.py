@@ -282,3 +282,20 @@ def test_boolean_sees_through_noise(kind, least):
 def test_noise_is_never_a_boolean_finding(kind):
     runs = [boolean(kind, False, seed) for seed in range(150)]
     assert not any(found for found, _ in runs) and max(n for _, n in runs) <= 50
+
+
+def test_the_noise_of_an_address_is_learned_once_for_all_its_inputs():
+    """Ten inputs of a page that takes three to nine seconds by itself: two are measured, the rest is said to be left out."""
+    rng, sent = random.Random(2), []
+
+    def send(d):
+        sent.append(urlsplit(d["url"]).path)
+        return {"ok": True, "status": 200, "headers": {}, "body": "x", "elapsed_ms": int(rng.uniform(3000, 9000)) if "slow" in d["url"] else 5}
+    ses = Session(Client(send, allows_url=lambda u: True, rate=1e9, max_requests=10 ** 6), None, allow_risk=("safe", "intrusive"))
+    names = "&".join(f"p{i}=7" for i in range(5))
+    for path in ("slow", "fast"):
+        for check in (sqli.SqlTime, cmdi.CmdiTime):
+            for point in insertion_points(Req(f"http://lab.test/{path}?{names}")):
+                assert list(check().run_point(ses, point, None)) == []
+    assert sent.count("/slow") <= timing.MAX_NOISY * timing.MAX_REQUESTS and sent.count("/fast") > 30
+    assert len(ses.notes) == 10 and sum("not measured: 2 other inputs" in n for n in ses.notes) == 8

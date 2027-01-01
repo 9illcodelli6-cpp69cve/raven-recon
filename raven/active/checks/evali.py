@@ -13,13 +13,17 @@ expression breaks out of a quoted string. The forms cover:
 Payloads hold constants and operators only: no function is called, no name is read, nothing is assigned.
 SQL joins strings with other operators, so a SQL injection does not match.
 
-Proof: two rounds with new numbers and markers, and a control with the same arithmetic but without the joining
+A number that goes into a sum never shows markers (``eval(value + " * 10")``). There the value is multiplied with a comparison of
+constants that only one family of languages accepts: ``2*(typeof 41=='number')`` is still 2, ``2*(typeof 41=='string')`` is 0.
+Proof: the page follows the truth four times. A calculator, a database and a cast to a number treat both forms alike.
+
+Proof for the others: two rounds with new numbers and markers, and a control with the same arithmetic but without the joining
 operators that must not show its product (a page that fills in sums inside any text would). Because a template engine in
 code context evaluates these forms as well, a hit is followed by a run of ``ssti.eval`` on the point; if that proves a
 template injection this check reports nothing: the flaw is listed there, so keep both checks selected.
 
 Requests per insertion point without a finding (baselines are shared): 1 when unbalanced quotes change nothing,
-else 11; 2 more when a page computes sums. A hit adds at most 3 and the up to 14 of ``ssti.eval``.
+else 6, and 6 more when text added to the value shows in the page; 2 more when a page computes sums; a number 1 more, and 4 when the page takes ``2*1`` for 2. A hit adds at most 3 and the up to 14 of ``ssti.eval``.
 Limits: only values whose result reaches the response are found, not blind evaluation; statement contexts, Lua,
 ASP and expression languages without string joining are not covered. The engine may be a sandbox: what it gives access to
 is not tested.
@@ -32,7 +36,7 @@ from typing import NamedTuple
 from ..http import Resp
 from ..model import Check, CheckInfo
 from ..registry import register
-from .sqli import Differ, rnd
+from .sqli import _NUMBER, Differ, rnd
 from .ssti import SstiEval, _mark, _operands, _text
 
 _FILTERED = (403, 406, 429)
@@ -52,6 +56,12 @@ EL = Form("Java EL 3", "{q}{l}{q}+={e}+={q}{r}{q}")
 # (form, quote, break out of a string with that quote)
 PLAN = tuple((form, "'", False) for form in (JOIN, FORMAT, DOT, EL)) + tuple(
     (form, quote, True) for quote in "'\"" for form in (JOIN, FORMAT, DOT))
+
+# (languages, true, false): comparisons of constants. {a}, {b} are random letters, {n} a random number.
+TRUTHS = (("JavaScript", "{v}*(typeof {n}=='number')", "{v}*(typeof {n}=='string')"),
+          ("Python", "{v}*('{a}'*2=='{a}{a}')", "{v}*('{a}'*2=='{a}{b}')"),
+          ("PHP", "{v}*('{a}'.'{b}'=='{a}{b}')", "{v}*('{a}'.'{b}'=='{b}{a}')"),
+          ("Ruby or a Java expression language", "('{a}'+'{b}'=='{a}{b}' ? {v} : 0)", "('{a}'+'{b}'=='{b}{a}' ? {v} : 0)"))
 
 
 def expression(form: Form, quote: str, inside: bool, arithmetic: str) -> tuple:
@@ -92,7 +102,13 @@ class CodeEval(Check):
         def shows(resp: Resp, text: str) -> bool:
             return resp.ok and text.lower() in _text(resp).lower()
 
-        for form, quote, inside in PLAN:
+        if _NUMBER.fullmatch(point.value) and float(point.value) and (found := self._number(differ, point)):
+            yield found
+            return
+        # Inside a quoted string any text added to the value would show as well.
+        mark = _mark()
+        plan = PLAN if shows(differ.ctx.send(point.append(mark)), mark) else [p for p in PLAN if not p[2]]
+        for form, quote, inside in plan:
             _, resp, _, want = evaluates(form, quote, inside)
             if not shows(resp, want):
                 continue
@@ -118,6 +134,37 @@ class CodeEval(Check):
                 detail={"language": language, "context": "string" if inside else "expression", "payload": payload,
                         "rendered": want})
             return
+
+    def _number(self, differ, point):
+        """The value is part of a calculation: the page shows a result of it, never the value."""
+        value = point.value
+        if differ.expect(lambda: differ.get(f"{value}*1"), True) is None:
+            return None
+
+        def render(template):
+            a, b = _mark()[:3], _mark()[:3] + "q"           # never the same text
+            return template.replace("{v}", value).replace("{n}", str(rnd())).replace("{a}", a).replace("{b}", b)
+        for language, true, false in TRUTHS:
+            shown, differ.others = {}, []
+            for want in (True, False, False, True, False, True, True, False):
+                payload = render(true if want else false)
+                resp = differ.expect(lambda: differ.get(payload), want)
+                if resp is None or resp.status in _FILTERED:
+                    break
+                shown.setdefault(want, (payload, resp))
+            else:
+                if not differ.stands():
+                    return None
+                (yes, _), (no, resp) = shown[True], shown[False]
+                return self.finding(
+                    url=point.request.url, point=point, request=point.build(no), response=resp, steps=[point.build(yes), point.request],
+                    confidence="confirmed", title=f"Server-side code evaluation in {point.name} ({language})",
+                    evidence=f"{yes} gives the page of {value} and {no} another one, four times each with new constants. Only {language} "
+                             "reads these comparisons.",
+                    description="The value runs as program code on the server. Only comparisons of constants were evaluated; whether "
+                                "the evaluator gives access to files, data or commands was not tested.",
+                    detail={"language": language, "context": "number", "payload": yes, "false": no})
+        return None
 
     @staticmethod
     def _language(ctx, point, form, quote, inside) -> str:

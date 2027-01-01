@@ -11,10 +11,11 @@ KINDS = [("xss.dom", "dom-xss"), ("browser.dom", "dom-xss"), ("xss.", "xss"), ("
          ("ssrf.", "ssrf"), ("redirect.", "redirect"), ("crlf.", "crlf"), ("xxe.", "xxe"), ("nosqli.", "nosqli"), ("cors.", "cors"), ("host.", "host-header"), ("cache.", "cache"), ("jwt.", "jwt"), ("csrf.", "csrf"), ("graphql.csrf", "csrf"), ("graphql.get_mutation", "csrf"), ("oauth.", "oauth"),
          ("authz.bola", "idor"), ("authz.bfla", "bfla"), ("authz.unauthenticated", "missing-auth"), ("api.auth_not_enforced", "missing-auth"), ("graphql.unauth_data", "missing-auth"), ("graphql.field_read", "idor"), ("graphql.introspection", "introspection"), ("graphql.field_suggestions", "introspection"),
          ("graphql.batching", "alias-batching"), ("graphql.alias", "alias-batching"), ("graphql.", ""), ("race.", "race"), ("massassign.", "mass-assignment"), ("params.identity_override", "idor"), ("params.", "hidden-param"), ("access.", "access-bypass"), ("apiver.", "old-version"),
-         ("exposure.secret", "secret"), ("js.secret", "secret"), ("exposure.", "exposed-file"), ("upload.", "upload"), ("api.", ""), ("jsrecon.sourcemap", "source-map")]
+         ("exposure.secret", "secret"), ("js.secret", "secret"), ("exposure.", "exposed-file"), ("upload.", "upload"), ("api.", ""), ("jsrecon.sourcemap", "source-map"), ("jsonp.", "jsonp"), ("reset.", "token-leak")]
 TEXT_PLACE = {"stored-xss", "secret", "source-map", "access-bypass", "upload", "race"}          # these tools name the place in their evidence
 # A passive signal counts as a hint only when it speaks of the weakness, not when it merely sits on the same page.
-HINTS = {"secrets.": ("secret", "token-leak", "missing-auth", "exposed-file"), "error_leak.": ("sqli", "info-leak"), "api_schema.sensitive": ("excessive-data", "token-leak", "missing-auth"), "html_forms.csrf": ("csrf",), "cors.": ("cors",), "pii": ("excessive-data", "missing-auth", "bfla")}
+HINTS = {"secrets.": ("secret", "token-leak", "missing-auth", "exposed-file"), "error_leak.": ("sqli", "info-leak"), "api_schema.sensitive": ("excessive-data", "token-leak", "missing-auth"), "html_forms.csrf": ("csrf",), "cors.": ("cors",), "pii": ("excessive-data", "missing-auth", "bfla"),
+         "logic.client-price": ("business-logic",), "logic.amount": ("business-logic",), "logic.code-attempts": ("no-rate-limit", "alias-batching"), "logic.object-id": ("idor",)}
 LEVELS = ("info", "low", "medium", "high", "critical")
 
 
@@ -53,7 +54,8 @@ def judge(findings: list[dict], signals: list[dict], key, safe, settled=()) -> d
     used = {n for h in hits.values() for n in h}; out = {}
     for w in key:
         other = [n for n, f in enumerate(findings) if n not in used and kinds[n] and same_spot(f, w.bad, texts[n])]
-        quiet = [s["kind"] for s in signals if any(s["kind"].startswith(k) and w.kind in v for k, v in HINTS.items()) and LEVELS.index(s.get("severity") or "info") >= 1 and same_place(w.bad.path, urlsplit(str(s.get("url") or s.get("location") or "")).path)]
+        quiet = [s["kind"] for s in signals if any(s["kind"].startswith(k) and w.kind in v for k, v in HINTS.items()) and LEVELS.index(s.get("severity") or "info") >= 1
+                 and any(same_place(w.bad.path, urlsplit(str(u)).path) for u in s.get("urls") or [s.get("url") or s.get("location") or ""])]
         out[w.id] = {"verdict": "found" if hits[w.id] else "wrong class" if other else "signal" if quiet else "missed", "by": sorted({findings[n]["check_id"] for n in hits[w.id]}), "other": sorted({findings[n]["check_id"] for n in other}), "signals": sorted(set(quiet))}
     used |= {n for n, f in enumerate(findings) if any(same_spot(f, w.bad, texts[n]) for w in key)}
     false, extra = [], []

@@ -37,6 +37,18 @@ def exchange_text(exchange) -> str:
         return ""
 
 
+def leads(signals: list) -> list:
+    """The signals that are places to try something by hand."""
+    return [s for s in signals if str(s.get("kind")).startswith("logic.")]
+
+
+def lead_lines(signals: list, most: int = 8) -> list:
+    rows = leads(signals)
+    return [f"try by hand: {s['title']}: {s['evidence']} Start with: {(s['detail'].get('try_by_hand') or [''])[0]}"
+            + (f" ({s['pages'] - 1} more addresses)" if s.get("pages", 1) > 1 else "") for s in rows[:most]] + (
+        [f"try by hand: {len(rows) - most} more in the --md and --json output"] if len(rows) > most else [])
+
+
 def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
     s = report.to_dict()["stats"]
     out = [f"# {title}", "",
@@ -64,6 +76,13 @@ def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
             out += ["**Recorded answer:**", "", _code(answer), ""]
         if f.remediation:
             out += [f"**Fix:** {_line(f.remediation)}", ""]
+    hints = leads(report.signals)
+    if hints:
+        out += ["## To try by hand", "", "Leads, not findings: a sound endpoint has the same shape. RAVEN has sent nothing for these.", ""]
+        for s in hints[:50]:
+            out += [f"- **{_line(s['title'])}** ({', '.join(_span(u) for u in s['urls'][:5])}{' ...' if s['pages'] > 5 else ''}). {_line(s['evidence'])}",
+                    *(f"  - {_line(t)}" for t in s["detail"].get("try_by_hand", ()))]
+        out.append("")
     if report.signals:
         out += ["## Passive review signals", "", "One row per host and place. The JSON output lists the pages.", "",
                 "| Severity | Signal | Where | Pages |", "|---|---|---|---|"]

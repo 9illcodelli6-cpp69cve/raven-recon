@@ -241,6 +241,17 @@ class _Control:
             loc = re.sub(re.escape(v), "{value}", loc, flags=re.I)
         return normalise(loc)
 
+    def _usual_place(self, place: str) -> bool:
+        """Whether harmless requests were sent there. A part that is new in every answer (a one-time code) does not count."""
+        def parts(text):
+            u = urlsplit(text)
+            return {("host", 0): u.netloc, **{("path", i): v for i, v in enumerate(u.path.split("/"))},
+                    **{("query", k): v for k, v in parse_qsl(u.query, keep_blank_values=True)}}
+        new = parts(place)
+        known = [p for p in map(parts, self.places) if p.keys() == new.keys()]
+        moving = {k for k in new if len(seen := {p[k] for p in known}) > 1 and (k[0] == "query" or min(map(len, seen)) >= 12)}
+        return any(all(k in moving or p[k] == new[k] for k in new) for p in known)
+
     @staticmethod
     def _headers(p: _Probe) -> set:
         return {h for h in p.resp.headers if not _VOLATILE_HEADERS.fullmatch(h)}
@@ -278,7 +289,7 @@ class _Control:
         if r.status not in self.statuses:
             out["status"] = f"{'/'.join(map(str, sorted(self.statuses)))} -> {r.status}"
         place = self._place(p)
-        if place not in self.places:
+        if not self._usual_place(place):
             out["location"] = redact(f"redirect target {place or '(none)'}")[:200]
         if r.content_type not in self.types:
             out["content_type"] = f"{'/'.join(sorted(self.types))} -> {r.content_type}"

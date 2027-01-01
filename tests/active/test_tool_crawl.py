@@ -286,3 +286,24 @@ def test_tool_contract():
     text = "\n".join(out.lines)
     assert lab.base in text and "page limit reached (10)" in text and "other.example" in text and len(out.lines) < 40
     assert all(isinstance(r, dict) for r in out.data["requests"]) and isinstance(Req(lab.url("/")), Req)
+
+
+def test_a_value_of_the_site_stands_for_a_made_up_one():
+    """/items/1 is a guess from the script and answers too; the request that gets tested is the one the site links."""
+    lab = Lab({"/": lambda r: (200, {"Content-Type": "text/html"}, "<script>fetch('/items/' + id)</script><a href=/list>l</a>"),
+               "/list": lambda r: (200, {"Content-Type": "text/html"}, "<a href=/items/7731>mine</a>"),
+               "/items/*": lambda r: (200, {"Content-Type": "text/html"}, f"<p>{r.path}</p>")})
+    with lab.session() as s:
+        res = crawl(s, [lab.url("/")])
+    assert lab.url("/items/1") in res.sampled
+    assert [p for p in req_paths(lab, res) if p.startswith("/items/")] == ["/items/7731"]
+
+
+def test_scripts_are_requests_to_test_and_come_last():
+    lab = Lab({"/": lambda r: (200, {"Content-Type": "text/html"}, "<script src=/js/app.js></script><script src=/gone.js></script><script src='/me.js?callback=show'></script>"
+                               + "".join(f"<script src=/js/v{i}.js></script>" for i in range(20))),
+               "/js/*": lambda r: (200, {"Content-Type": "text/javascript"}, "let a=1"), "/me.js": lambda r: (200, {"Content-Type": "text/javascript"}, "show({})"),
+               "/gone.js": lambda r: (200, {"Content-Type": "text/html"}, "<h1>Welcome</h1>")})
+    with lab.session() as s:
+        got = [r.url.removeprefix(lab.base) for r in crawl(s, [lab.url("/")]).requests]
+    assert got[0] == "/" and got[1:3] == ["/me.js?callback=show", "/js/app.js"] and len(got) <= 2 + 10 and "/gone.js" not in got

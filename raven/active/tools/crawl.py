@@ -66,6 +66,7 @@ PARAMS = (
 )
 
 MAX_SCRIPTS, MAX_MAPS, MAX_SITEMAPS, MAX_ORIGINS = 60, 20, 15, 10
+MAX_TESTED_SCRIPTS = 10         # plain script files among the requests to test
 SHAPE_CAP, SLUG_CAP, PATH_CAP = 3, 12, 20       # fetches per shape / per slug template / per path
 MAX_KNOWN_URLS = 20_000                         # distinct URLs remembered
 MAX_REQUESTS = 1000                             # requests returned
@@ -442,6 +443,7 @@ class _Crawler:
         self.sampled: dict = {}
         self.unsent: list = []
         self.unread_scripts: list = []
+        self.answered: list = []            # scripts that were read: no error page, no page for everything
         self.scripts: deque = deque()       # (URL, document URL, depth)
         self.seen_scripts: set = set()
         self.scripts_read = self.maps = self.sitemaps = 0
@@ -883,6 +885,7 @@ class _Crawler:
         self.scripts_read += 1
         resp, text = self.document(url)
         if text:
+            self.answered.append(url)
             self.read_js(text, url, document, depth)
             self.read_sourcemap(text, resp.headers, url, document, depth)
 
@@ -1012,11 +1015,14 @@ class _Crawler:
         for call in self.writes:
             self.list_write(call)
         res = self.res
-        good = [u for u, ok in self.visited.items() if ok and u not in self.probes]
+        # One request stands for all of its shape: rather one with a value of the site than one with a made-up value.
+        good = sorted((u for u, ok in self.visited.items() if ok and u not in self.probes), key=self.sampled.__contains__)
         open_ = [u for u in self.depth if u not in self.visited and u not in self.dangerous
                  and self.failures[origin_of(u)] < 3]
         seen = set()
-        for req in [*map(Req, good), *self.unsent, *map(Req, open_)]:
+        # Scripts come last: one with a query is a program that answers (JSONP), the others may hold or name what is not for everybody.
+        scripts = [u for u in self.answered if "?" in u] + [u for u in self.answered if "?" not in u][:MAX_TESTED_SCRIPTS]
+        for req in [*map(Req, good), *self.unsent, *map(Req, open_), *map(Req, scripts)]:
             key = request_key(req)
             if key not in seen and len(res.requests) < MAX_REQUESTS:
                 seen.add(key)

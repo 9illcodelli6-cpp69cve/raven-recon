@@ -168,6 +168,7 @@ class Session:
     log: Callable[[str], None] = lambda text: None
     partial: Optional[Callable[[], "ToolResult"]] = None   # what a tool has so far, read after StopScan
     notes: list = field(default_factory=list)    # tests that could not be done, for ``ScanReport.skipped``
+    only_path: str = ""                          # set while one finding is proven again: a host check that goes through a list of paths asks for this one
     _baselines: dict = field(default_factory=OrderedDict)
     _lock: Any = field(default_factory=threading.Lock)
 

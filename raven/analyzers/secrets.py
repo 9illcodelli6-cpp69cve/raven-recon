@@ -975,6 +975,22 @@ RULES: tuple[SecretRule, ...] = (
         generic=True,
     ),
     SecretRule(
+        # Named for the server's own use. Not "server": a browser subscribes to push messages with a public "server key".
+        id="server-side-key",
+        title="High-entropy value assigned to the name of a service, admin or internal key",
+        pattern=re.compile(
+            r"(?<![A-Za-z])(?:service|internal|admin|master|deploy|backend|webhook|cron|job)[_-]?(?:api[_-]?)?(?:key|token|secret)"
+            + _SEP + r"""(?P<q>\\?["'`])(?P<secret>[^\s"'`\\]{16,200})(?P=q)""",
+            _AI,
+        ),
+        severity="medium",
+        reference=_CWE_798,
+        validator=_valid_generic_key,
+        confidence=0.6,
+        keywords=("key", "secret", "token"),
+        generic=True,
+    ),
+    SecretRule(
         id="generic-password",
         title="Literal value assigned to a password name",
         pattern=re.compile(

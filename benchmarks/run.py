@@ -7,6 +7,8 @@
     python3 -m benchmarks.run --compare old.json               run, then show what was gained and lost
     python3 -m benchmarks.run --report new.json --compare old.json      no run, only the table
 
+Lab 3 was held out until 2027-01-01; rules written since then have seen it (see results/*misses*.md).
+
 Everything stays on loopback. Times depend on the machine; found and missed hardly do."""
 from __future__ import annotations
 

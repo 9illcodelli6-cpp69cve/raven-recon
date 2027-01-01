@@ -52,11 +52,12 @@ def valid(token):
 CHECKS = ("redirect.open", "ssrf.inband", "ssrf.oob", "ssrf.oob_headers", "crlf.header", "crlf.path", "host.reflection", "cors.misconfig",
           "cache.unkeyed_header", "cache.unkeyed_param", "cache.deception", "exposure.files", "exposure.backup_of_page", "access.bypass_403",
           "jwt.signature_not_verified", "jwt.alg_none", "jwt.weak_secret", "jwt.key_confusion", "jwt.kid_path", "jwt.embedded_jwk",
-          "jwt.expired_accepted", "massassign.reflected", "sspp.json", "smuggling.timing", "ws.cross_origin")
+          "jwt.expired_accepted", "massassign.reflected", "sspp.json", "smuggling.timing", "ws.cross_origin",
+          "exposure.secret", "jsonp.private_data", "reset.token_in_answer")
 FULL = bool(os.environ.get("RAVEN_NOISE_FULL"))
 SEEDS = ("/", "/login", "/search?q=chair", "/item/42?ref=home", "/go?next=/home&url=https%3A%2F%2Fwww.example.org%2Fa", "/preview?url=https://www.example.org/",
-         "/check?host=www.example.org", "/admin", "/api/me", "/app/index.php?page=about.html", "/static/app.js", "/headers", "/ws")
-WRITES = (("/api/me", "PUT", {"name": "Bob", "address": {"city": "Haifa"}}), ("/api/orders", "POST", {"item": 4, "note": "x"}))
+         "/check?host=www.example.org", "/admin", "/api/me", "/app/index.php?page=about.html", "/static/app.js", "/headers", "/ws", "/widget.js?callback=show")
+WRITES = (("/api/me", "PUT", {"name": "Bob", "address": {"city": "Haifa"}}), ("/api/orders", "POST", {"item": 4, "note": "x"}), ("/password/forgot", "POST", {"email": "a@shop.example"}))
 
 
 def scan(handler, *, seeds=SEEDS, writes=WRITES, token=None, budget=6000, **opt):
@@ -287,7 +288,23 @@ def jwt_200_errors(text):
     return handle
 
 
+SAMPLE = "postgres://app:Kq7vT2mWz9LxR4@db.internal:5432/app"
+
+
+def manual(r):
+    """Documentation with keys that look real, as pages, as articles in JSON and as text, and a widget with public data only."""
+    told = f"Set DATABASE_URL to an address such as {SAMPLE} and start the service again, then look at the log."
+    if r.path.endswith(".js"):
+        return 200, {"Content-Type": "text/javascript"}, f"show({json.dumps({'title': told, 'contact': 'help@shop.example'})})"
+    if r.path.startswith("/api"):
+        return 200, JSON, json.dumps({"title": "Setup", "html": f"<p>{told}</p>", "text": told})
+    if r.path == "/password/forgot":
+        return 200, JSON, json.dumps({"ok": True, "requestId": "%016x" % random.getrandbits(64), "token": "%032x" % random.getrandbits(128)})
+    return page(f"<p>{told}</p><pre>DATABASE_URL={SAMPLE}</pre>", title="Manual")
+
+
 SITES = {
+    "manual": manual,
     "single-page app": spa, "single-page app, admin denied": spa_with_denied_admin, "soft 404 that repeats the path": soft_404,
     "soft 404 search page": soft_404_search, "login wall": login_wall, "login wall on another host": login_wall_sso, "ordinary shop": shop,
     "CDN with random cache headers": random_cdn, "correct cache": lambda: KeyedCache(xfh_page), "flaky cached origin": lambda: KeyedCache(flaky_cached),

@@ -244,6 +244,8 @@ def dialect(text, name):
         bad, text = "||" in text, re.sub(r"'(?:\s|/\*'\d+\*/)+'", "", text)
     elif name == "Microsoft SQL Server":
         bad, text = "||" in text, text.replace("+", "||")
+    elif name == "PostgreSQL":
+        bad, text = False, re.sub(r"'[ \t]*\n\s*'", "", text)
     else:
         bad = False
     if bad:
@@ -336,12 +338,112 @@ def test_nothing_to_mend(name):
     assert found == [] and hits <= 2 + 3 + 16 + 8
 
 
-@pytest.mark.parametrize("path,method", [("/log/update", "GET"), ("/guestbook", "POST"), ("/log", "PUT")])
-def test_statements_of_a_writing_request_are_not_mended(path, method):
-    lab = Lab({path: statement("insert into log values('{}')", STATIC)})
+def written(route, path="/guestbook", method="POST", value="alice"):
+    lab = Lab({path: route})
     with lab.session(allow=("safe", "state_changing")) as s:
-        assert run_check(s, sqli.SqlBoolean(), Req(lab.url(path + "?v=alice"), method)) == []
-    assert not any(re.search(r"\|\||'\+|' '", h.query["v"]) for h in lab.hits)
+        return run_check(s, sqli.SqlBoolean(), Req(lab.url(f"{path}?v={quote(value)}"), method)), lab.hits
+
+
+@pytest.mark.parametrize("error", [OOPS, SORRY])
+@pytest.mark.parametrize("path,method", [("/log/update", "GET"), ("/guestbook", "POST"), ("/log", "PUT")])
+def test_statement_of_a_writing_request_mends_with_doubled_quotes_alone(path, method, error):
+    """No operator of SQL is sent there: on MySQL || is OR, and a value cut in two could name another record."""
+    found, hits = written(statement("insert into log values('{}')", STATIC, error), path, method)
+    assert [(f.confidence, f.detail["dbms"]) for f in found] == [("firm", "unknown")]
+    sent = [h.query["v"] for h in hits]
+    assert len(sent) <= 2 + 3 + 21 and all(re.match(r"(?:\(CASE WHEN .* THEN )?alice(?!\d)", v) for v in sent)
+    assert not any(re.search(r"\|\||'\+|%|--|#", v) for v in sent)
+    mysql, _ = written(statement("insert into log values('{}')", STATIC, error, "MySQL/MariaDB"), path, method)
+    assert [(f.confidence, f.detail["dbms"]) for f in mysql] == [("confirmed", "MySQL/MariaDB")]
+    postgres, _ = written(statement("insert into log values('{}')", STATIC, error, "PostgreSQL"), path, method)
+    assert [(f.confidence, f.detail["dbms"]) for f in postgres] == [("confirmed", "PostgreSQL")]
+    assert any("YAML" in t for t in found[0].detail["not_tested"]) and not any("YAML" in t for t in postgres[0].detail["not_tested"])
+
+
+def test_a_writing_request_that_shows_what_it_stored():
+    def route(r):
+        con = db()
+        try:
+            text = con.execute("select '" + r.query["v"] + "'").fetchone()[0]
+        except sqlite3.Error:
+            return OOPS
+        return 200, H, f"<p>You wrote:</p>\n<q>{html.escape(text)}</q>"
+    assert len(written(route)[0]) == 1
+
+
+@pytest.mark.parametrize("name", NO_MEND)
+def test_nothing_to_mend_in_a_writing_request(name):
+    route, value = NO_MEND[name]
+    found, hits = written(route, value=value)
+    assert found == [] and len(hits) <= 2 + 3 + 20
+
+
+def test_doubled_quotes_never_widen_a_write():
+    """Pasted into UPDATE and DELETE of a database that reads the leading number, as MySQL does."""
+    for value in ("7", "alice"):
+        for plan in sqli._WRITTEN:
+            for form in (*plan.good, *plan.bad):
+                p = form.replace("{v}", value).replace("{n}", "4711").replace("{t}", "q1a2")
+                text = re.sub(r"'(?:\s|/\*'\d+\*/)+'", "", f"'{p}'")[1:-1].replace("''", "'")        # two strings side by side are one
+                assert re.match(rf"{value}(?!\d)", text)
+                for sql in ("delete from t where name='{}'", "update t set color='x' where id='{}'"):
+                    con = db()
+                    try:
+                        con.execute(sql.replace("{}", p))
+                    except sqlite3.Error:
+                        pass
+                    assert con.execute("select * from t").fetchall() == ROWS
+
+
+# ── sign-in forms ────────────────────────────────────────────────────────────
+
+def signin(sql, columns="id, name", error=False, lock=0):
+    tries = []
+
+    def route(r):
+        tries.append(1)
+        if lock and len(tries) > lock:
+            return 200, H, "<h1>Too many attempts</h1>"
+        try:
+            rows = db().execute(f"select {columns} from t where " + sql.replace("{}", r.form["user"]), () if "{}" in sql else (r.form["user"],)).fetchall()
+        except sqlite3.Error:
+            rows = []
+        return (302, {"Location": "/home"}, "") if rows else (401, H, "<h1>Sign in</h1><p>Wrong name or password.</p>")
+    return route
+
+
+def login(route, body="user=nobody&pass=wrong", fuzz=True):
+    lab = Lab({"/login": route})
+    with lab.session(allow=("safe", "intrusive", "state_changing")) as s:
+        s.client.logins.fuzz, s.client.logins.attempts = fuzz, 60
+        return run_check(s, sqli.SqlLogin(), Req(lab.url("/login"), "POST", {"Content-Type": "application/x-www-form-urlencoded"}, body)), lab.hits
+
+
+@pytest.mark.parametrize("columns,n", [("id", 1), ("id, name", 2), ("id, name, color, score", 4)])
+def test_login_finds_a_row_of_its_own(columns, n):
+    found, hits = login(signin("name='{}' and color='x'", columns))
+    assert [(f.param, f.confidence, f.detail["columns"]) for f in found] == [("user", "confirmed", n)]
+    assert len(hits) <= 2 + 1 + n + 4
+    sent = [h.form["user"] for h in hits]
+    # Nobody's name and no condition that is true for somebody: the only row is the empty one.
+    assert all(v.startswith("nobody") for v in sent) and not any(re.search(r"(?i)\bor\b|admin|1=1|\bfrom\b", v) for v in sent)
+
+
+def test_login_leaves_others_alone():
+    assert login(signin("name=? and color='x'"))[0] == []
+    found, hits = login(signin("name='{}' and color='x'", "id, name, color, score, 1, 1", lock=5))         # a lock is no row
+    assert found == [] and len(hits) < 15
+    assert login(signin("name='{}'"), "user=nobody&page=2")[0] == []                                        # no password: no sign-in form
+    found, hits = login(signin("name='{}' and color='x'"), fuzz=False)                                       # the operator has not given the account up
+    assert found == [] and len(hits) <= 3
+
+
+def test_an_added_row_never_touches_a_write():
+    p = "alice' UNION SELECT NULL,NULL-- 4711"
+    for sql in ("delete from t where name='{}' and id=1", "update t set color='{}' where id=7", "insert into t values(1,'{}',3,4)"):
+        con = db()
+        with pytest.raises(sqlite3.Error):
+            con.execute(sql.replace("{}", p))
 
 
 # ── errors ───────────────────────────────────────────────────────────────────
@@ -588,3 +690,47 @@ def test_probes_of_a_writing_request_stay_with_its_record(path, method):
         sent = [r.query["v"] for r in lab.hits]
         assert len(sent) > 5 and not any("%" in v for v in sent)
         assert all(re.match(rf"(?:\(CASE WHEN .* THEN )?{value}(?!\d)", v) for v in sent), sent
+
+
+# ── a GraphQL query is sent with POST and still only reads ───────────────────
+
+def gql(sql, args=lambda s: ()):
+    def route(r):
+        doc = r.json
+        term = str((doc.get("variables") or {}).get("s", ""))
+        try:
+            rows = run(sql.replace("{}", term), args(term))
+        except sqlite3.Error:
+            return 200, {"Content-Type": "application/json"}, '{"errors":[{"message":"internal error"}]}'
+        return 200, {"Content-Type": "application/json"}, json.dumps({"data": {"people": [{"id": r[0], "name": r[1]} for r in rows]}})
+    return route
+
+
+def graphql_scan(route, operation="query"):
+    lab = Lab({"/graphql": route})
+    body = json.dumps({"query": operation + "($s:String){people(search:$s){id name}}", "variables": {"s": "li"}})
+    with lab.session(allow=("safe", "state_changing")) as s:
+        return run_check(s, sqli.SqlBoolean(), Req(lab.url("/graphql"), "POST", {"Content-Type": "application/json"}, body)), lab
+
+
+def test_boolean_finds_an_argument_of_a_graphql_query():
+    found, _ = graphql_scan(gql("select * from t where score > 5 and name like '%{}%'"))
+    assert [(f.confidence, f.param, f.detail["context"]) for f in found] == [("confirmed", found[0].param, "LIKE pattern")]
+    assert graphql_scan(gql("select * from t where score > 5 and name like '%'||?||'%'", lambda s: (s,)))[0] == []
+
+
+def test_a_graphql_mutation_gets_no_wildcard():
+    found, lab = graphql_scan(gql("select * from t where score > 5 and name like '%{}%'"), "mutation")
+    assert found == [] and not any("%" in str(h.json["variables"]) for h in lab.hits)
+
+
+def test_a_page_that_looks_at_the_last_letters_is_no_statement():
+    """Its message quotes the end of the value: whether that changes depends on where the value was cut, not on quotes."""
+    def route(r):
+        v = r.query["v"]
+        return 400, H, f"<h1>Bad request</h1><pre>cannot parse '{html.escape(v)}' near \"{html.escape(v[-3:])}\"</pre>"
+    for seed in range(8):
+        cuts = itertools.cycle([seed & 1, seed >> 1 & 1, seed >> 2 & 1, 1])
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(sqli.secrets, "randbelow", lambda n, real=sqli.secrets.randbelow: next(cuts) * (n - 1) if n == 4 else real(n))
+            assert scan(sqli.SqlBoolean, route, "alice")[0] == []

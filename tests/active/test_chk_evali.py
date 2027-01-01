@@ -13,7 +13,7 @@ from .lab import Lab, run_check
 from .test_noise_injection import NAMES, ROUTES
 
 H = {"Content-Type": "text/html"}
-WORST = 2 + 13
+WORST = 2 + 14
 STRING = r"(?:'([^'\"]*)'|\"([^'\"]*)\")"
 
 
@@ -147,3 +147,54 @@ def test_safe_twins(name):
 def test_noisy_site_is_silent():
     for path, route in ROUTES.items():
         assert scan(route, f"{path}?{NAMES.get(path, 'q')}={quote('lamp')}")[0] == [], path
+
+
+# ── a number inside a calculation ────────────────────────────────────────────
+
+def javascript(code):
+    """Python's eval behind the two JavaScript forms, which Python itself refuses."""
+    code = re.sub(r"typeof (\d+)==('\w+')", r"'number'==\2", code)
+    if re.search(r"'\w+'\*", code):                          # NaN
+        raise ValueError
+    return python(code)
+
+
+def ruby(code):
+    m = re.fullmatch(r"\(\(('\w+'\+'\w+'=='\w+') \? (\d+) : 0\)\)(.*)|(.*)", code)
+    return python(f"(({m[2]}) if {m[1]} else 0){m[3]}") if m[1] else python(code) if "'" not in code else 1 / 0
+
+
+def sqlite(code):
+    import sqlite3
+    return sqlite3.connect(":memory:").execute("select " + code).fetchone()[0]
+
+
+@pytest.mark.parametrize("language,run", [("JavaScript", javascript), ("Python", python), ("Ruby or a Java expression language", ruby)])
+def test_finds_a_number_in_a_calculation(language, run):
+    """The page shows the value times ten, so no marker and no product of ours can ever appear."""
+    found, hits = scan(app(run, "({})*10"), "/p?v=2")
+    assert [(f.confidence, f.detail["language"], f.detail["context"]) for f in found] == [("confirmed", language, "number")]
+    assert len(hits) <= 3 + 1 + 3 * 2 + 8 + 1
+
+
+def leading_number(code):
+    return int(re.match(r"\(?\s*(\d+)", code)[1]) * 10
+
+
+def sums_only(code):
+    if not re.fullmatch(r"[\d+*/(). -]+", code):
+        raise ValueError
+    return python(code)
+
+
+@pytest.mark.parametrize("run", [sqlite, leading_number, sums_only, lambda code: len(code) * 10, lambda code: 10 * sum(map(ord, code)) % 97],
+                         ids=["database", "intval", "calculator", "length", "checksum"])
+def test_a_number_that_is_not_run_as_code(run):
+    found, hits = scan(app(run, "({})*10"), "/p?v=2")
+    assert found == [] and len(hits) <= 2 + 1 + 1 + 2 * len(evali.TRUTHS) + 11 + 6
+
+
+def test_a_lookup_costs_few_requests():
+    """The page depends on the value but never shows it: no string that is joined there could be seen."""
+    found, hits = scan(lambda r: (200, H, "<p>Town</p>" if r.query["v"] == "jena" else "<p>Nothing here</p>"), "/p?v=jena")
+    assert found == [] and len(hits) == 2 + 1 + 1 + 4

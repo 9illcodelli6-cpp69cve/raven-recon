@@ -327,3 +327,36 @@ def test_dom_missing_script_page_and_csp():
     assert found == []
     found, _ = dom("out.innerHTML=window.name", hdr={**H, "Content-Security-Policy": "script-src 'nonce-a'"})
     assert found[0].severity == "medium" and found[0].detail["csp"]
+
+
+# ── filters that remove tags ─────────────────────────────────────────────────
+
+def strip_tags(text):
+    """Removes from every < to the next > outside quotes, and an open tag to the end, as PHP's strip_tags does."""
+    out, depth = [], 0
+    for c in text:
+        depth += c == "<"
+        if not depth:
+            out.append(c)
+        depth = max(0, depth - (c == ">"))
+    return "".join(out)
+
+
+def until_gone(text):
+    while (new := re.sub(r"<[^<>]*>", "", text)) != text:
+        text = new
+    return text.replace("<", "&lt;")
+
+
+@pytest.mark.parametrize("clean,template", [
+    (lambda v: re.sub(r"<[^<>]*>", "", v), "<<x>"), (lambda v: re.sub(r"<[^>]*>", "", v), "unclosed"),
+    (until_gone, ""), (strip_tags, ""), (lambda v: re.sub(r"[<>]", "", v), ""), (lambda v: re.sub(r"</?\w*>?", "", v), "")],
+    ids=["inner first", "needs an end", "until nothing is left", "strip_tags", "signs removed", "starts removed"])
+def test_filters_that_remove_tags(clean, template):
+    lab = Lab({"/p": lambda r: (200, {"Content-Type": "text/html"}, f"<html><body><p>Results for {clean(r.query['q'])}</p><p>none</p></body></html>")})
+    with lab.session() as s:
+        found = run_check(s, ReflectedXss(), Req(lab.url("/p?q=lamp")))
+    assert [f.confidence for f in found] == (["confirmed"] if template else [])
+    assert len(lab.hits) <= 2 + 7
+    if template == "<<x>":
+        assert "<<x>" in found[0].request.url or "%3C%3Cx%3E" in found[0].request.url

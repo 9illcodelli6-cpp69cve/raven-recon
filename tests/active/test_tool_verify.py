@@ -2,6 +2,7 @@ import copy
 import html
 import json
 import time
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -295,10 +296,27 @@ def test_real_host_check_exposed_file():
         found = Scanner(s, ScanOptions(checks=("exposure.files",), passive=False)).run([lab.url("/")]).findings
         cap = capsule(next(f for f in found if f.url.endswith("/.env")))
         assert "hunter22" not in json.dumps(cap)
-        assert verify(s, cap, rounds=1).verdict == "reproduced"
+        v = verify(s, cap, rounds=1)
+        # Only this path is asked for, not the whole list again.
+        assert v.verdict == "reproduced" and v.requests <= 10
         state["on"] = False
         v = verify(s, cap, rounds=1)
-        assert v.verdict == "not_reproduced" and v.requests <= proof.MAX_ROUND
+        assert v.verdict == "not_reproduced" and v.requests <= 10
+
+
+def test_host_check_whose_finding_is_not_in_the_list_of_paths():
+    """A source map is found through the scripts of the home page, a debug page through an address nobody has."""
+    source_map = json.dumps({"version": 3, "sources": ["webpack:///src/app.js"], "sourcesContent": ["let a = 1"], "mappings": "AAAA"})
+    lab = Lab({"/": lambda r: (200, HTML, "<h1>home</h1><script src='/static/app.js'></script>"),
+               "/static/app.js": lambda r: (200, {"Content-Type": "text/javascript"}, "let a=1"),
+               "/static/app.js.map": lambda r: (200, {"Content-Type": "application/json"}, source_map)},
+              lambda r: (404, HTML, "<h1>Page not found</h1><p>You're seeing this error because you have <code>DEBUG = True</code></p>"))
+    with lab.session() as s:
+        found = Scanner(s, ScanOptions(checks=("exposure.files",), passive=False)).run([lab.url("/")]).findings
+        assert sorted(urlsplit(f.url).path for f in found) == ["/", "/static/app.js.map"]
+        for f in found:
+            v = verify(s, capsule(f), rounds=1)
+            assert v.verdict == "reproduced" and v.requests <= 15, v
 
 
 def test_check_that_remembers_what_it_handled_runs_every_round(monkeypatch):

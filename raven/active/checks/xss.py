@@ -324,6 +324,14 @@ def _survivors(segment: str) -> set:
     return got
 
 
+def _unstripped(todo: list) -> list:
+    """Two forms of the same element for a filter that removes ``<...>`` once: one that is a tag only after the removal, and
+    one without an end, which the next ``>`` of the page closes."""
+    plain = next((p for p in todo if p.kind == "element" and p.template == f"<{MARK}>" and not p.decoded), None)
+    return [plain._replace(template=t, poc=poc, context=f"{plain.context}, behind a filter that removes tags once") for t, poc in (
+        (f"<<x>{MARK}>", "<<x>" + _IMG[1:]), (f"<{MARK} ", _IMG[:-1] + " "))] if plain else []
+
+
 def _segments(text: str, a: str, b: str) -> list:
     """What came back between the two markers (or a short window when the end was cut off)."""
     low, out = text.translate(_LOWER), []
@@ -436,7 +444,8 @@ class _Reflection(Check):
             places = len(_offsets(text, canary))
             if len(alive) != places:    # the page changed: no telling which is which
                 alive = [tuple(set().union(*column) for column in zip(*alive))] * places
-            todo = plans(text, canary, kind, alive)[:MAX_ATTEMPTS]
+            todo = plans(text, canary, kind, alive)[:MAX_ATTEMPTS] or (
+                _unstripped(todo) if PROBE_CHARS.replace("</>", "") in segments and kind == "html" else [])
         else:                           # the probe was refused; a smaller payload may still pass
             best = {p.kind: p for p in reversed(todo)}
             todo = sorted(todo, key=lambda p: best[p.kind] is not p)[:3]

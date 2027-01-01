@@ -27,7 +27,7 @@ from .lab import Lab, run_check
 H = {"Content-Type": "text/html; charset=utf-8"}
 T = {"Content-Type": "text/plain"}
 J = {"Content-Type": "application/json"}
-MODULES = ("sqli", "nosqli", "ssti", "csti", "cmdi", "xss", "lfi", "xxe")
+MODULES = ("sqli", "nosqli", "ssti", "csti", "evali", "cmdi", "xss", "lfi", "xxe")
 PASSWD = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\n"
 esc = html.escape
 
@@ -267,7 +267,38 @@ def docs(r):
     return page("<pre>" + "\n\n".join(esc(f"{t}\n{x}") for t, x in ARTICLES.items()) + f"\n{PASSWD}</pre>", "Manual")
 
 
+def odd_quotes(r):
+    """Counts quotes: an odd number is a mistake of the writer. Nothing is done with them."""
+    return (500, H, "<h1>Could not be saved</h1>") if value(r).count("'") % 2 else page("<p>Thank you.</p>", "Saved")
+
+
+def language(r):
+    """Text in a few languages; anything else, paths too, gives the first."""
+    return page(f"<p>{'God dag' if value(r) == 'sv' else 'Good day'}</p>", "Hello")
+
+
+def last_name(r):
+    """Keeps only what stands behind the last slash, as basename() does."""
+    name = value(r).replace("\\", "/").rpartition("/")[2]
+    return page(f"<p>{esc(ARTICLES[name])}</p>", "Article") if name in ARTICLES else (404, H, "<h1>No such article</h1>")
+
+
+def per_ten(r):
+    """Price for ten: reads the leading number and ignores the rest, as intval() does."""
+    m = re.match(r"\s*(\d{1,6})", value(r))
+    return page(f"<p>{int(m[1]) * 10 if m else 0} EUR</p>", "Price for ten")
+
+
+def tags_removed(r):
+    """Removes tags until none is left, then encodes."""
+    v = value(r)
+    while (new := re.sub(r"<[^<>]*>", "", v)) != v:
+        v = new
+    return page(f"<p>{esc(v)}</p>", "Plain")
+
+
 ROUTES = {
+    "/odd_quotes": odd_quotes, "/language": language, "/last_name": last_name, "/per_ten": per_ten, "/tags_removed": tags_removed,
     "/substring": substring, "/all_words": all_words, "/long_words": long_words, "/any_word": any_word, "/similar": similar,
     "/calculator": calculator, "/inline_sums": inline_sums, "/by_class": by_class, "/unbalanced": unbalanced, "/waf": waf,
     "/waf_untrue": waf_untrue, "/ab_test": ab_test, "/encodings": encodings, "/upper": shown(str.upper), "/lower": shown(str.lower),
@@ -275,9 +306,9 @@ ROUTES = {
     "/sorted": sorted_list, "/json": json_echo, "/wiki": wiki, "/error_quote": error_quote, "/objects": objects, "/docs": docs,
     "/support": support, "/counter": counter, "/markdown": markdown, "/plain_text": plain_text,
 }
-NAMES = {"/wiki": "path", "/plain_text": "doc"}
+NAMES = {"/language": "path", "/last_name": "path", "/wiki": "path", "/plain_text": "doc"}
 # Values that suit a route better than the common ones.
-VALUES = {"/calculator": {"alice": "7", "lamp": "7*6"}, "/slug": {"lamp": "7-blue-chair"}, "/sorted": {"alice": "name"},
+VALUES = {"/language": {"alice": "en", "lamp": "sv"}, "/per_ten": {"alice": "7", "lamp": "12"}, "/calculator": {"alice": "7", "lamp": "7*6"}, "/slug": {"lamp": "7-blue-chair"}, "/sorted": {"alice": "name"},
           "/plain_text": {"alice": "<note><to>alice</to><text>hello you</text></note>"}}
 
 
