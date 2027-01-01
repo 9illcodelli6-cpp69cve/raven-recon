@@ -35,7 +35,7 @@ from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
 from ..scope import canonical_url
-from ..sec_ai.cli import _public
+from ..sec_ai.cli import _public, connect_pinned, pinned
 from .http import Client, Req, Resp, StopScan
 
 MAX_RACE = 30
@@ -99,7 +99,11 @@ class _Target:
     port: int
     authority: str
     path: str
-    ip: str
+    ips: tuple              # checked addresses to connect to, in order
+
+    @property
+    def ip(self) -> str:
+        return self.ips[0]
 
 
 class _Reader:
@@ -231,11 +235,12 @@ class RawSender:
         if not self._private and not all(_public(ip) for ip in ips):
             raise _Refused("resolves to a non-public address (use --allow-private for a local lab)")
         return _Target(url, u.scheme, u.hostname, port, u.netloc, (u.path or "/") + (f"?{u.query}" if u.query else ""),
-                       str(ips[0]))
+                       pinned(ips))
 
     def _connect(self, t: _Target, timeout: float):
-        sock = socket.create_connection((t.ip, t.port), timeout)
+        sock = connect_pinned(t.ips, t.port, timeout)
         try:
+            sock.settimeout(timeout)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             return self._tls.wrap_socket(sock, server_hostname=t.host) if t.scheme == "https" else sock
         except BaseException:

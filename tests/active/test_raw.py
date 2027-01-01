@@ -12,6 +12,7 @@ from raven.active import raw as raw_mod
 from raven.active.http import Client, Req, StopScan
 from raven.active.raw import MAX_BODY, RawSender, make_raw_sender
 from raven.scope import Scope
+from raven.sec_ai.cli import make_sender
 
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
 
@@ -406,3 +407,15 @@ def test_special_addresses_are_refused_like_in_the_other_sender(monkeypatch, add
     family = socket.AF_INET6 if ":" in address else socket.AF_INET
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(family, socket.SOCK_STREAM, 6, "", (address, 80))])
     assert "non-public" in get(s, 80).error
+
+
+def test_a_dead_ipv6_address_does_not_hide_the_server(monkeypatch):
+    with server(reply(OK)) as (port, _):
+        both = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", port, 0, 0)),
+                (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+        monkeypatch.setattr(raw_mod.socket, "getaddrinfo",
+                            lambda host, *a, **k: both if host == "localhost" else [both["." in host]])
+        s = sender(port)
+        url = f"http://localhost:{port}/"
+        assert s.exchange(url, s.build(Req(url))).status == 200
+        assert make_sender(s._scope, True)({"url": url})["status"] == 200

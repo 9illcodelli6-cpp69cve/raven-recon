@@ -47,26 +47,45 @@ DIM, BOLD, RED, GREEN, YELLOW, CYAN = "2", "1", "31", "32", "33", "36"
 
 # ── Scoped, pinned, no-redirect HTTP for the agent's `http` tool ───────────────
 
+def pinned(ips) -> tuple:
+    """The addresses to connect to, in order, out of the checked ``ips``: the first one, then the
+    first of the other family (a name with an IPv6 address the machine or server does not serve)."""
+    other = next((ip for ip in ips if ip.version != ips[0].version), None)
+    return tuple(str(ip) for ip in (ips[0], other) if ip is not None)
+
+
+def connect_pinned(ips, port: int, timeout: float):
+    """TCP connection to the first of ``ips`` that answers; nothing is resolved here."""
+    for ip in ips[:-1]:
+        try:
+            return socket.create_connection((ip, port), min(timeout, 3.0) if timeout else timeout)
+        except OSError:
+            pass
+    return socket.create_connection((ips[-1], port), timeout)
+
+
 class _PinnedHTTP(http.client.HTTPConnection):
     response_class = TimedResponse
 
-    def __init__(self, host, ip, port, timeout):
+    def __init__(self, host, ips, port, timeout):
         super().__init__(host, port, timeout=timeout)
-        self._ip = ip
+        self._ips = ips
 
     def connect(self):
-        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = connect_pinned(self._ips, self.port, self.timeout)
+        self.sock.settimeout(self.timeout)
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
     response_class = TimedResponse
 
-    def __init__(self, host, ip, port, timeout):
+    def __init__(self, host, ips, port, timeout):
         super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
-        self._ip = ip
+        self._ips = ips
 
     def connect(self):
-        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        sock = connect_pinned(self._ips, self.port, self.timeout)
+        sock.settimeout(self.timeout)
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
@@ -121,7 +140,7 @@ def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_b
         headers["Connection"] = "close"          # one connection per request, so the server need not wait for more
         body = req.get("body") or None
         conn_cls = _PinnedHTTPS if u.scheme == "https" else _PinnedHTTP
-        conn = conn_cls(u.hostname, str(ips[0]), port, timeout)
+        conn = conn_cls(u.hostname, pinned(ips), port, timeout)
         t = time.time()
         try:
             path = (u.path or "/") + (f"?{u.query}" if u.query else "")
