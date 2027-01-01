@@ -70,7 +70,7 @@ def test_finds_every_source_and_never_sends_what_it_must_not():
     assert got >= {
         "/", "/about", "/item?id=7&x=1", "/go", "/landing?from=go", "/thumb?w=1", "/widget/data", "/cfg/api",
         "/clicked/page", "/in-srcdoc", "/old-admin/", "/inline/api?k=1", "/from/island", "/linked", "/refreshed",
-        "/api/users/1/orders", "/api/list?page=1&sort=1", "/api/list/5", "/from/chunk", "/only/in/source",
+        "/api/users/1/orders", "/api/list?page=1&sort=a", "/api/list/5", "/from/chunk", "/only/in/source",
         "/secret-area/", "/tmp/", "/from/sitemap", "/oauth/authorize"}
     sent = paths(lab)
     assert not any(w in p for p in sent for w in ("logout", "x?u=1", "endsession", "third/party", "logo.png", "/no"))
@@ -80,7 +80,7 @@ def test_finds_every_source_and_never_sends_what_it_must_not():
     assert not req_paths(lab, res, "DELETE")
     # 404 pages are no seeds, live ones are
     seeds = req_paths(lab, res)
-    assert {"/", "/about", "/go", "/item?id=7&x=1", "/api/list?page=1&sort=1"} <= seeds and "/linked" not in seeds
+    assert {"/", "/about", "/go", "/item?id=7&x=1", "/api/list?page=1&sort=a"} <= seeds and "/linked" not in seeds
     assert res.external_hosts == ["other.example"] and {"id", "x", "k", "page", "sort", "from"} <= set(res.params)
     assert [m["sources"] for m in res.sourcemaps] == [2] and res.sourcemaps[0]["paths"] == ["webpack://app/src/admin.ts"]
     assert lab.url("/api/users/1/orders") in res.sampled and res.comments == 1 and not res.stopped

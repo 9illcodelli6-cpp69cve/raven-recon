@@ -371,9 +371,12 @@ def _scan(args, session, log) -> ScanReport:
     if session.login:                        # a capture's old cookie must not override the new session
         seeds = [s if isinstance(s, str) else session.login.strip(s) for s in seeds]
     captured = [s for s in seeds if not isinstance(s, str)]
+    left_out: list = []
     if args.crawl:
         from .tools.crawl import crawl
-        seeds += crawl(session, [s if isinstance(s, str) else s.url for s in seeds]).requests
+        crawled = crawl(session, [s if isinstance(s, str) else s.url for s in seeds])
+        seeds += crawled.requests
+        left_out = [f"crawl: {note}" for note in crawled.not_read] + ([f"crawl stopped: {crawled.stopped}"] if crawled.stopped else [])
     log(f"{len(seeds)} seed requests")
     dead = _signed_out(session, captured)
     if dead:
@@ -382,6 +385,7 @@ def _scan(args, session, log) -> ScanReport:
         checks=tuple(args.check), tags=tuple(args.tag), exclude=tuple(args.skip), header_points=args.headers_too,
         passive=not args.no_passive, workers=args.workers, oob_wait=max(0.0, args.oob_wait),
         known=None if args.retest else earlier)).run(seeds)
+    report.skipped = left_out + report.skipped
     sources.mark(report.findings)
     if not dead and (dead := _signed_out(session, captured)):
         dead = "at the end of the scan " + dead

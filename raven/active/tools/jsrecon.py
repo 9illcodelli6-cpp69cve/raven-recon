@@ -7,15 +7,20 @@ LinkFinder, SecretFinder, sourcemapper and the Retire.js idea.
 
 What to know
 ------------
+* Endpoints are requests, not strings: base URLs (``axios.create``, constants, environment objects), wrapper functions,
+  methods, query and body names are resolved across all scripts read (``js_calls``). Values are samples. Header names are
+  listed without values. Nothing that writes is sent; such calls are returned as requests to test.
 * Scripts on other hosts are listed, never fetched. Add the host to the scope if the program allows.
-* The sender cuts a body at about 1 MB. A cut source map is still read as far as it goes, and the
-  files concerned are listed under ``truncated``.
+* A file the sender cut (512 KiB in the app, 5 MB on the command line) is continued with ``Range`` requests up to 8 MB.
+  What stays incomplete is listed under ``truncated`` and still read as far as it goes.
+* ``unlinked``: up to 5 ``.map`` files nobody refers to and the usual build manifests are tried, at most 15 requests.
 * ``js.secret`` is reported only for key formats that are secret by definition. Publishable keys
   (Stripe ``pk_``, Google browser keys, Sentry DSN), tokens without a provider prefix and test keys
   are listed under ``review``. No key is ever tried against its provider, so the confidence is at
   most "firm".
 * Routes, roles and flags come from string shapes in minified code: leads, not facts.
-* Requests: up to 4 for the page, ``max_files`` scripts (40), 20 source maps, 5 repeats.
+* Requests: up to 4 for the page, ``max_files`` scripts (40), 20 source maps, 5 repeats, 15 unlinked files, and the
+  pieces of cut files.
 """
 from __future__ import annotations
 
@@ -29,11 +34,11 @@ from ...analysis import clean
 from ...analyzers.cloud_assets import find_cloud_assets
 from ...analyzers.dom_sinks import scan_dom
 from ...analyzers.graphql_intel import extract_operations
-from ...analyzers.js_endpoints import extract_endpoints
 from ...analyzers.secrets import scan_secrets
 from ...analyzers.sourcemap import SourceMapError, find_sourcemap_reference, parse_sourcemap, sanitize_source_path
 from ...scope import canonical_url
-from ..http import Req, Resp
+from ..http import Req
+from ..jsfacts import MANIFESTS, ScriptFacts, app_roots, manifest_scripts, read_whole, to_request, windows
 from ..model import Finding
 from ..session import Param, ToolResult
 
@@ -42,6 +47,7 @@ HELP = "endpoints, routes, roles and secrets in a page's JavaScript, including c
 PARAMS = (
     Param("url", "page (or script) to start from", required=True),
     Param("max_files", "maximum scripts to fetch (1-300)", kind="int", default=40),
+    Param("unlinked", "also try source maps and build manifests that nothing links (default on)", kind="bool", default=True),
 )
 
 MAX_MAPS = 20
@@ -50,6 +56,7 @@ MAX_INLINE = 60
 MAX_CHUNKS = 3000
 MAX_MAP_SOURCES = 1500
 MAX_MAP_CHARS = 6_000_000
+MAX_MAP_GUESSES = 5
 
 # ── page ─────────────────────────────────────────────────────────────────────
 
@@ -281,6 +288,11 @@ _PAGE_KEY = re.compile(r"[\"'](/[^\"'\s]{0,200})[\"']\s{0,2}:\s{0,2}\[")
 _QUOTED_ROUTE = re.compile(r"[\"'](/[^\"'\s]{0,200})[\"']")
 
 
+_NEXT_CHUNK = re.compile(r"/_next/static/chunks/[\w./@~%()\[\]+-]{1,300}?\.js")
+_APP_PAGE = re.compile(r"/_next/static/chunks/app/([\w./@~%()\[\]+-]{0,250}?)/?(?:page|route)-[0-9a-f]{8,40}\.js")
+_ROUTE_MANIFEST = re.compile(r"__(?:remixManifest|reactRouterManifest)\s{0,2}=")
+
+
 def _before(path: str, marker: str) -> str:
     head, sep, _ = path.rpartition(marker)
     return head if sep else ""
@@ -303,6 +315,12 @@ def chunk_urls(text: str, script_url: str, page_url: str) -> list:
     if _MANIFEST.search(text):
         for name in _QUOTED_JS.findall(text.replace("\\u002F", "/")):
             add(f"{origin}{_before(script.path, '/static/')}/", name)
+    for name in _NEXT_CHUNK.findall(text):              # React Flight data names the chunks of the App Router
+        add(script_url, name)
+    if _ROUTE_MANIFEST.search(text):                    # Remix and React Router list every route module
+        for name in _QUOTED_JS.findall(text):
+            if name.startswith("/"):
+                add(script_url, name)
     names = webpack_chunks(text)
     if names:
         public = next((m[2] for m in _PUBLIC_PATH.finditer(text) if m[2]), "")
@@ -315,6 +333,14 @@ def chunk_urls(text: str, script_url: str, page_url: str) -> list:
             else:
                 add(script_url, name)
     return list(out)[:MAX_CHUNKS]
+
+
+def app_routes(text: str) -> list:
+    """App Router pages named by their chunks: ``app/(shop)/orders/[id]/page-1a2b.js`` is ``/orders/[id]``."""
+    out = {}
+    for path in _APP_PAGE.findall(text.replace("%5B", "[").replace("%5D", "]").replace("%28", "(").replace("%29", ")")):
+        out["/" + "/".join(p for p in path.split("/") if p and not re.match(r"\(.*\)$|@", p))] = None
+    return [r for r in out if r != "/" and "_not-found" not in r]
 
 
 def manifest_routes(text: str) -> list:
@@ -440,25 +466,18 @@ def _inside_blob(text: str, signal) -> bool:
 class _Collector:
     def __init__(self, page_url: str):
         self.page_url = page_url
+        self.facts, self.other = ScriptFacts(), []
         self.endpoints, self.secrets, self.review = {}, [], []
         self.names = {k: {} for k in ("routes", "roles", "permissions", "flags", "env_names", "libraries")}
         self.hosts, self.cloud, self.operations = Counter(), {}, {}
         self.flows, self._seen_secret = [], set()
 
     def add(self, text: str, source: str, *, original: bool = False) -> None:
-        for e in extract_endpoints(text, base_url=self.page_url, source=source):
-            if e.kind == "route-definition":
-                self.names["routes"].setdefault(e.url_or_path, source)
-                continue
-            key = e.resolved_url or e.url_or_path
-            entry = self.endpoints.setdefault(key, {"url": key, "path": e.url_or_path, "methods": set(), "params": set(),
-                                                    "path_params": set(), "confidence": 0.0, "found_in": []})
-            entry["methods"] |= {e.method} - {""}
-            entry["params"] |= set(e.params)
-            entry["path_params"] |= set(e.path_params)
-            entry["confidence"] = max(entry["confidence"], round(e.confidence, 2))
-            if len(entry["found_in"]) < 5:
-                entry["found_in"].append(f"{source}:{e.line}")
+        self.facts.add(text, source, self.page_url)
+        for part, label in windows(text, source):           # the other analyzers stop at 2 million characters
+            self._look(part, label, original)
+
+    def _look(self, text: str, source: str, original: bool) -> None:
         for s in scan_secrets(text, source=source):
             mark = (s.detail["rule"], s.detail["fingerprint"])
             if mark not in self._seen_secret:
@@ -479,6 +498,39 @@ class _Collector:
             self.flows += [{"source": f.source_kind, "sink": f.sink_kind, "sanitiser": f.sanitiser,
                             "confidence": round(f.confidence, 2), "at": f"{source}:{f.sink_line}:{f.sink_column}",
                             "code": f.evidence} for f in scan_dom(text, source=source).flows]
+
+    def resolve(self) -> list:
+        """Fill ``endpoints`` from all scripts together. Returns ``(Call, base was guessed)`` for everything with an address."""
+        calls, other = self.facts.take()
+        rows = [(c, False) for c in self.facts.program.calls.values()] + [(c, True) for _, c in self.facts.guesses(other)]
+        for c, guessed in rows:
+            self._entry(c.url or c.path, c.path, c.method, [k for k, _ in c.query], c.confidence, f"{c.source}:{c.line}",
+                        body=c.body, body_type=c.body_type, headers=c.headers, base=c.base, guessed=guessed)
+        for c in self.facts.program.unresolved.values():
+            self._entry(c.path, c.path, c.method, [k for k, _ in c.query], c.confidence, f"{c.source}:{c.line}", body=c.body,
+                        body_type=c.body_type, headers=c.headers)
+        for e in other:
+            if e.kind == "route-definition":
+                self.names["routes"].setdefault(e.url_or_path, e.source)
+            else:
+                self._entry(e.resolved_url or e.url_or_path, e.url_or_path, e.method, e.params, e.confidence, f"{e.source}:{e.line}")
+                self.other.append(e)
+        return rows
+
+    def _entry(self, key, path, method, params, confidence, where, *, body=None, body_type="", headers=(), base="", guessed=False) -> None:
+        entry = self.endpoints.setdefault(key, {"url": key, "path": path, "methods": set(), "params": set(), "path_params": set(),
+                                                "confidence": 0.0, "found_in": [], "body": {}, "headers": set(), "base": base})
+        entry["methods"] |= {method} - {""}
+        entry["params"] |= set(params)
+        entry["path_params"] |= set(re.findall(r"\{(\w+)\}", path.partition("?")[0]))
+        entry["confidence"] = max(entry["confidence"], round(confidence, 2))
+        entry["headers"] |= set(headers)
+        if body is not None:
+            entry["body"][method] = {"type": body_type, "value": body}
+        if guessed:
+            entry["base_guessed"] = True
+        if len(entry["found_in"]) < 5 and where not in entry["found_in"]:
+            entry["found_in"].append(where)
 
 
 # ── source maps ──────────────────────────────────────────────────────────────
@@ -532,12 +584,6 @@ def _rank(url: str) -> int:
     if _ADMIN.search(name) or re.search(r"admin|account|billing|setting|internal|api|auth|main|app", name):
         return 1
     return 3 if _LATE.search(name) else 2
-
-
-def _is_cut(resp: Resp) -> bool:
-    length = resp.header("content-length")
-    return resp.truncated or length.isdigit() and not resp.header("content-encoding") \
-        and int(length) > len(resp.body.encode("utf-8", "replace")) + 16
 
 
 def _load_page(session, url: str) -> tuple:
@@ -601,7 +647,7 @@ def run(session, params: dict) -> ToolResult:
     col = _Collector(page_url)
     queue, known, external, origin_of = [], set(), {}, {}
     files, maps, truncated, failed, sources_seen = [], [], [], [], []
-    order = 0
+    order, named_maps, tried, misses = 0, {}, 0, 0
 
     def enqueue(urls, why, bonus=0):
         nonlocal order
@@ -619,18 +665,25 @@ def run(session, params: dict) -> ToolResult:
             order += 1
             queue.append((bonus + _rank(url), order, url, why))
 
+    def whole(url, resp):
+        text, complete = read_whole(session.client, url, resp)
+        if not complete:
+            truncated.append(url)
+        return text
+
     def study(text, script_url, headers=None):
         """Analyze one script and queue what it points to."""
         col.add(text, script_url)
-        for route in manifest_routes(text):
+        for route in [*manifest_routes(text), *app_routes(text)]:
             col.names["routes"].setdefault(route, script_url)
         enqueue(chunk_urls(text, script_url, page_url), "chunk", 10)
-        ref = find_sourcemap_reference(text, script_url=script_url, headers=headers)
-        if ref is None:
-            return
-        body, where = ref.inline_json, script_url
+        nonlocal tried, misses
+        ref, plain = find_sourcemap_reference(text, script_url=script_url, headers=headers), script_url.split("?", 1)[0]
+        body, where = ref.inline_json if ref else None, script_url
         if body is None:
-            where = ref.resolved_url
+            where = ref.resolved_url if ref else named_maps.get(plain, "")
+            if ref is None and not where and params["unlinked"] and tried < MAX_MAP_GUESSES and misses < 2 and not _LATE.search(plain):
+                where, tried = plain + ".map", tried + 1
             if not where or where in known:
                 return
             known.add(where)
@@ -641,19 +694,39 @@ def run(session, params: dict) -> ToolResult:
                 return
             got = session.send(Req(where))
             if not got.ok or got.status != 200 or got.is_html:
-                failed.append({"url": where, "status": got.status})
+                if ref is None and plain not in named_maps:
+                    misses += 1                 # only a guess: not worth a line under "failed"
+                else:
+                    failed.append({"url": where, "status": got.status})
                 return
-            body = got.body
+            body = whole(where, got)
         own, paths, cut = map_sources(body)
         if not paths:
+            misses += ref is None
             return
-        maps.append({"url": where, "script": script_url, "files": len(paths), "with_source": len(own), "cut": cut})
+        maps.append({"url": where, "script": script_url, "files": len(paths), "with_source": len(own), "cut": cut,
+                     **({"unlinked": True} if ref is None else {})})
         sources_seen.extend(paths)
-        if cut:
+        if cut and where not in truncated:
             truncated.append(where)
         for path, content in own:
             origin_of[path] = where
             col.add(content, path, original=True)
+
+    def manifests():
+        """Scripts that only a build manifest names."""
+        for root in app_roots(f["url"] for f in files):
+            for name in MANIFESTS:
+                url = urljoin(root, name)
+                if url in known or not allows(url):
+                    continue
+                known.add(url)
+                got = session.send(Req(url))
+                if not got.ok or got.status != 200 or got.is_html:
+                    continue
+                named = manifest_scripts(whole(url, got), url)
+                named_maps.update((u[:-4], u) for u in named if u.endswith(".map"))
+                enqueue([u for u in named if not u.endswith(".map")], "manifest", 5)
 
     links = []
     if resp.is_html:
@@ -674,14 +747,20 @@ def run(session, params: dict) -> ToolResult:
         for i, code in enumerate(page.inline[:MAX_INLINE], 1):
             origin_of[f"{page_url} (inline {i})"] = page_url
             col.add(code, f"{page_url} (inline {i})")
+            for route in app_routes(code):
+                col.names["routes"].setdefault(route, page_url)
             enqueue(chunk_urls(code, page_url, page_url), "chunk", 10)
     else:
         known.add(page_url)
         col.page_url = urljoin(page_url, "/")       # a script does not say which page loads it
-        study(resp.body, page_url, resp.headers)
+        study(whole(page_url, resp), page_url, resp.headers)
         files.append({"url": page_url, "bytes": len(resp.body), "from": "start"})
 
+    asked = False
     for _ in range(max_files):
+        if files and params["unlinked"] and not asked:
+            asked = True
+            manifests()
         if not queue:
             break
         queue.sort(reverse=True)
@@ -690,11 +769,10 @@ def run(session, params: dict) -> ToolResult:
         if not got.ok or got.status != 200 or got.is_html:      # a single page app answers any path with its page
             failed.append({"url": url, "status": got.status})
             continue
-        files.append({"url": url, "bytes": len(got.body), "from": why})
-        if _is_cut(got):
-            truncated.append(url)
+        text = whole(url, got)
+        files.append({"url": url, "bytes": len(text), "from": why})
         session.log(f"read {url}")
-        study(got.body, url, got.headers)
+        study(text, url, got.headers)
     return _report(session, col, page_url, {
         "page_status": resp.status,
         "files": files, "failed": failed, "not_fetched": [q[2] for q in queue][:200], "source_maps": maps,
@@ -704,9 +782,24 @@ def run(session, params: dict) -> ToolResult:
 
 def _report(session, col: _Collector, page_url: str, files: dict, links: list, origin_of: dict) -> ToolResult:
     allows = session.client.allows
-    inside, outside, unresolved, urls = [], [], [], {}
+    from .crawl import dangerous, destroys          # crawl uses this module
+    inside, outside, unresolved, urls, requests, refused = [], [], [], {}, [], []
+    rows = col.resolve()
+    for call, guessed in rows:
+        req = None if guessed else to_request(call)         # a guess is shown; the crawler is the one that checks it
+        if req is None or not allows(req.url) or _LOGOUT.search(urlsplit(req.url).path):
+            continue
+        if req.method not in ("POST", "OPTIONS"):           # an object that is changed can often be read
+            urls[canonical_url(req.url) if req.method == "GET" else canonical_url(req.url).partition("?")[0]] = None
+        if req.method in ("GET", "HEAD"):
+            continue
+        if req.method == "DELETE" or dangerous(req.url, get=False) or destroys(call.body):
+            refused.append(f"{req.method} {req.url}")
+        elif len(requests) < 1000:
+            requests.append(req.with_(url=canonical_url(req.url)))
+    resolved = {c.url for c, _ in rows}
     for e in sorted(col.endpoints.values(), key=lambda e: (-e["confidence"], e["url"])):
-        e.update(methods=sorted(e["methods"]), params=sorted(e["params"]), path_params=sorted(e["path_params"]))
+        e.update(methods=sorted(e["methods"]), params=sorted(e["params"]), path_params=sorted(e["path_params"]), headers=sorted(e["headers"]))
         try:
             if "{" in urlsplit(e["url"]).netloc:
                 raise ValueError("unknown host")
@@ -715,7 +808,8 @@ def _report(session, col: _Collector, page_url: str, files: dict, links: list, o
             unresolved.append(e)
             continue
         (inside if allows(sample) else outside).append(e)
-        if allows(sample) and e["url"].startswith("http") and not _LOGOUT.search(urlsplit(sample).path):
+        if allows(sample) and e["url"].startswith("http") and e["url"] not in resolved and not _LOGOUT.search(urlsplit(sample).path) \
+                and not set(e["methods"]) - {"GET", "HEAD"}:
             urls[sample] = None
 
     linked = {urlsplit(urljoin(page_url, h)).path.rstrip("/") for h in links}
@@ -753,6 +847,8 @@ def _report(session, col: _Collector, page_url: str, files: dict, links: list, o
         "unresolved_endpoints": unresolved[:500], "routes": routes, "admin_routes": hidden, **names,
         "hosts": dict(hosts), "environment_hosts": env_hosts, "libraries": libraries, "dom_flows": flows,
         "graphql": [{**op.to_dict(), "found_in": src} for op, src in col.operations.values()][:500],
+        "page_params": list(col.facts.params)[:300], "requests": [r.to_dict() for r in requests], "skipped_dangerous": refused[:300],
+        "notes": col.facts.notes,
         "cloud_assets": [a.to_dict() for a in col.cloud.values()][:200],
         "review": [{"rule": s.detail["rule"], "title": s.title, "evidence": s.evidence, "found_in": src,
                     "line": s.detail["line"]} for s, src in col.review][:200],
@@ -764,18 +860,23 @@ def _report(session, col: _Collector, page_url: str, files: dict, links: list, o
     if files["not_fetched"]:
         lines.append(f"{len(files['not_fetched'])} more scripts found but not read (raise max_files)")
     if files["truncated"]:
-        lines.append(f"{len(files['truncated'])} files were longer than the response limit and read in part")
+        lines.append(f"{len(files['truncated'])} files are longer than the response limit and were read in part: "
+                     + ", ".join(files["truncated"][:5]))
+    lines += [clean(note, 300) for note in col.facts.notes[:5]]
     other = Counter(urlsplit(x["url"]).hostname for x in files["external_scripts"])
     if other:
         lines.append("scripts on out-of-scope hosts, not fetched: " + ", ".join(f"{h} ({n})" for h, n in other.most_common(8)))
     for e in inside[:25]:
-        lines.append(f"{'/'.join(e['methods']) or '?':10} {e['url']}" + (f"  [{', '.join(e['params'][:8])}]" if e["params"] else ""))
+        fields = [*e["params"], *(f"body.{k}" for b in e["body"].values() if isinstance(b["value"], dict) for k in b["value"])]
+        lines.append(f"{'/'.join(e['methods']) or '?':10} {e['url']}" + (f"  [{', '.join(fields[:10])}]" if fields else "")
+                     + (f"  headers: {', '.join(e['headers'][:5])}" if e["headers"] else "") + ("  (base guessed)" if e.get("base_guessed") else ""))
     if len(inside) > 25:
         lines.append(f"... {len(inside) - 25} more endpoints in the JSON output")
     for title, values in (("admin-like routes not linked on the page", [r["path"] for r in hidden]),
                           ("roles", names["roles"]), ("permissions", names["permissions"]), ("feature flags", names["flags"]),
                           ("environment hosts", [h["host"] for h in env_hosts]),
                           ("GraphQL operations", [f"{k[0]} {k[1]}" for k in col.operations]),
+                          ("parameters read from the page address", data["page_params"]),
                           ("old libraries", [f"{x['name']} {x['version']}" for x in libraries if x["known_issue"]])):
         if values:
             lines.append(f"{title}: " + ", ".join(clean(v, 80) for v in values[:12]) + (" ..." if len(values) > 12 else ""))
@@ -784,5 +885,5 @@ def _report(session, col: _Collector, page_url: str, files: dict, links: list, o
     if data["review"]:
         kinds = Counter(x["title"] for x in data["review"])
         lines.append("to look at by hand (review): " + "; ".join(f"{t} ({n})" for t, n in kinds.most_common(6)))
-    return ToolResult(data=data, lines=lines, findings=findings, urls=list(urls)[:3000],
+    return ToolResult(data=data, lines=lines, findings=findings, urls=list(urls)[:3000], requests=requests,
                       hosts=sorted({h.split(":")[0] for h in hosts["in_scope"]}))

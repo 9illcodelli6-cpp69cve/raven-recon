@@ -5,8 +5,13 @@ JSON, OpenAPI documents, robots.txt, sitemaps, .well-known files and source maps
 against the scope before it is queued, and only GET is ever sent.
 
 * **Not trapped.** URLs are grouped by *shape* (ids, dates, hashes, slugs and values collapsed); each shape
-  and each path is fetched a few times only, repeated path segments are refused, and a page whose HTML was
-  already seen (catch-all route, soft 404) is not read twice.
+  and each path is fetched a few times only (more often while the pages turn out to be built differently), and repeated
+  path segments are refused. What was left out for that is counted in ``not_read``.
+* **Same HTML, other address.** Such a page is not read twice but stays a request to test, unless a random address
+  beside it gives the same answer (catch-all route, soft 404).
+* **Scripts are resolved, not grepped** (``js_calls``): base URLs, methods, query and body names across all scripts read,
+  the ones nobody links included (``.map`` files, build manifests, lazy chunks). Addresses completed with a guessed base
+  are kept only when they answer differently from a random sibling.
 * **Nothing is clicked that looks destructive.** URLs whose words say logout, delete, unsubscribe, revoke ...
   are never requested and never returned as requests; they are listed in ``skipped_dangerous``. So are links
   labelled "log out" in about twenty languages (text, title, aria-label, image alt). A link can still have a
@@ -15,11 +20,14 @@ against the scope before it is queued, and only GET is ever sent.
   and would put a session in the report.
 * **Forms.** Fields get harmless typed values (example.com addresses). POST forms and non-GET calls seen in
   JavaScript or OpenAPI are returned as requests but never sent. GET forms are sent only with ``submit_forms``.
-* **Placeholders.** ``/users/${id}`` becomes ``/users/1``; such URLs are listed in ``sampled``.
+* **Placeholders.** ``/users/${id}`` becomes ``/users/1``, and is asked again with an id of that kind when a JSON answer
+  of the target showed one; URLs with made-up values are listed in ``sampled``.
+* **Large files.** A script, map or JSON document that the sender cut is continued with ``Range`` requests up to 8 MB;
+  what stays incomplete is named in ``not_read``.
 * robots.txt is read as a source of paths, not obeyed: the engagement scope decides what may be requested.
 
 Requests, worst case: ``max_pages`` + 60 scripts + 20 source maps + 15 sitemaps + 6 known files for each of at
-most 10 origins. Limits: no cookie jar (give the session as a header), no script execution, bodies as cut by the sender.
+most 10 origins + 20 random addresses + 15 for unlinked maps and manifests + the pieces of cut files. Limits: no cookie jar (give the session as a header), no script execution, bodies as cut by the sender.
 """
 from __future__ import annotations
 
@@ -27,21 +35,25 @@ import hashlib
 import heapq
 import json
 import re
+import secrets
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, quote, unquote, urljoin, urlsplit, urlunsplit
+from itertools import takewhile
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 
 from ...analysis import clean, family, priority, robots_entries
 from ...analyzers.html_forms import extract_page
-from ...analyzers.js_endpoints import extract_endpoints
 from ...analyzers.robots_sitemap import parse_sitemap
 from ...analyzers.sourcemap import SourceMapError, find_sourcemap_reference, parse_sourcemap
 from ...scope import canonical_url
 from ..engine import origin_of, request_key
 from ..http import Req, Resp, StopScan
+from ..jsfacts import (MANIFESTS, Ids, ScriptFacts, app_roots, fill_placeholders, is_cut, manifest_scripts, read_whole, sample_value,
+                       to_request)
 from ..model import encode_pairs
 from ..session import Param, ToolResult
+from .jsrecon import chunk_urls, map_sources
 
 NAME = "crawl"
 HELP = "crawl in-scope pages, scripts, sitemaps and source maps; list endpoints, forms and parameters"
@@ -50,7 +62,7 @@ PARAMS = (
     Param("max_pages", "pages to fetch (default 200)", kind="int", default=200),
     Param("max_depth", "links to follow from a start URL (default 4)", kind="int", default=4),
     Param("js", "read JavaScript files and source maps (default on)", kind="bool", default=True),
-    Param("known_files", "read robots.txt, sitemaps and .well-known files (default on)", kind="bool", default=True),
+    Param("known_files", "read robots.txt, sitemaps, .well-known files, build manifests and unlinked source maps (default on)", kind="bool", default=True),
 )
 
 MAX_SCRIPTS, MAX_MAPS, MAX_SITEMAPS, MAX_ORIGINS = 60, 20, 15, 10
@@ -162,6 +174,11 @@ def dangerous(url: str, get: bool = True) -> bool:
     return any(_bad_words(_words(piece)) for piece in re.split(r"[/?&=;]", text)) or get and acts(url)
 
 
+def destroys(body) -> bool:
+    """``{"action": "delete"}``: the body of a request names a destructive action."""
+    return isinstance(body, dict) and any(set(_words(str(k))) & _ACTION_ARG and _bad_words(_words(str(v))) for k, v in body.items())
+
+
 # ── URL shapes and sample values ─────────────────────────────────────────────
 
 _HEX = re.compile(r"(?=\D*\d)[0-9a-f-]{12,}", re.I)
@@ -185,42 +202,6 @@ def shape(url: str) -> tuple:
     pairs = {(k, v if re.fullmatch(r"[A-Za-z_./-]{1,32}", v) else "")
              for k, v in parse_qsl(urlsplit(url).query, keep_blank_values=True)}
     return path_shape(url), tuple(sorted(pairs))
-
-
-_SAMPLES = (
-    (r"e-?mail", "user@example.com"), (r"uuid|guid", "00000000-0000-4000-8000-000000000001"),
-    (r"date|birth|dob", "2024-01-15"), (r"phone|mobile|^tel", "+12025550100"), (r"lang|locale", "en"),
-    (r"url|uri|website|link|redirect|callback", "https://example.com/"), (r"zip|postal|postcode", "10001"),
-)
-_TYPES = {"number": "1", "range": "1", "date": "2024-01-15", "datetime-local": "2024-01-15T10:00", "month": "2024-01",
-          "week": "2024-W03", "time": "10:00", "email": "user@example.com", "url": "https://example.com/",
-          "tel": "+12025550100", "color": "#000000", "checkbox": "on", "radio": "on", "password": "Example-Pass-1"}
-
-
-def sample_value(name: str, kind: str = "", default: str = "1") -> str:
-    """Harmless value for a field or placeholder, from its input type, then its name."""
-    if kind in _TYPES:
-        return _TYPES[kind]
-    return next((v for pattern, v in _SAMPLES if re.search(pattern, name[:100], re.I)), default)
-
-
-_REDACTED = re.compile(r"\[redacted|%5Bredacted|%E2%80%A6|…", re.I)
-
-
-def fill_placeholders(url: str) -> str:
-    """``/u/{id}?q={term}`` with sample values; "" when the URL cannot be completed."""
-    def expand(m):          # RFC 6570 {?a,b} and {&a,b}
-        names = [n.strip("*") for n in m.group(2).split(",") if n.strip("*")]
-        return m.group(1) + encode_pairs((n, sample_value(n)) for n in names)
-    url = re.sub(r"\{([?&])([\w.,*-]{1,200})\}", expand, url)
-    url = re.sub(r"\{([^{}/?#]{1,80})\}", lambda m: quote(sample_value(m.group(1)), safe="@"), url)
-    head, sep, query = url.partition("?")
-    head = head.split("*", 1)[0]
-    if "{" in url or _REDACTED.search(head):
-        return ""
-    if sep and _REDACTED.search(query):          # the extractor masks secrets: put a sample there
-        query = "&".join(f"{p.split('=', 1)[0]}=1" if _REDACTED.search(p) else p for p in query.split("&"))
-    return head + sep + query
 
 
 # ── extraction (pure functions) ──────────────────────────────────────────────
@@ -343,7 +324,18 @@ def json_urls(text: str) -> list:
     return out
 
 
+MAX_CONTROLS, MAX_MAP_GUESSES = 20, 5
+_VENDOR = re.compile(r"polyfill|vendor|framework|react-dom|jquery|recaptcha|analytics|gtm|sentry", re.I)
 _CHUNK = re.compile(r"[\"'`]((?:https?:/|\.{0,2}|assets)/[\w./@~%+-]{1,200}\.m?js)[\"'`]")
+
+
+def structure(resp: Resp) -> str:
+    """How a page is built, without its text: the tags with their field names, or the keys of a JSON document."""
+    if resp.is_json:
+        found = sorted(set(re.findall(r'"([A-Za-z_]\w{0,60})"\s{0,5}:', resp.body[:200_000])))
+    else:
+        found = [a or b for a, b in re.findall(r"<([a-z][a-z0-9-]{0,20})|\b(?:name|id)\s?=\s?[\"']?([\w.-]{1,60})", resp.body[:200_000], re.I)]
+    return re.sub(r"\d+", "0", f"{resp.status} {resp.content_type} " + " ".join(found[:2000]))
 
 
 def openapi_requests(text: str, url: str) -> list:
@@ -420,13 +412,15 @@ class CrawlResult:
     skipped_dangerous: list = field(default_factory=list)
     sampled: list = field(default_factory=list)         # URLs completed with sample values
     urls: list = field(default_factory=list)            # in-scope URLs found
+    calls: list = field(default_factory=list)           # dicts: requests read out of JavaScript (method, url, query, body ...)
+    not_read: list = field(default_factory=list)        # sentences: what was left out or read in part, and why
     comments: int = 0
     stopped: str = ""
 
     def to_dict(self) -> dict:
         return {**{k: getattr(self, k) for k in (
             "pages", "forms", "params", "js_files", "sourcemaps", "external_hosts", "skipped_dangerous", "sampled",
-            "urls", "comments", "stopped")}, "requests": [r.to_dict() for r in self.requests]}
+            "urls", "calls", "not_read", "comments", "stopped")}, "requests": [r.to_dict() for r in self.requests]}
 
 
 class _Crawler:
@@ -447,6 +441,7 @@ class _Crawler:
         self.dangerous: dict = {}
         self.sampled: dict = {}
         self.unsent: list = []
+        self.unread_scripts: list = []
         self.scripts: deque = deque()       # (URL, document URL, depth)
         self.seen_scripts: set = set()
         self.scripts_read = self.maps = self.sitemaps = 0
@@ -455,6 +450,21 @@ class _Crawler:
         self.failures = Counter()
         self.https_only: set = set()
         self.bodies: set = set()
+        self.facts, self.ids = ScriptFacts(), Ids()
+        self.templates: list = []           # GET calls whose path has a placeholder
+        self.writes: list = []              # other calls; listed at the end, when ids are known
+        self.probes: set = set()            # fetched for what the answer shows, not as requests to test
+        self.js_from: dict = {}             # script -> (document, depth)
+        self.unread_js = False              # scripts were added whose calls are not queued yet
+        self.guessed: dict = {}             # URL with a guessed base -> that base
+        self.controls: dict = {}            # directory -> answer to a random name in it
+        self.catch_all: set = set()         # answers that an origin gives to unknown addresses
+        self.parked: dict = {}              # shape -> {URL: how it was offered}: over the cap, not fetched
+        self.looks: dict = {}               # shape -> how its pages are built
+        self.extra = Counter()              # shape -> fetches allowed on top of the cap
+        self.roots: set = set()             # where build manifests were looked for
+        self.map_urls: dict = {}            # source map named by a manifest, by script
+        self.map_misses = self.map_guesses = self.same_page = 0
 
     # -- queueing
     def resolve(self, raw: str, base: str) -> str:
@@ -512,8 +522,10 @@ class _Crawler:
             if not seed and (len(segments) > 15 or segments and Counter(segments).most_common(1)[0][1] > 3):
                 return
             sh = shape(url)
-            cap = SLUG_CAP if "{slug}" in sh[0] else SHAPE_CAP
-            if not seed and (self.queued[sh] >= cap or self.paths[sh[0]] >= PATH_CAP):
+            if not seed and (self.queued[sh] >= self.cap(sh) or self.paths[sh[0]] >= PATH_CAP):
+                parked = self.parked.setdefault(sh, {})
+                if len(parked) < 500:
+                    parked.setdefault(url, (base, depth, boost, document, sampled))
                 return
             self.queued[sh] += 1
             self.paths[sh[0]] += 1
@@ -522,6 +534,41 @@ class _Crawler:
         self.depth[url], self.boost[url] = depth, boost
         if url not in self.visited and depth <= self.max_depth:
             heapq.heappush(self.heap, (self.score(url), len(self.depth), url))
+
+    def cap(self, sh: tuple) -> int:
+        return (SLUG_CAP if "{slug}" in sh[0] else SHAPE_CAP) + self.extra[sh]
+
+    def widen(self, sh: tuple, resp: Resp) -> None:
+        """``/s1``, ``/s2``, ``/s3`` may be three different pages: while all pages of a shape are built differently, fetch more."""
+        looks = self.looks.setdefault(sh, set())
+        looks.add(structure(resp))
+        parked = self.parked.get(sh)
+        if parked and self.cap(sh) <= self.done_shapes[sh] == len(looks):
+            self.extra[sh] += SHAPE_CAP
+            for url in list(parked)[:SHAPE_CAP]:
+                base, depth, boost, document, sampled = parked.pop(url)
+                self.offer(url, base, depth, boost=boost, document=document, sampled=sampled)
+
+    def like_random(self, url: str, resp: Resp, directory: str = "") -> bool:
+        """True when a made-up name in the same directory gives this answer too: the address means nothing."""
+        def marks(r, own) -> set:           # the body as it is, and without the address it may echo
+            path, text = urlsplit(own).path, r.body
+            for part in (own, path, unquote(path), path.rpartition("/")[2]):
+                text = text.replace(part, "") if len(part) > 3 else text
+            return {(origin_of(url), r.status, hashlib.sha256(t.encode("utf-8", "replace")).digest()) for t in (r.body, text)}
+        mine = marks(resp, url)
+        if mine & self.catch_all:
+            return True
+        # Above the first id: /catalog/3/view may ignore its last part, which says nothing about /catalog/.
+        names = list(takewhile(lambda p: not re.search(r"\d", p), urlsplit(url).path.split("/")[:-1]))
+        directory = directory or urljoin(url, "/".join([*names, ""]) or "/")
+        if directory not in self.controls:
+            if len(self.controls) >= MAX_CONTROLS:          # undecided: an id or a file name speaks for a page of its own
+                return not re.search(r"\d|\.\w{1,5}$", urlsplit(url).path)
+            name = directory + "rvn" + secrets.token_hex(5)
+            self.controls[directory] = marks(self.get(name), name)
+            self.catch_all |= self.controls[directory]
+        return bool(self.controls[directory] & mine)
 
     def offer_script(self, raw: str, base: str, document: str, depth: int) -> None:
         url = self.resolve(raw, base)
@@ -577,8 +624,13 @@ class _Crawler:
                 if self.scripts:
                     self.visit_script(*self.scripts.popleft())
                     continue
+                if self.unread_js:
+                    self.read_calls()
+                    continue
                 url = self.next_page()
                 if not url:
+                    if self.fill_ids():
+                        continue
                     break
                 if len(self.res.pages) >= self.max_pages:
                     self.res.stopped = f"page limit reached ({self.max_pages})"
@@ -603,6 +655,15 @@ class _Crawler:
         if not resp.ok:
             row["error"] = clean(resp.error, 200)
             return
+        if is_cut(resp):
+            if resp.is_json or "yaml" in resp.content_type or "javascript" in resp.content_type:
+                resp.body, whole = read_whole(self.client, url, resp)
+                row["bytes"] = len(resp.body)
+            else:
+                whole = False
+            if not whole:
+                row["cut"] = True
+                self.res.not_read.append(f"{url}: read only up to character {len(resp.body)}, the rest was cut")
         origin = origin_of(url)
         if self.known_files and origin not in self.origins and len(self.origins) < MAX_ORIGINS:
             self.origins.add(origin)
@@ -615,9 +676,14 @@ class _Crawler:
         if resp.status in (404, 405, 410):
             return
         digest = hashlib.sha256((origin + resp.body).encode("utf-8", "replace")).digest()
+        if url in self.guessed and self.like_random(url, resp, self.guessed[url]):
+            row["like_unknown_address"] = True
+            return
         if resp.is_html and resp.body and digest in self.bodies:
-            row["duplicate"] = True         # catch-all route or soft 404: no new links, no new code path
-            self.visited[url] = bool(urlsplit(url).query)
+            row["duplicate"] = True         # no new links. Another code path, unless every address answers like this
+            same = self.like_random(url, resp)
+            self.same_page += same
+            self.visited[url] = not same or bool(urlsplit(url).query)
             return
         self.bodies.add(digest)
         self.visited[url] = True
@@ -635,6 +701,7 @@ class _Crawler:
         elif "xml" in resp.content_type and re.search(r"<(?:urlset|sitemapindex)\b", resp.body[:2000]):
             for nested in self.read_sitemap(resp.body, url):
                 self.fetch_sitemap(nested)
+        self.widen(sh, resp)
 
     # -- reading documents
     def read_html(self, html: str, url: str, depth: int) -> str:
@@ -691,7 +758,20 @@ class _Crawler:
             elif not dangerous(target) and len(self.unsent) < MAX_REQUESTS:
                 self.unsent.append(Req(target))
 
+    def fill_ids(self) -> bool:
+        """Ask for ``/orders/{id}`` with an id seen in the answers. True when that queued something."""
+        before, templates = len(self.heap), self.templates
+        self.templates = []
+        for call in templates:
+            url = self.ids.fill(call.url)
+            if url:
+                self.offer_js(replace(call, url=url), again=True)
+            else:
+                self.templates.append(call)
+        return len(self.heap) > before
+
     def read_json(self, text: str, url: str, depth: int) -> None:
+        self.ids.learn(url, text)
         spec = openapi_requests(text, url)
         for req in spec[:MAX_REQUESTS]:
             target = self.resolve(req.url, url)
@@ -706,8 +786,26 @@ class _Crawler:
             if full:
                 self.offer(full, url, depth + 1, sampled=full != raw)
 
-    def read_js(self, text: str, script_url: str, document: str, depth: int) -> None:
-        for e in extract_endpoints(text, base_url=document, max_endpoints=2000):
+    def read_js(self, text: str, script_url: str, document: str, depth: int, name: str = "") -> None:
+        """Keep a script for ``read_calls`` and queue the scripts it names. ``name``: its path in a source map."""
+        source = name or script_url
+        if self.facts.add(text, source, document):
+            self.js_from.setdefault(source, (document, depth))
+            self.unread_js = True
+        for raw in dict.fromkeys([*(m.group(1) for m in _CHUNK.finditer(text)), *([] if name else chunk_urls(text, script_url, document))]):
+            self.offer_script("/" + raw if raw.startswith("assets/") else raw, script_url, document, depth)
+
+    def read_calls(self) -> None:
+        """Queue what all scripts read so far would send. Names are resolved across scripts, so this waits for them."""
+        if self.known_files and self.js and self.read_manifests():
+            return                          # more scripts first
+        self.unread_js = False
+        calls, other = self.facts.take()
+        self.note_params(self.facts.params)
+        for call in calls:
+            self.offer_js(call)
+        for e in other:
+            document, depth = self.js_from.get(e.source, (e.resolved_url, 0))
             raw = e.resolved_url
             full = fill_placeholders(raw) if raw and "{" not in urlsplit(raw).netloc else ""
             if not full or e.confidence < 0.3:
@@ -717,56 +815,140 @@ class _Crawler:
             if method == "GET":
                 have = {k for k, _ in parse_qsl(urlsplit(full).query, keep_blank_values=True)}
                 extra = [n for n in e.params if n not in have][:20]
-                if extra:                   # axios.get(url, {params: {page, q}})
+                if extra:
                     full += ("&" if "?" in full else "?") + encode_pairs((n, sample_value(n)) for n in extra)
                 self.offer(full, document, depth + 1, sampled=full != raw)
             elif method in ("POST", "PUT", "PATCH", "DELETE"):
                 target = self.resolve(full, document)
                 if target:
                     self.offer_call(method, target, full != raw)
-        for m in list(_CHUNK.finditer(text))[:500]:
-            raw = m.group(1)
-            self.offer_script("/" + raw if raw.startswith("assets/") else raw, script_url, document, depth)
+        for directory, call in self.facts.guesses(other):
+            self.offer_js(call, directory)
 
-    def visit_script(self, url: str, document: str, depth: int) -> None:
-        if not self.js or self.scripts_read >= MAX_SCRIPTS or self.failures[origin_of(url)] >= 3:
+    def offer_js(self, call, guessed: str = "", again: bool = False) -> None:
+        """Queue (GET) or list (anything else) one request that a script sends. ``again``: it was reported before."""
+        document, depth = self.js_from.get(call.source, (call.url, 0))
+        req = to_request(call)
+        if req is None:
             return
-        self.scripts_read += 1
+        self.note_params(n for n in call.names() if "." not in n)
+        target = self.resolve(req.url, document)
+        if len(self.res.calls) < MAX_REQUESTS and not again:
+            self.res.calls.append({**call.to_dict(), "in_scope": bool(target), **({"base_guessed": True} if guessed else {})})
+        if not target:
+            return
+        sampled = "{" in call.url or None in dict(call.query).values()
+        if req.method in ("GET", "HEAD"):
+            if guessed:
+                self.guessed[target] = guessed
+            if "{" in urlsplit(call.url).path and len(self.templates) < 100 and not guessed:
+                self.templates.append(call)
+            self.offer(target, document, depth + 1, sampled=sampled)
+            bare = target.partition("?")[0]
+            if call.query and all(v is None for _, v in call.query) and bare not in self.depth:
+                self.probes.add(bare)       # ?status=1 is a guess that may filter everything away
+                self.offer(bare, document, depth + 2)
+        elif req.method in ("POST", "PUT", "PATCH", "DELETE") and not (guessed and len(self.facts.bases()) > 1):
+            self.writes.append(call)
+            if req.method != "POST" and "{" in urlsplit(call.url).path and not guessed:     # an object that is changed can often be read
+                self.offer(target, document, depth + 1, sampled=True)
+
+    def list_write(self, call) -> None:
+        """A call that changes something: returned, never sent. Ids of this account are better than made-up ones."""
+        document = self.js_from.get(call.source, (call.url, 0))[0]
+        req = to_request(replace(call, url=self.ids.fill(call.url) or call.url, body=self.ids.fill_body(call.body)))
+        target = self.resolve(req.url, document) if req else ""
+        if not target:
+            return
+        if destroys(call.body):
+            return self.refuse(target, req.method)
+        self.offer_call(req.method, target, True, req.with_(url=target))
+
+    def document(self, url: str) -> tuple:
+        """``(response, text)`` of a script, map or manifest; text is "" when it is not there. Cut files are continued."""
         resp = self.get(url)
         if not resp.ok or resp.status != 200 or resp.is_html:
-            return
-        self.read_js(resp.body, url, document, depth)
-        self.read_sourcemap(resp, url, document, depth)
+            return resp, ""
+        text, whole = read_whole(self.client, url, resp)
+        if not whole:
+            self.res.not_read.append(f"{url}: read only up to character {len(text)}, the rest was cut")
+        return resp, text
 
-    def read_sourcemap(self, resp: Resp, script: str, document: str, depth: int) -> None:
-        ref = find_sourcemap_reference(resp.body, script_url=script, headers=resp.headers)
-        if ref is None:
+    def visit_script(self, url: str, document: str, depth: int) -> None:
+        if not self.js or self.failures[origin_of(url)] >= 3:
             return
-        row = {"script": script, "url": "inline" if ref.inline else ref.resolved_url, "sources": 0, "paths": []}
-        text = ref.inline_json
-        if not ref.inline:
-            target = self.resolve(ref.resolved_url, script) if ref.resolved_url else ""
+        if self.scripts_read >= MAX_SCRIPTS:
+            self.unread_scripts.append(url)
+            return
+        self.scripts_read += 1
+        resp, text = self.document(url)
+        if text:
+            self.read_js(text, url, document, depth)
+            self.read_sourcemap(text, resp.headers, url, document, depth)
+
+    def read_manifests(self) -> bool:
+        """Build manifests name every script, lazy ones included. True when they led to new scripts."""
+        before = len(self.scripts)
+        for root in app_roots(self.res.js_files):
+            if root in self.roots or len(self.roots) >= 2:
+                continue
+            self.roots.add(root)
+            for name in MANIFESTS:
+                target = self.resolve(root + name, root)
+                for raw in manifest_scripts(self.document(target)[1], target) if target else ():
+                    if raw.endswith(".map"):
+                        self.map_urls[raw[:-4]] = raw
+                    else:
+                        self.offer_script(raw, root, root, 0)
+        return len(self.scripts) > before
+
+    def read_sourcemap(self, text: str, headers, script: str, document: str, depth: int) -> None:
+        ref = find_sourcemap_reference(text, script_url=script, headers=headers)
+        inline, address = ref is not None and ref.inline, ref.resolved_url if ref else ""
+        plain = script.split("?", 1)[0]
+        guess = ref is None
+        if guess:                           # nobody names it: the usual address, for the application's own files
+            address = self.map_urls.get(plain, "")
+            if not address and self.known_files and self.map_guesses < MAX_MAP_GUESSES and self.map_misses < 2 and not _VENDOR.search(plain):
+                address, self.map_guesses = plain + ".map", self.map_guesses + 1
+            if not address:
+                return
+        row = {"script": script, "url": "inline" if inline else address, "sources": 0, "paths": [], **({"unlinked": True} if guess else {})}
+        text = ref.inline_json if ref else ""
+        if not inline:
+            target = self.resolve(address, script) if address else ""
             if not target or self.maps >= MAX_MAPS or dangerous(target):
+                if target:
+                    self.res.not_read.append(f"{target}: source map not read, {MAX_MAPS} were")
                 return
             self.maps += 1
-            got = self.get(target)
-            if not got.ok or got.status != 200 or got.is_html:
+            text = self.document(target)[1]
+            self.map_misses = 0 if text or not guess else self.map_misses + 1
+            if not text:
                 return
-            text = got.body
-        self.res.sourcemaps.append(row)
         try:
             sm = parse_sourcemap(text or "", max_sources=5000, max_content_chars=4 * MAX_SOURCE_CHARS)
-        except SourceMapError as exc:       # often cut by the sender's body limit
+            count, paths, contents = len(sm.sources), sm.source_paths, sm.sources_content or [None] * len(sm.sources)
+        except SourceMapError as exc:       # cut, or not a map at all
+            own = map_sources(text or "")[0]
+            if guess and not own:
+                self.map_misses += 1
+                return
             row["error"] = clean(exc, 200)
-            return
-        row["sources"], budget = len(sm.sources), MAX_SOURCE_CHARS
-        own = [(p, c) for p, c in zip(sm.source_paths, sm.sources_content or [None] * len(sm.sources))
-               if "node_modules/" not in p and "webpack/" not in p]
+            count, paths, contents = len(own), [p for p, _ in own], [c for _, c in own]
+        self.res.sourcemaps.append(row)
+        row["sources"], budget = count, MAX_SOURCE_CHARS
+        own = [(p, c) for p, c in zip(paths, contents) if "node_modules/" not in p and "webpack/" not in p]
         row["paths"] = [clean(p, 300) for p, _ in own[:200]]
-        for _, content in own[:500]:
-            if content and budget > 0:
-                self.read_js(content[:budget], script, document, depth)
+        left = 0
+        for n, (path, content) in enumerate(own):
+            if content and (budget <= 0 or n >= 500):
+                left += 1
+            elif content:
+                self.read_js(content[:budget], script, document, depth, name=re.sub(r"^[\w+.-]+://+[^/]*/|^(?:\.\.?/)+", "", path) or path)
                 budget -= len(content)
+        if left:
+            self.res.not_read.append(f"{row['url']}: {left} source files of this map were not analyzed (limit {MAX_SOURCE_CHARS} characters)")
 
     def read_known(self, origin: str) -> None:
         """robots.txt, sitemaps and the .well-known files that name endpoints."""
@@ -805,9 +987,32 @@ class _Crawler:
             self.offer(loc, url, 1, boost=2)
         return [s.loc for s in sm.sitemaps[:MAX_SITEMAPS]]
 
+    def left_out(self) -> list:
+        """What the limits kept out, in sentences."""
+        out = []
+        rest = [(len(urls), sh, urls) for sh, parked in self.parked.items() if (urls := [u for u in parked if u not in self.depth])]
+        for n, sh, urls in sorted(rest, key=lambda r: -r[0])[:15]:
+            out.append(f"{n}{'+' if n >= 500 else ''} more addresses like {urls[0]} were not fetched: {self.done_shapes[sh]} of this shape were"
+                       + (", and they are built alike" if len(self.looks.get(sh, ())) < max(self.done_shapes[sh], 2) else ""))
+        if len(rest) > 15:
+            out.append(f"{sum(r[0] for r in rest)} addresses in {len(rest)} groups of look-alikes were not fetched")
+        if self.same_page:
+            out.append(f"{self.same_page} addresses gave the page that any made-up address gives: not kept as requests to test")
+        left = list(dict.fromkeys([*self.unread_scripts, *(s[0] for s in self.scripts)])) if self.js else []
+        if left:
+            out.append(f"{len(left)} scripts were found but not read (limit {MAX_SCRIPTS}): " + ", ".join(left[:5]))
+        if len(self.depth) >= MAX_KNOWN_URLS:
+            out.append(f"more than {MAX_KNOWN_URLS} addresses were found, later ones were dropped")
+        return out + self.facts.notes
+
     def finish(self) -> CrawlResult:
+        if self.unread_js:                  # stopped early: what the scripts say needs no further request
+            self.known_files = False
+            self.read_calls()
+        for call in self.writes:
+            self.list_write(call)
         res = self.res
-        good = [u for u, ok in self.visited.items() if ok]
+        good = [u for u, ok in self.visited.items() if ok and u not in self.probes]
         open_ = [u for u in self.depth if u not in self.visited and u not in self.dangerous
                  and self.failures[origin_of(u)] < 3]
         seen = set()
@@ -817,6 +1022,7 @@ class _Crawler:
                 seen.add(key)
                 res.requests.append(req)
         res.urls = list(dict.fromkeys([*good, *open_, *(r.url for r in self.unsent), *res.js_files]))
+        res.not_read += self.left_out()
         res.params = sorted(self.params)
         res.external_hosts = sorted(h for h in self.external if h)
         res.skipped_dangerous, res.sampled = sorted(self.dangerous), sorted(self.sampled)
@@ -844,11 +1050,15 @@ def summary(res: CrawlResult) -> list:
             lines.append(f"  {name}  {len(urls)}: " + "  ".join(shown[:6]) + ("  ..." if len(shown) > 6 else ""))
     posts = sum(r.method != "GET" for r in res.requests)
     lines.append(f"{len(res.pages)} pages fetched, {len(res.requests)} requests to test ({posts} not GET, never sent), "
-                 f"{len(res.forms)} forms, {len(res.js_files)} scripts, {len(res.sourcemaps)} source maps")
+                 f"{len(res.forms)} forms, {len(res.js_files)} scripts, {len(res.sourcemaps)} source maps, "
+                 f"{len(res.calls)} requests read out of scripts")
     for label, items in (("parameters", res.params), ("external hosts (not contacted)", res.external_hosts),
                          ("not requested, looks destructive", res.skipped_dangerous)):
         if items:
             lines.append(f"{label}: " + ", ".join(items[:20]) + (f" ... ({len(items)})" if len(items) > 20 else ""))
+    lines += [f"left out: {clean(note, 300)}" for note in res.not_read[:8]]
+    if len(res.not_read) > 8:
+        lines.append(f"left out: {len(res.not_read) - 8} more notes in the JSON output (not_read)")
     if res.stopped:
         unread = len({*res.urls} - {p["url"] for p in res.pages} - {*res.js_files})
         lines.append(f"stopped early: {res.stopped}; {unread} URLs were found but not read")

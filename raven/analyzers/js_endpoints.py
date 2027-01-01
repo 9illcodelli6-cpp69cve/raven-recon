@@ -29,7 +29,7 @@ Limits (deliberate)
   or ``}``. Uncompiled JSX and HTML around inline scripts are not understood;
   pass script text.
 * Code inside a template placeholder (``${...}``) is skipped, not analysed.
-* Variables are never followed: ``const u = "/api/x"; fetch(u)`` yields a
+* Variables are never followed here (``js_calls`` does that): ``const u = "/api/x"; fetch(u)`` yields a
   ``string-literal`` entry, not a ``fetch`` entry. The same holds for the
   branches of ``fetch(c ? "/a" : "/b")``. A client ``baseURL`` is not applied to
   later relative calls; relative results resolve against ``base_url`` only.
@@ -332,6 +332,8 @@ class _Tokens:
         opens, closes = array("L"), array("L")
         stack: list[int] = []
         kap, vap = kinds.append, vals.append
+        known: dict[str, str] = {}   # one object per distinct word: bundles repeat a few thousand words
+        same = known.setdefault
         hap, hpos, henc = hot.append, hot_pos.append, hot_enclosing.append
         wflag, pclass, finditer = _WORD_FLAGS.get, _PUNCT_CLASS.get, _TOKEN.finditer
         regex_ok = True      # would a "/" here start a regex literal?
@@ -346,6 +348,7 @@ class _Tokens:
                 li = m.lastindex
                 if li == 1:
                     word = m.group()
+                    word = same(word, word)
                     flag = wflag(word)
                     if flag is None:
                         regex_ok = False
@@ -789,12 +792,15 @@ class Endpoint:
 class _Extractor:
     """Single-use analysis pass over the token stream of one script."""
 
-    def __init__(self, text: str, base_url: Any, source: str, limit: int):
+    def __init__(self, text: str, base_url: Any, source: str, limit: int, tokens: "_Tokens | None" = None,
+                 skip: Iterable[int] = ()):
+        """``tokens``: the script when it was tokenized before; ``skip``: literals that ``js_calls`` has explained."""
         self.text = text
         self.base, self.scheme, self.netloc, self.hostname = _clean_base(base_url)
         self.source = source
         self.limit = limit
-        self.tok = _Tokens(text)
+        self.tok = tokens or _Tokens(text)
+        self.skip = frozenset(skip)
         self.consumed = bytearray(self.tok.count + _PAD)
         self.objects: dict[int, dict[str, int]] = {}
         self.seen: set[tuple[str, str, str]] = set()
@@ -1004,7 +1010,7 @@ class _Extractor:
     def _emit(self, text: str, token: int, kind: str, method: str, confidence: float,
               extra: Iterable[str] = (), bare: bool = False) -> None:
         text = text.strip()
-        if not text or len(text) > _MAX_URL:
+        if not text or len(text) > _MAX_URL or token in self.skip:
             return
         text = _normalise(text)
         if not _SAFE.fullmatch(text) or not text.isprintable() or _SKIP_SCHEME.match(text):
