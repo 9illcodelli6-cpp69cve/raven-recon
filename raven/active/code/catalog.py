@@ -28,7 +28,7 @@ CLASSES = {
 ALL = frozenset(CLASSES)
 INJECT = ALL - {"deser", "xml", "archive"}
 
-_SQL_TEXT = re.compile(r"\b(?:select\b[\s\S]{0,400}?\bfrom|insert\s+into|replace\s+into|update\s+\S+\s+set|delete\s+from|where|order\s+by|group\s+by|having|limit|union|drop\s+(?:table|database)|create\s+\w+|alter\s+table|truncate|call|exec|values|set)\b", re.I)
+SQL_TEXT = re.compile(r"\b(?:select\b[\s\S]{0,400}?\bfrom|insert\s+into|replace\s+into|update\s+\S+\s+set|delete\s+from|where|order\s+by|group\s+by|having|limit|union|drop\s+(?:table|database)|create\s+\w+|alter\s+table|truncate|call|exec|values|set)\b", re.I)
 _DB = re.compile(r"(?:^|[^a-z])(?:db|dbh|database|conn|connection|cursor|cur|cr|pool|client|pg|mysql|mysqli|sql|sqlite|postgres|knex|sequelize|session|engine|tx|trx|transaction|pdo|"
                  r"repo|repository|manager|entitymanager|em|datasource|queryrunner|prisma|wpdb|link|stmt|statement|orm|drizzle)s?(?![a-z])", re.I)
 _RES = re.compile(r"(?:^|\.)(?:res|resp|response|reply)(?:\.|$|\()", re.I)
@@ -76,15 +76,21 @@ class Ctx:
         return f.lit if f is not None else None
 
 
+def maybe_sql(c, s) -> bool:
+    """``x.query(text)`` where neither x nor the text is known yet: the callers decide."""
+    v = c.arg(0)
+    return s.cls == "sql" and s.when is _sqlish and v is not None and v.text in (None, "\0") and isinstance(c.recv.typ, (str, type(None))) and c.recv_text not in ("re", "regex")
+
+
 # ── conditions ───────────────────────────────────────────────────────────────
 
 def _sqlish(c) -> bool:
-    return any(_SQL_TEXT.search(c.text(i)) for i in (0, 1)) or bool(_DB.search(c.recv_text)) or isinstance(c.recv.typ, str) and bool(_DB.search(c.recv.typ))
+    return any(SQL_TEXT.search(c.text(i)) for i in (0, 1)) or bool(_DB.search(c.recv_text)) or isinstance(c.recv.typ, str) and bool(_DB.search(c.recv.typ))
 
 
 def _sql_text(c) -> bool:
     """The method name alone says nothing (``db.get``): the text has to look like SQL."""
-    return any(_SQL_TEXT.search(c.text(i)) for i in (0, 1))
+    return any(SQL_TEXT.search(c.text(i)) for i in (0, 1))
 
 
 def _builder(c) -> bool:
@@ -401,6 +407,7 @@ ssrf | .get .post .put .patch .delete .head .request | 0 | _http_client
 ssrf | .goto | 0 | _page_goto
 redirect | .redirect | 0 1 | _redirects
 redirect | .location | 0 | _res
+redirect | .writeHead | 1 2 | _res
 redirect | .setHeader .header .set | 1 | _res_location
 redirect | next/server.NextResponse.redirect Response.redirect next/navigation.redirect next/navigation.permanentRedirect location.assign location.replace window.location.assign window.location.replace document.location.assign document.location.replace | 0
 xss | .send .end .write | 0 | _sends_html

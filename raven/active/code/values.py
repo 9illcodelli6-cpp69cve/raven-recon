@@ -31,7 +31,7 @@ class Origin:
 class Sym:
     """A parameter of the function being read; -1 is the object itself. Callers put their values in its place."""
     __slots__ = ("index",)
-    kind, browser = "", False
+    kind, label, browser = "", "", False
 
     def __init__(self, index):
         self.index = index

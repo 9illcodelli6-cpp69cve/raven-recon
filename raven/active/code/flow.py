@@ -8,18 +8,19 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ...analyzers.base import clip
 from . import ir, sources
 from .calls import Calls, spell
-from .catalog import CLASSES, LOCATION, SET_SINKS
+from .catalog import CLASSES, LOCATION, SET_SINKS, SQL_TEXT
 from .checks import Checks
 from .project import Project
 from .values import NO, NONE, Origin, State, Step, Sym, Taint, Val, cleaned, concat, dedupe, deep, join, merge, part
 
 MAX_STEPS = 60_000                  # expressions evaluated in one function, callbacks included
-MAX_CHAIN = 40                      # calls inside calls that are followed
+MAX_CHAIN = 150                     # calls inside calls that are followed
+MAX_WAY = 40                        # places listed on one way
 MAX_INLINE = 6                      # callbacks inside callbacks
 MAX_HITS = 120                      # open paths kept per function
 MAX_RESULTS = 20_000
@@ -45,6 +46,7 @@ class Hit:
     taint: Taint
     checks: tuple = ()
     entry: object = None            # Func in which the data enters, when known
+    need: bool = False              # the receiver is not known to be a database: the text has to look like SQL
 
 
 @dataclass
@@ -84,6 +86,7 @@ class Engine(Calls, Checks):
         self.by_field: dict = {}                     # class -> {field: [Taint]}
         self.fr: Frame = None
         self.lang = ""
+        self.steps = 0
         self._syms: dict = {}
         self._origins: dict = {}
         self._globals: dict = {}
@@ -130,7 +133,7 @@ class Engine(Calls, Checks):
                 for f in k.funcs.values():
                     s = self.summary(f)
                     for h in s.hits or () if s else ():
-                        if not (isinstance(h.taint.origin, Sym) and h.taint.origin.index == -1 and h.taint.path):
+                        if h.need or not (isinstance(h.taint.origin, Sym) and h.taint.origin.index == -1 and h.taint.path):
                             continue
                         rows = facts.get(h.taint.path[0], ())
                         for t in rows:
@@ -515,11 +518,11 @@ class Engine(Calls, Checks):
     def ev(self, x, st: State) -> Val:
         fr = self.fr
         fr.steps += 1
-        if fr.steps & 1023 == 0:
-            if self.deadline and time.monotonic() > self.deadline:
-                raise Budget
-            if fr.steps > MAX_STEPS:
-                raise Long
+        self.steps += 1
+        if self.steps & 1023 == 0 and self.deadline and time.monotonic() > self.deadline:
+            raise Budget
+        if fr.steps > MAX_STEPS:
+            raise Long
         fn = self._ev.get(type(x))
         return fn(x, st) if fn is not None else NONE
 
@@ -989,26 +992,20 @@ class Engine(Calls, Checks):
 
     # ── results ──────────────────────────────────────────────────────────────
 
-    def emit(self, cls, what, line, taints, st: State) -> None:
+    def emit(self, cls, what, line, taints, st: State, need: bool = False) -> None:
         """Outside data at a dangerous place of class ``cls``: a result, or an open path for the callers."""
         fr = self.fr
         if fr.quiet or not taints or st.dead:
             return
         for t in taints:
-            if t.origin.browser and cls not in ("xss", "code", "redirect") or cls == "redirect" and "own" in t.marks and t.pure:
-                continue
-            if t.origin.kind == "rpc" and cls in ("code",) and t.cert:
-                continue
-            if cls == "upload" and t.origin.kind != "file":
-                continue
-            if t.origin.kind == "file" and cls in ("path", "include", "ssrf"):
+            if not isinstance(t.origin, Sym) and (need or not _possible(t, cls)):
                 continue
             if cleaned(t, cls):
                 self.blocked(cls, line, t)
                 continue
             where = fr.func.qual if fr.func and (fr.func.name or fr.func.cls) else ""
             t = t.step(fr.unit.file, line)
-            self.hit(Hit(cls, clip(what, 80), fr.unit.file, line, where, t, st.checks), t, ())
+            self.hit(Hit(cls, clip(what, 80), fr.unit.file, line, where, t, st.checks, None, need), t, ())
 
     def blocked(self, cls, line, t) -> None:
         if len(self.stopped) < 5000 and not isinstance(t.origin, Sym):
@@ -1016,7 +1013,7 @@ class Engine(Calls, Checks):
 
     def known_hit(self, h: Hit, a: Taint) -> bool:
         """An equal open path is there already, so the steps need not be put together again."""
-        return isinstance(a.origin, Sym) and (h.cls, h.file, h.line, a.origin, a.path, a.clean | h.taint.clean) in self.fr.seen
+        return isinstance(a.origin, Sym) and (h.cls, h.file, h.line, a.origin, a.path, a.clean | h.taint.clean, h.need) in self.fr.seen
 
     def hit(self, h: Hit, t: Taint, checks: tuple) -> None:
         """File a hit under its real origin, or keep it open when the data is a parameter."""
@@ -1025,12 +1022,12 @@ class Engine(Calls, Checks):
             fr = self.fr
             if fr is None or len(fr.hits) >= MAX_HITS:
                 return
-            key = (h.cls, h.file, h.line, t.origin, t.path, t.clean)
+            key = (h.cls, h.file, h.line, t.origin, t.path, t.clean, h.need)
             if key not in fr.seen:
                 fr.seen.add(key)
-                fr.hits.append(Hit(h.cls, h.what, h.file, h.line, h.where, t, checks))
+                fr.hits.append(Hit(h.cls, h.what, h.file, h.line, h.where, t, checks, None, h.need))
             return
-        if cleaned(t, h.cls) or t.origin.browser and h.cls not in ("xss", "code", "redirect") or t.origin.kind == "file" and h.cls in ("path", "include", "ssrf") or h.cls == "upload" and t.origin.kind != "file":
+        if cleaned(t, h.cls) or not _possible(t, h.cls):
             return
         key = (h.cls, h.file, h.line, t.label(), t.origin.file)
         new = Hit(h.cls, h.what, h.file, h.line, h.where, t, checks, t.origin.func)
@@ -1043,22 +1040,23 @@ class Engine(Calls, Checks):
     def compose(self, a: Taint, t: Taint, file, line, note) -> Taint:
         """The caller's data ``a`` after what the function did to its parameter (``t``)."""
         trail = a.trail
-        if trail is None or trail.n < MAX_CHAIN:
+        if trail is None or trail.n < MAX_WAY:
             trail = Step(trail, file, line, note)
             for s in t.trail.rows() if t.trail else ():
                 if trail.line != s.line or trail.file != s.file:
                     trail = Step(trail, s.file, s.line, s.note)
         return Taint(a.origin, a.path, trail, a.clean | t.clean, a.marks | t.marks, max(a.cert, t.cert), a.pure and t.pure, a.sub + t.sub)
 
-    def bound(self, t: Taint, args: dict, line) -> list:
-        """Caller's taints that stand for the parameter part ``t`` means."""
-        v = args.get(t.origin.index)
-        if v is None:
-            return []
+    def given(self, t: Taint, args: dict, line) -> Val:
+        """The caller's value for the parameter part ``t`` means."""
+        v = args.get(t.origin.index, NONE)
         for name in t.path:
             v = self.element(v) if name == "*" else self.member(v, name, line)
-            if v is NONE:
-                return []
+        return v
+
+    def bound(self, t: Taint, args: dict, line) -> list:
+        """Caller's taints that stand for the parameter part ``t`` means."""
+        v = self.given(t, args, line)
         return deep(v) if "deep" in t.marks else list(v.taints)
 
     def filled(self, v: Val, args: dict, line, note, depth=0) -> Val:
@@ -1111,7 +1109,15 @@ class Engine(Calls, Checks):
         for h in s.hits or ():
             if len(self.results) >= MAX_RESULTS:
                 break
+            if h.need:
+                text = self.given(h.taint, bind, line).text
+                if text and SQL_TEXT.search(text):
+                    h = replace(h, need=False)
+                elif text not in (None, "\0"):
+                    continue
             for a in self.bound(h.taint, bind, line):
+                if h.need and not isinstance(a.origin, Sym):
+                    continue
                 if self.known_hit(h, a):
                     continue
                 got = self.compose(a, h.taint, file, line, note)
@@ -1213,6 +1219,17 @@ def _declared(rows, depth=0) -> set:
 def _is_mapping(node, v) -> bool:
     """Python iterates over the keys of a mapping."""
     return v is not None and v.typ == "request" or isinstance(node, ir.Attr) and node.name in ("args", "form", "GET", "POST", "headers", "cookies", "COOKIES")
+
+
+def _possible(t: Taint, cls: str) -> bool:
+    """This kind of input can do harm in this class: an address in the victim's browser sends no server-side request, an
+    uploaded file's name has no folder in PHP, and only a parsed body holds objects with operators."""
+    kind = t.origin.kind
+    if t.origin.browser:
+        return cls in ("xss", "code", "redirect") and not (cls == "redirect" and "own" in t.marks and t.pure)
+    if cls == "nosql":
+        return t.pure and kind == "input" and re.search(r"json|data|body|query", t.origin.label) is not None
+    return cls not in ("path", "include", "ssrf") if kind == "file" else cls != "upload"
 
 
 def _better(a: Hit, b: Hit) -> bool:

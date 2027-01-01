@@ -99,6 +99,7 @@ class _Unclosed(Exception):
 class _Js:
     def __init__(self, text, jsx, depth):
         self.text, self.jsx, self.depth = text, jsx, depth
+        self.elements = 0                          # elements around the current place
         self.no_element: set = set()               # places already tried, so that an unclosed tag is not read again at each level
 
     def run(self, out: Tokens, pos: int, line: int, stop):
@@ -142,13 +143,15 @@ class _Js:
                         pos, nl = m.end(), False
                         continue
                 if tok == "<" and value and self.jsx and self.depth < MAX_NEST and pos not in self.no_element:
-                    depth = self.depth
+                    outer, self.elements = self.elements, self.elements + 1
                     try:
                         got = self._element(pos, line)
                     except _Unclosed:
-                        if depth:                           # the outer element has no end either: give up on it as a whole
+                        if outer:                           # the outer element has no end either: give up on it as a whole
                             raise
-                        self.depth, got = depth, None
+                        got = None
+                    finally:
+                        self.elements = outer
                     if got:
                         out.add("x", "", line, nl, got[0])
                         pos, line, nl = got[1], got[2], False

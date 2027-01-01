@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from . import ir, sources
-from .catalog import SINKS, Ctx
+from .catalog import SINKS, Ctx, maybe_sql
 from .clean import CLEANERS, COPIES, FACTS, GROW, LOOKUPS, QUOTE_ONLY, STOPS, UNSLASH, matching, removing
 from .values import ALL, NO, NONE, Val, concat, dedupe, deep, merge
 
@@ -201,25 +201,26 @@ class Calls:
         if c.method:
             rows += table.get("." + c.method, ())
         for s in rows:
+            need = False
             if s.when is not None and not s.when(c):
-                continue
-            found = True
+                if not maybe_sql(c, s):
+                    continue
+                need = True
+            found = found or not need
             for key in s.args:
                 v = c.recv if key == "recv" else c.arg(key)
                 if v is None:
                     continue
                 taints = deep(v) if s.deep else v.taints
                 if not taints and v.fields and not s.deep:         # fetch({url}), query({text, values})
-                    inner = {"ssrf": ("url", "uri", "host", "hostname", "baseURL"), "sql": ("text", "sql", "query"), "redirect": ("url",)}.get(s.cls, ())
+                    inner = {"ssrf": ("url", "uri", "host", "hostname", "baseURL"), "sql": ("text", "sql", "query"), "redirect": ("url", "Location", "location")}.get(s.cls, ())
                     taints = [t for k in inner for t in (v.fields[k].taints if k in v.fields else ())]
                 if s.cls == "nosql":
-                    taints = [t for t in taints if t.pure and t.origin.kind in ("input", "") and not (c.lang == "js" and t.origin.label.endswith("params"))]
-                    if c.lang == "py":
-                        taints = [t for t in taints if re.search(r"json|data|body", t.origin.label)]
+                    taints = [t for t in taints if t.pure and t.origin.kind in ("input", "")]
                 elif s.cls == "template" and s.name == "render":
                     taints = [t for t in taints if t.pure and not t.path]
                 if taints:
-                    self.emit(s.cls, (c.recv_text + "." if c.method else "") + (c.method or name) + "()", c.node.line, dedupe(taints), st)
+                    self.emit(s.cls, (c.recv_text + "." if c.method else "") + (c.method or name) + "()", c.node.line, dedupe(taints), st, need)
         return found
 
     def request_call(self, c: Ctx, st):

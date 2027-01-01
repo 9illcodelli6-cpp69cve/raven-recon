@@ -98,7 +98,10 @@ class Project:
             if lang == "js" and file.lower().endswith((".vue", ".svelte")):
                 text = _scripts(text)
             got = (pyfront if lang == "py" else phpfront if lang == "php" else jsfront).parse(file, text)
-        except (SyntaxError, ValueError) as exc:
+        except SyntaxError as exc:
+            self.failed[file] = f"syntax error in line {exc.lineno}: {clip(exc.msg, 120)}"
+            return None
+        except ValueError as exc:
             self.failed[file] = f"syntax: {clip(exc, 160)}"
             return None
         except (RecursionError, MemoryError):
