@@ -44,6 +44,8 @@ MAX_SEEDS = 2000
 MAX_LIVE = 60
 MAX_LIVE_HOSTS = 20
 EXAMPLES = 15
+MANY_SIBLINGS = 50          # so many pages in one folder are one kind of page ...
+KEPT_SIBLINGS = 10          # ... of which these stay as examples
 
 STATIC = frozenset("css less scss png jpg jpeg gif svg ico webp avif bmp tif tiff woff woff2 ttf eot otf mp3 mp4 "
                    "m4a m4v webm ogg ogv wav avi mov flv swf".split())
@@ -61,7 +63,10 @@ EXTENSIONS = {ext: group for group, exts in {
 LEFTOVERS = ("backup", "archive", "database", "config", "log")
 
 _TRACKING = re.compile(r"utm_\w+|fbclid|gclid|gclsrc|dclid|msclkid|yclid|igshid|mc_[ce]id|_ga|_gl|_hs\w+|"
-                       r"ref_src|ver|cachebuster|_", re.I)
+                       r"ref_src|ver|cachebuster|_|PHPSESSID|JSESSIONID|ASPSESSIONID\w*|CFID|CFTOKEN", re.I)
+_PATH_SESSION = re.compile(r";(?:jsessionid|phpsessid|sid)=[^/;]*", re.I)
+_HEX_ID = re.compile(r"[0-9a-f]{12,}")
+_API = re.compile(r"/(?:api|rest|rpc|graphql|services?|v\d{1,2})(?:/|$)", re.I)
 _LANGS = frozenset("ar bg cs da de el en es et fa fi fr he hi hr hu id it ja ko lt lv ms nb nl no pl pt ro ru "
                    "sk sl sr sv th tr uk vi zh".split())
 _LANG = re.compile(r"([a-z]{2})(?:[-_]([a-z]{2}|hans|hant))?", re.I)
@@ -104,7 +109,7 @@ def _segment_shape(seg: str, index: int) -> str:
         low = _DATE.sub("{date}", low)
     if _EMAIL.fullmatch(low):
         return "{email}"
-    if _OPAQUE.fullmatch(low) and low.count("-") < 3 or _JWT.fullmatch(seg):
+    if _HEX_ID.fullmatch(low) or _OPAQUE.fullmatch(low) and low.count("-") < 3 or _JWT.fullmatch(seg):
         return "{token}"
     stem, dot, ext = low.rpartition(".") if re.search(r"\.[a-z0-9]{1,5}$", low) else (low, "", "")
     if stem.count("-") + stem.count("_") >= 3:      # article titles, product names
@@ -115,13 +120,14 @@ def _segment_shape(seg: str, index: int) -> str:
 def shape(url: str) -> tuple:
     """Key shared by URLs that reach the same page with other values."""
     u = urlsplit(url)
-    path = "/".join(_segment_shape(s, i) for i, s in enumerate(u.path.split("/")))
+    plain = re.sub(r"/{2,}", "/", _PATH_SESSION.sub("", u.path))
+    path = "/".join(_segment_shape(s, i) for i, s in enumerate(plain.split("/")))
     keys = set()
     for name, value in parse_qsl(u.query, keep_blank_values=True):
         if _TRACKING.fullmatch(name):
             continue
         routed = name.lower() in _ROUTING and re.fullmatch(r"[A-Za-z][A-Za-z_./-]{0,24}", value)
-        keys.add(f"{name}={value.lower()}" if routed else name)
+        keys.add(f"{name}={value.lower()}" if routed else re.sub(r"\[\d+\]", "[]", name))
     return u.netloc, path.rstrip("/") or "/", tuple(sorted(keys))
 
 
@@ -179,7 +185,22 @@ def declutter(urls) -> tuple:
         count[key] += 1
         if key not in best or _quality(url) < _quality(best[key]):
             best[key] = url
-    dropped["same page, other values"] = sum(count.values()) - len(best)
+    # /user/alice, /user/bob ...: a name in the last place has no shape of its own, only many siblings.
+    folders = defaultdict(list)
+    for key in best:
+        host, path, keys = key
+        parent, _, leaf = path.rpartition("/")
+        if parent and not keys and "." not in leaf and not _API.search(parent):
+            folders[host, parent].append(key)
+    for siblings in folders.values():
+        if len(siblings) < MANY_SIBLINGS:
+            continue
+        siblings.sort(key=lambda k: (-priority(best[k])[0], _quality(best[k])))
+        keep, rest = siblings[:KEPT_SIBLINGS], siblings[KEPT_SIBLINGS:]
+        count[keep[-1]] += sum(count[k] for k in rest)
+        for k in rest:
+            del best[k]
+    dropped["same page, other values"] = sum(count[k] for k in best) - len(best)
     return {best[k]: count[k] for k in best}, dict(dropped)
 
 

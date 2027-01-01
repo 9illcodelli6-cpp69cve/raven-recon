@@ -73,8 +73,9 @@ class Wildcard:
 
     zone: str
     addresses: frozenset = frozenset()
-    targets: frozenset = frozenset()        # first CNAME of the probes
+    targets: frozenset = frozenset()        # first CNAME of the probes, see _target()
     varying: bool = False                   # different probes, different answers
+    endless: bool = False                   # every probe still brought new networks: no address proves anything
     undetermined: bool = False
 
     def covers(self, r: Resolved) -> bool:
@@ -82,13 +83,21 @@ class Wildcard:
         if self.undetermined:
             return True
         if r.cname_chain:
-            return r.cname_chain[0] in self.targets
+            return _target(r) in self.targets
         if not r.addresses or not self.addresses:
             return False
         mine = set(r.addresses)
+        if self.endless:
+            return True
         if self.varying:            # a pool: unseen neighbours belong to it as well
             return bool({_net(a) for a in mine} & {_net(a) for a in self.addresses})
         return mine <= self.addresses
+
+
+def _target(r: Resolved) -> str:
+    """First CNAME target. The name's own label becomes ``*``: some zones answer x.a.test with x.cdn.test."""
+    target, label = r.cname_chain[0], r.name.partition(".")[0]
+    return "*" + target[len(label):] if target.startswith((label + ".", label + "-")) else target
 
 
 def _net(address: str) -> str:
@@ -397,7 +406,8 @@ class Resolver:
     def wildcard(self, zone: str, *, refresh: bool = False) -> Optional[Wildcard]:
         """What made-up names directly under ``zone`` resolve to; None when they don't exist.
 
-        Three probes, and five more when those disagree (an address pool). Cached per zone;
+        Three probes, five more when those disagree (an address pool) and eight more while the last
+        ones still bring addresses from other networks. Cached per zone;
         ``refresh=True`` probes again and merges, which catches answers that rotate slowly.
         """
         zone = normal_name(zone)
@@ -405,7 +415,7 @@ class Resolver:
             cached = self._wild.get(zone, False)
         if cached is not False and not refresh:
             return cached
-        answers, asked, goal = [], 0, 3
+        answers, asked, goal, nets, news = [], 0, 3, set(), 0
         while asked < goal:
             # Lengths differ: some setups only answer for certain label shapes.
             label = secrets.choice("abcdefghijklmnop") + secrets.token_hex(4 + asked % 3 * 3)
@@ -416,7 +426,12 @@ class Resolver:
                 return None
             if r.rcode in ("NOERROR", "NXDOMAIN"):
                 answers.append(r)
-            if asked == 3 and len({(r.addresses and frozenset(r.addresses), r.cname_chain[:1])
+                fresh = {_net(a) for a in r.addresses if not r.cname_chain} - nets
+                nets |= fresh
+                news = news + 1 if fresh else 0
+                if asked == goal == 8 and news >= 4:
+                    goal = 16
+            if asked == 3 and len({(r.addresses and frozenset(r.addresses), r.cname_chain and _target(r))
                                    for r in answers}) > 1:
                 goal = 8
         hits = [r for r in answers if r.addresses or r.cname_chain]
@@ -427,8 +442,8 @@ class Resolver:
         elif hits or old.addresses or old.targets:
             sets = {frozenset(r.addresses) for r in hits} | ({old.addresses} if old.addresses else set())
             value = Wildcard(zone, old.addresses.union(*(r.addresses for r in hits)),
-                             old.targets.union(r.cname_chain[0] for r in hits if r.cname_chain),
-                             old.varying or len(sets) > 1)
+                             old.targets.union(_target(r) for r in hits if r.cname_chain),
+                             old.varying or len(sets) > 1, old.endless or asked == 16 and news >= 4)
         with self._lock:
             self._wild[zone] = value
         return value

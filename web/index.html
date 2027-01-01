@@ -1828,9 +1828,10 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
             <input id="ac-second" type="password" class="pv-form-input mono" autocomplete="new-password" placeholder="Cookie: session=..."/>
           </div>
         </div>
-        <div class="pv-form-hint">Sent to the target only. Never saved, and hidden in results. The second account is for access-control checks: use your own accounts.</div>
+        <div class="pv-form-hint">Sent only to the hosts you name here and to scope entries without a wildcard. Never saved, and hidden in results. The second account is for access-control checks: use your own accounts.</div>
         <fieldset class="ac-set">
           <legend>Risk</legend>
+          <label class="ac-check"><input type="checkbox" id="ac-allhosts"/><span>Send session headers to every in-scope host, also ones a crawl finds. Anyone who controls such a host can use them.</span></label>
           <label class="ac-check"><input type="checkbox" id="ac-intrusive"/><span>Allow intrusive checks: short time delays and unusual requests. Some programs forbid them.</span></label>
           <label class="ac-check"><input type="checkbox" id="ac-state"/><span>Allow checks that may create or change data on the target.</span></label>
         </fieldset>
@@ -3445,6 +3446,7 @@ function body(t){
     if(!b.urls.length&&!b.import_text)throw[$('ac-urls'),'Enter at least one URL or import requests'];
   }
   if((h=header('ac-session','The session header')))b.headers=h;
+  if($('ac-allhosts').checked)b.session_all_hosts=true;
   if((h=header('ac-second','The second account')))b.identities={second:h};
   b.rate=number($('ac-rate'),'The rate');b.budget=number($('ac-budget'),'The budget',true);
   if($('ac-intrusive').checked){b.allow.push('intrusive');b.confirm_intrusive=true;}

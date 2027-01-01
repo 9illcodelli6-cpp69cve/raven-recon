@@ -12,7 +12,11 @@ and accepts only server-side source code that the live page does not show.
 Requests, worst case: ``exposure.files`` stops at ``MAX_REQUESTS`` (100, plus a verification in
 progress) per host, about 87 on a host with nothing exposed and about 58 on one that answers every
 path with the same page (only medium and higher entries are tried there); hosts that refuse
-everything, or give every path a different page, cost 3. ``exposure.backup_of_page``: 10 per script URL.
+everything, move to another origin, or give every path a different page, cost 3.
+``exposure.backup_of_page``: 10 per script URL.
+
+A host that answers for ``DECOY_STACKS`` or more products that do not share one origin is a honeypot:
+its exposures are replaced by a single informational finding. That is why findings come at the end.
 
 Limits: only the site root is checked, not application sub-folders. A heap dump is not requested in
 the safe profile, because on Spring Boot even HEAD makes the server write one (it pauses the
@@ -25,13 +29,13 @@ import re
 import secrets
 from dataclasses import dataclass, replace
 from typing import Callable
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from ...analysis import inspect_body
 from ...analyzers.directory_listing import analyze_directory_listing
 from ...analyzers.sourcemap import SourceMapError, parse_sourcemap
 from ..compare import similarity
-from ..http import CREDENTIAL_HEADERS, Req, Resp
+from ..http import CREDENTIAL_HEADERS, Req, Resp, StopScan
 from ..model import SEVERITIES, Check, CheckInfo
 from ..registry import register
 
@@ -43,7 +47,9 @@ _WINDOW = 200_000            # characters of a body any validator looks at
 # ── validators: Resp -> evidence text, (evidence, severity) or None ──────────
 
 def _looks_html(resp: Resp) -> bool:
-    return resp.is_html or resp.body[:300].lstrip("\ufeff \t\r\n").lower().startswith(("<!doctype html", "<html"))
+    """Judged by the body: many servers label every file without a known extension ``text/html``."""
+    start = resp.body[:300].lstrip("\ufeff \t\r\n").lower()
+    return start.startswith(("<!doctype html", "<html")) or resp.is_html and (not start or start[0] == "<" and start[:2] != "<?")
 
 
 def _all(*patterns: str, flags=re.M) -> Callable:
@@ -81,9 +87,9 @@ def _dotenv(resp: Resp):
     lines = [ln.strip() for ln in resp.body[:_WINDOW].splitlines()]
     lines = [ln for ln in lines if ln and ln[0] != "#"]
     names = [m.group(1) for m in map(_ASSIGN.match, lines) if m]
-    if len(names) < 2 or len(names) < 0.6 * len(lines) or not any(re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", n) for n in names):
-        return None
     risky = [n for n in names if _SECRET_NAME.search(n)]
+    if len(names) < (1 if risky else 2) or len(names) < 0.6 * len(lines) or not any(re.fullmatch(r"[A-Z][A-Z0-9_]{2,}", n) for n in names):
+        return None
     text = f"{len(names)} KEY=VALUE lines; names (values withheld): {_names(risky + names)}"
     return text, "high" if risky else "medium"
 
@@ -319,6 +325,12 @@ TABLE = (
                                   _json("issuer", "jwks_uri")))
 )
 
+# Products that each own an origin, by family. A real host runs one or two of them.
+DECOY_STACKS = 4
+_STACK = {"wpconfig": "PHP", "phpinfo": "PHP", "laravel": "PHP", "actuator": "Java", "actuator-env": "Java", "jolokia": "Java",
+          "rails": "Ruby", "dotnet": ".NET", "go": "Go", "jenkins": "Jenkins", "elastic": "Elasticsearch", "consul": "Consul",
+          "registry": "container registry", "traefik": "Traefik", "kibana": "Kibana", "grafana": "Grafana"}
+
 # Free checks on pages that are fetched anyway: the home page and the random "not found" pages.
 HOME_TESTS = (
     Entry("/", "Storage bucket listing is public", "medium", _bucket, family="bucket", cwe="CWE-548"),
@@ -411,6 +423,27 @@ class ExposedFiles(Check):
                     "https://docs.spring.io/spring-boot/reference/actuator/endpoints.html"))
 
     def run_host(self, ctx, base_url):
+        found = []
+        try:
+            for finding in self._scan(ctx, base_url):
+                found.append(finding)
+        except StopScan:                         # hand over what was proven, then stop
+            yield from self._credible(found, base_url)
+            raise
+        yield from self._credible(found, base_url)
+
+    def _credible(self, found, base_url):
+        stacks = sorted({_STACK[f.detail["family"]] for f in found if f.detail.get("family") in _STACK})
+        if len(stacks) < DECOY_STACKS:
+            return found
+        return [self.finding(
+            url=base_url, title="Host looks like a honeypot", severity="info", confidence="firm", cwe="", remediation="",
+            request=found[0].request, response=found[0].response,
+            evidence=f"{len(found)} exposures were proven by content, for products that do not share one origin: {', '.join(stacks)}. "
+                     "They are listed in the details only.",
+            detail={"decoy": [{"url": f.url, "title": f.title} for f in found]})]
+
+    def _scan(self, ctx, base_url):
         host = _Host(ctx, base_url)
         token = _rand()
         plain, dotted = host.get("/" + token), host.get("/." + token)
@@ -422,7 +455,9 @@ class ExposedFiles(Check):
         if catch_all and similarity(plain.body.replace(token, ""), dotted.body.replace(token, "")) < 0.9 \
                 and dotted.status == plain.status:
             return                       # every path is a different page: nothing here can be told apart
-        if 300 <= plain.status < 400 and token in plain.header("location"):
+        target = plain.header("location")
+        if 300 <= plain.status < 400 and token in target and \
+                urlsplit(urljoin(host.base + "/", target))[:2] != urlsplit(host.base)[:2]:
             return                       # the whole origin moved (http -> https)
         if {home.status, plain.status, dotted.status} <= {401, 403}:
             return                       # the whole host refuses this client

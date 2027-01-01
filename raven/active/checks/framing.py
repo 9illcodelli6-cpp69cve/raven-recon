@@ -20,7 +20,7 @@ quickly, and this holds ``REPEATS`` times in a row. For CL.TE the same bytes wit
 ``Content-Length`` that covers them all must be answered too: this rules out a lone server
 that merely hangs on a bad chunk.
 
-Cost per host: 13 requests when nothing hangs (1 control, 6 CL.TE, 6 TE.CL), at most 6 more to
+Cost per host: 13 requests when nothing hangs (1 control, 6 CL.TE, 6 TE.CL), at most 10 more to
 confirm a probe that hangs; the check ends there, confirmed or not. Not covered: HTTP/2 downgrade issues, endpoints other than ``/``, and gateways
 that answer with their own timeout page in under ``WAIT`` seconds.
 """
@@ -31,7 +31,7 @@ from ..model import Check, CheckInfo
 from ..registry import register
 
 WAIT = 5.0                  # seconds without a byte that count as "the server is waiting"
-REPEATS = 3
+REPEATS = 5                 # a server that stalls at random passes 3 rounds now and then
 COMPLETE = b"0\r\n\r\n"     # an empty chunked body, 5 bytes
 
 # Spellings of the header that servers are known to treat differently.

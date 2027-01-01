@@ -218,6 +218,14 @@ def test_safe_pages(name):
     assert not found and sent <= cap
 
 
+def test_page_that_fills_in_sums_in_any_text_is_not_reported():
+    def route(r):
+        text = re.sub(r"\b(\d+)\s*\*\s*(\d+)\b", lambda m: str(int(m[1]) * int(m[2])), r.query["q"])
+        return 200, HTML, f"<p>{text}</p>"
+    found, hits = scan(route)
+    assert not found and hits <= 3
+
+
 def test_page_that_calculates_plain_input_is_not_reported():
     """A calculator computes ``a*b`` wherever it stands; the control must catch that."""
     def route(r):

@@ -159,6 +159,8 @@ class ToolBox:
                 return "the active engine is not available here", notes
             except ValueError as exc:
                 return str(exc), notes
+            if len(describe(name, inp)) >= 4000:
+                return "too much to review on one approval card: give fewer or shorter URLs", notes
             notes.append(f"{len(plan.seeds)} URLs, up to {plan.budget} requests, at most {plan.rate:g} per second per host.")
             notes.append(f"{len(plan.checks)} checks, risk class safe only: " + ", ".join(plan.checks[:25])
                          + (", ..." if len(plan.checks) > 25 else ""))

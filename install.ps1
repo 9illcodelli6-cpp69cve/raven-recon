@@ -72,10 +72,17 @@ sys.argv[0] = r"$Root\launch.py"
 runpy.run_path(r"$Root\launch.py", run_name="__main__")
 "@ | Set-Content -Encoding UTF8 $Launcher
 
-"@echo off`r`nstart `"`" `"$VPyw`" `"$Launcher`" %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-recon.cmd")
-"@echo off`r`n`"$VPy`" `"$Launcher`" --browser %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-recon-web.cmd")
-"@echo off`r`nset RAVEN_DATA_DIR=$Home_`r`nset PYTHONPATH=$Root`r`n`"$VPy`" -m raven.sec_ai.cli %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-sec.cmd")
-"@echo off`r`nset PYTHONPATH=$Root`r`n`"$VPy`" -m raven.active %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-active.cmd")
+# Batch files: % is doubled, `set "X=..."` keeps & and ^ in a path literal, and cmd reads the OEM
+# code page (ASCII would turn a Hebrew or Arabic user name into question marks). -P: the folder
+# the command runs in may be a target's source tree and must not provide Python modules.
+function Write-Cmd([string]$name, [string[]]$lines) {
+    (@("@echo off") + $lines) -join "`r`n" | Set-Content -Encoding OEM (Join-Path $Bin $name)
+}
+$cRoot, $cHome, $cPy, $cPyw, $cLauncher = $Root, $Home_, $VPy, $VPyw, $Launcher | ForEach-Object { $_.Replace("%", "%%") }
+Write-Cmd "raven-recon.cmd"     @("start `"`" `"$cPyw`" `"$cLauncher`" %*")
+Write-Cmd "raven-recon-web.cmd" @("`"$cPy`" `"$cLauncher`" --browser %*")
+Write-Cmd "raven-sec.cmd"       @("set `"RAVEN_DATA_DIR=$cHome`"", "set `"PYTHONPATH=$cRoot`"", "`"$cPy`" -P -m raven.sec_ai.cli %*")
+Write-Cmd "raven-active.cmd"    @("set `"PYTHONPATH=$cRoot`"", "`"$cPy`" -P -m raven.active %*")
 
 # 4) Start Menu shortcut
 $ws  = New-Object -ComObject WScript.Shell

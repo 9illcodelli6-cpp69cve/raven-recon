@@ -1,6 +1,7 @@
 """SQL injection checks against real SQLite queries and their safe twins."""
 import html
 import itertools
+import json
 import random
 import re
 import sqlite3
@@ -68,7 +69,7 @@ def scan(check, route, value, **kw):
 
 INJECTABLE = [
     ("select * from t where id={}", "7", "numeric"),
-    ("select * from t where id in ({})", "7", "numeric in parentheses"),
+    ("select * from t where id in ({})", "7", "numeric expression"),
     ("select * from t where name='{}'", "alice", "single-quoted string"),
     ("select * from t where id='{}'", "7", "single-quoted string"),
     ("select * from t where name like '%{}%'", "li", "LIKE pattern"),
@@ -85,6 +86,68 @@ def test_boolean_finds(sql, value, context):
     assert f.confidence == "confirmed" and f.detail["context"] == context and f.detail["dbms"] == "SQLite"
     assert f.param == "v" and hits <= 2 + 28
     assert not re.search(r"\bOR\b|--|#|;", f.detail["true"] + f.detail["false"])
+
+
+NAV = "\n".join(f"<li>menu entry {i}</li>" for i in range(400))
+
+
+def reply(sql, show, value=lambda r: r.query["v"], coerce=lambda text: text):
+    def route(r):
+        try:
+            return show(run(coerce(sql.replace("{}", value(r)))), value(r))
+        except sqlite3.Error:
+            return 500, H, "<h1>Something went wrong</h1>"
+    return route
+
+
+def count(rows, v):
+    return 200, H, f"<ul>{NAV}</ul>\n<p>{len(rows)} results</p>"
+
+
+@pytest.mark.parametrize("sql,value,context", [
+    ("select * from t where name='{}'", "alice", "single-quoted string"),
+    ("select * from t where (name like '%{}%' or color like '%{}%') and score>5", "re", "LIKE pattern"),
+    ("select * from t where name like '%{}%'", "", "LIKE pattern"),
+    ("select * from t where lower(name) like lower('%{}%')", "li", "LIKE pattern in parentheses"),
+    ("select * from t where id in (1,{},3)", "7", "numeric expression"),
+    ("select * from t where id in ({})", "7,8", "numeric list"),
+    ("select * from t where score>={}", "20.0", "numeric")])
+def test_boolean_finds_a_changed_count_on_a_long_page(sql, value, context):
+    found, hits = scan(sqli.SqlBoolean, reply(sql, count), value)
+    assert [f.detail["context"] for f in found] == [context] and hits <= 2 + 16 + 18
+
+
+def test_boolean_other_answers():
+    by_name = "select * from t where name='{}'"
+    for show in (lambda rows, v: (200, {"Content-Type": "application/json"}, '{"ok":true,"count":%d}' % len(rows)),
+                 lambda rows, v: (302, {"Location": "/home" if rows else "/login"}, ""),
+                 lambda rows, v: (200, H, f"<p>{html.escape(v).upper()}</p>\n<p>{html.escape(v.upper())}</p>\n{len(rows)}")):
+        assert scan(sqli.SqlBoolean, reply(by_name, show), "alice")[0]
+
+
+def test_boolean_integer_in_quotes():
+    """MySQL compares a number with a string by its leading digits, so '7-0' equals 7."""
+    mysql = lambda text: re.sub(r"id='(-?\d+)[^']*'", r"id=\1", text)
+    found, _ = scan(sqli.SqlBoolean, reply("select * from t where id='{}'", count, coerce=mysql), "7")
+    assert [f.detail["context"] for f in found] == ["single-quoted string"]
+
+
+def test_boolean_integer_in_json():
+    lab = Lab({"/p": reply("select * from t where id={}", count, value=lambda r: str(r.json["item"]["id"]))})
+    with lab.session(allow=("safe", "state_changing")) as s:
+        found = run_check(s, sqli.SqlBoolean(), Req(lab.url("/p"), "POST", {"Content-Type": "application/json"},
+                                                    '{"item": {"id": 7}}'))
+    assert [f.param for f in found] == ["item.id"]
+
+
+def test_boolean_stops_when_the_page_changes_by_itself():
+    worst = 0
+    for seed in range(60):
+        rng = random.Random(seed)
+        found, hits = scan(sqli.SqlBoolean, after_two(lambda r: (200, H, page(ROWS[:1] if rng.random() < .5 else []))), "7")
+        worst = max(worst, hits - 2)
+        assert found == []
+    assert worst <= 27
 
 
 def test_boolean_finds_double_quoted():
@@ -153,7 +216,7 @@ SAFE = {
 def test_safe_pages(check, name):
     found, hits = scan(check, *SAFE[name])
     assert found == [], name
-    assert hits <= 2 + 11
+    assert hits <= 2 + 16
 
 
 def test_random_pages_never_match():
@@ -202,6 +265,21 @@ def test_error_signatures_name_the_dbms():
     for text in ("syntax error in tsquery: x SQLSTATE[42601]", "fts5: syntax error near", "MongoServerError: x",
                  "Learn SQL syntax", "1064 syntax error, unexpected $end, expecting FTSQL_TERM"):
         assert sqli.db_error(Resp(True, 500, {}, text)) is None, text
+
+
+@pytest.mark.parametrize("encode", [lambda s: s, lambda s: s.replace('\\"', "\\u0022").replace("'", "\\u0027")])
+def test_error_inside_json(encode):
+    route = loud("select * from t where name='{}'", lambda e: encode(json.dumps({"error": str(e)})))
+    found, _ = scan(sqli.SqlError, route, "alice")
+    assert [f.detail["dbms"] for f in found] == ["SQLite"]
+
+
+def test_error_needs_a_database_not_a_search_result_or_query_parser():
+    article = """near "'": syntax error, near "'"": syntax error"""
+    assert scan(sqli.SqlError, lambda r: article if r.query["v"] and r.query["v"] in article else "nothing", "")[0] == []
+    odd = lambda r: "Incomplete input in your search" if r.query["v"].count("'") % 2 else "fine"
+    assert scan(sqli.SqlError, odd, "alice")[0] == []
+    assert sqli.db_error(Resp(True, 500, {}, "sqlite3.OperationalError: incomplete input")).dbms == "SQLite"
 
 
 def test_error_ignores_type_errors_of_bound_parameters():
@@ -368,7 +446,7 @@ def test_payloads_never_widen_a_write():
     """Every payload, pasted into UPDATE and DELETE, touches at most the intended row."""
     values = {"7": "id={}", "alice": "name='{}'"}
     for value, where in values.items():
-        contexts = [sqli.NUMERIC, sqli.NUMERIC_PAREN, *sqli.sql_contexts(value)]
+        contexts = [sqli.NUMERIC, sqli.NUMERIC_CASE, sqli.NUMERIC_LIST, *sqli.sql_contexts(value)]
         payloads = [c.render(value, cond) for c in contexts for cond in ("41=41", "41=42")]
         payloads += [render(0) for _, _, render in sqli.delay_payloads(value)] + [value + s for s in ("'\"", "''\"\"")]
         for p, sql in itertools.product(payloads, (
@@ -384,3 +462,16 @@ def test_payloads_never_widen_a_write():
                     break
             left = con.execute("select * from t").fetchall()
             assert set(ROWS[1:]) <= set(left), (p, sql)
+
+
+@pytest.mark.parametrize("path,method", [("/item/delete", "GET"), ("/item", "POST"), ("/item", "DELETE"), ("/search", "PUT")])
+def test_probes_of_a_writing_request_stay_with_its_record(path, method):
+    """No wildcard, and the value in front: LIKE and MySQL's leading-number rule must not reach another record."""
+    for value in ("alice", "7"):
+        lab = Lab({path: lambda r: (200, H, str(random.random()) if r.query["v"] != value else "deleted")})
+        with lab.session(allow=("safe", "intrusive", "state_changing")) as s:
+            for check in (sqli.SqlBoolean, sqli.SqlError):
+                run_check(s, check(), Req(lab.url(f"{path}?v={value}"), method))
+        sent = [r.query["v"] for r in lab.hits]
+        assert len(sent) > 5 and not any("%" in v for v in sent)
+        assert all(re.match(rf"(?:\(CASE WHEN .* THEN )?{value}(?!\d)", v) for v in sent), sent

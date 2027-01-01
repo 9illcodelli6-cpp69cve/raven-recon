@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 from ...analyzers.jwt_inspect import DecodedJwt, JwtError, check_hmac_secret, decode_jwt, find_jwts
 from ..compare import Baseline
 from ..http import Req, Resp
-from ..model import Check, CheckInfo
+from ..model import Check, CheckInfo, _json_paths
 from ..registry import register
 
 MAX_TOKENS = 2          # different JWTs looked at per request
@@ -51,7 +51,10 @@ MAX_TRIES = 15          # routes on which the gate is tried per origin and token
 EXPIRY_LEEWAY = 300
 JWKS_PATHS = ("/.well-known/jwks.json", "/jwks.json")
 _HASHES = {"HS256": hashlib.sha256, "HS384": hashlib.sha384, "HS512": hashlib.sha512}
-_EXPIRED_TEXT = re.compile(r"expired|invalid[ _-]{0,2}(?:token|jwt)|unauthori[sz]ed", re.I)
+_REFUSED_TEXT = re.compile(
+    r"expired|invalid[ _-]{0,2}(?:token|jwt|session)|unauthori[sz]ed|session (?:has )?(?:timed out|ended)|(?:log|sign)[ _-]?in again|"
+    r"please (?:log|sign)[ _-]?in|\"(?:ok|success|valid|authenticated)\"\s{0,4}:\s{0,4}false|"
+    r"\"(?:errors?|error_?code|exception)\"\s{0,4}:\s{0,4}(?!null|false|0\b|\"\"|\[\s{0,4}\]|\{\s{0,4}\})", re.I)
 
 # Defaults that tutorials, sample projects and .env templates leave behind. Added to the
 # placeholder list that jwt_inspect already has.
@@ -202,7 +205,7 @@ def _open_gate(ctx, req: Req, full: Req, token: str, jwt: DecodedJwt, where: str
     learned = ctx.baseline(req)
     if learned is None or not learned.stable_status:
         return None
-    if is_expired(jwt) and _EXPIRED_TEXT.search(learned.samples[0].body[:20_000]):
+    if is_expired(jwt) and _REFUSED_TEXT.search(learned.samples[0].body[:20_000]):
         return None             # a 200 that says "token expired" is a rejection
     base = Baseline(learned.samples, (token, *(s for s in jwt.segments if s)))
     shown = [(k, v) for k, v in req.headers if not find_jwts(v)] + [(where, "<your token, changed as described>")]
@@ -211,12 +214,23 @@ def _open_gate(ctx, req: Req, full: Req, token: str, jwt: DecodedJwt, where: str
         return None
     if gate.accepts(".".join(secrets.token_hex(20) for _ in range(3))) is not False:
         return None
+    if is_expired(jwt) and _shape(learned.samples[0]) and _shape(learned.samples[0]) == _shape(gate.last):
+        return None             # the same error object with another code: the expired token was refused too
     state.routes[group] += 1
     if jwt.segments[2]:
         head = f"{jwt.segments[0]}.{jwt.segments[1]}."
         gate.damaged = gate.accepts(head + damaged_signature(jwt.segments[2]))
         gate.stripped = gate.accepts(head)
     return gate
+
+
+def _shape(resp: Resp) -> set:
+    """Paths of all values in a JSON answer; empty for anything else."""
+    try:
+        doc = json.loads(resp.body[:200_000])
+        return {path for path, _ in _json_paths(doc)} if isinstance(doc, dict) else set()
+    except (ValueError, RecursionError):
+        return set()
 
 
 def gates(ctx, req: Req, baseline: Resp):

@@ -32,7 +32,7 @@ from ...analyzers.reflection_map import find_reflections
 from ...analyzers.wordlist_builder import WordSource, collect_words, variants
 from ...security.redaction import redact
 from ..compare import MAX_COMPARE, lines as _lines, normalise
-from ..http import Req, Resp
+from ..http import Req, Resp, StopScan
 from ..model import Finding, encode_pairs
 from ..session import Param, ToolResult
 
@@ -74,6 +74,9 @@ _SWITCH = re.compile(r"(?:^|_)(?:is|has|show|with|include|no|enable|debug|dbg|te
 _NUMBER = re.compile(r"(?:^|_)(?:page|limit|offset|size|count|per|skip|take|start|rows|depth|level|version|v)(?:_|$)")
 _DEBUG = re.compile(r"(?:^|_)(?:x?debug(?:ger|ging)?|dbg|trace|verbose|profil(?:e|er|ing)|explain|diagnostics?|stack"
                     r"|stacktrace)(?:_|$)")
+# A firewall that dislikes the word "cmd" makes any page "react" to it.
+_BLOCK_PAGE = re.compile(r"captcha|verify (?:that )?you are (?:a )?human|(?:request|access|you)(?: \w{1,12}){0,3} (?:blocked|denied)|"
+                         r"web application firewall|attention required|security (?:rule|check|policy)|incident id|support id", re.I)
 _LINK_NAME = re.compile(r"[?&]([A-Za-z_][\w.\[\]-]{0,40})=")
 _HEADER_NAME = re.compile(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,80}")
 _OTHER_NAME = re.compile(r"[^\s\x00-\x1f\x7f=;,&?#\"<>\\]{1,80}")
@@ -298,6 +301,7 @@ class _Miner:
         self.found: dict = {}
         self.notes: list = []
         self.stopped = ""
+        self.left: list = []         # names not tested when the operator stopped the run
 
     def _fetch(self, req: Req, unique=()) -> tuple:
         """Two tries on a dropped connection or a 429."""
@@ -443,7 +447,13 @@ class _Miner:
         have = {r["kind"] for r in row["reasons"]}
         row["reasons"] += [{"kind": k, "detail": d} for k, d in changes.items() if k not in have]
         row["classes"] = classify_param(SeenParam(name, self.where))
-        row["follow_up"] = _follow_up(row)
+        first = row["_resp"]
+        row["blocked"] = not row["reflected_in"] and first.status not in self.control.statuses and first.status in (403, 406, 501) \
+            or bool(any(r["kind"] in ("content", "status") for r in row["reasons"]) and not row["reflected_in"]
+                    and _BLOCK_PAGE.search(first.body[:20_000]) and not any(_BLOCK_PAGE.search(ln) for ln in self.control.seen))
+        row["confidence"] = "tentative" if row["blocked"] else "confirmed"
+        row["follow_up"] = "probably a firewall or filter that refuses the word, not a parameter: compare the two answers by hand" \
+            if row["blocked"] else _follow_up(row)
         row["example"] = row["_req"].to_curl()
         self.session.log(f"{self.where} parameter {name}: {', '.join(r['kind'] for r in row['reasons'])}")
 
@@ -477,6 +487,9 @@ class _Miner:
         except (_Halt, _NoAnswer) as exc:
             self.stopped = str(exc) or "the target stopped answering"
             lost += [*group, *queue]
+        except StopScan:
+            self.left = [*lost, *group, *queue]
+            raise
         return lost
 
 
@@ -525,23 +538,31 @@ def mine(session, req: Req, words, where: str = "query", max_requests: int = 400
             break
     if actions:
         m.notes.append(f"{actions} names that read like an action were left out (allow state_changing to test them)")
-    lost = names
+    lost = m.left = names
+
+    def summary() -> dict:
+        return {"params": list(m.found.values()), "where": where, "baseline_status": sorted(m.control.statuses), "strict": m.strict,
+                "group": m.size, "tested": len(names) - len(lost), "untested": len(lost), "requests": m.sent,
+                "stopped": m.stopped, "notes": m.notes}
+
+    def so_far() -> ToolResult:
+        nonlocal lost
+        lost, m.stopped = m.left, "by the operator or the request budget"
+        return _result(req.url, req.method, summary())
+    session.partial = so_far
     try:
         m.calibrate()
     except (_Halt, _NoAnswer) as exc:
         m.stopped = str(exc) or "the target does not answer"
     else:
-        lost = m.run(names, lambda n: fresh_value())
+        lost = m.left = m.run(names, lambda n: fresh_value())
         switches = [n for n in names if _SWITCH.search(_snake(n))]
         numbers = [n for n in names if _NUMBER.search(_snake(n)) and n not in switches]
         for subset, value in ((switches, 1), (switches, "true" if where != "json" else True), (numbers, 2)):
             todo = [n for n in subset if all(r["kind"] == "reflected" for r in m.found.get(n, {"reasons": []})["reasons"])]
             if todo and not m.stopped and m.run(todo, lambda n, v=value: v):
                 m.notes.append(f"typed values ({value}) were not tried on every name")
-    statuses = sorted(m.control.statuses)
-    return {"params": list(m.found.values()), "where": where, "baseline_status": statuses, "strict": m.strict,
-            "group": m.size, "tested": len(names) - len(lost), "untested": len(lost), "requests": m.sent,
-            "stopped": m.stopped, "notes": m.notes}
+    return summary()
 
 
 # ── word sources ─────────────────────────────────────────────────────────────
@@ -595,7 +616,7 @@ def _findings(result: dict) -> list:
     out = []
     for row in result["params"]:
         why = [r for r in row["reasons"] if r["kind"] != "reflected"]
-        if not why or not _DEBUG.search(_snake(row["name"])):
+        if not why or row["blocked"] or not _DEBUG.search(_snake(row["name"])):
             continue
         out.append(Finding(
             check_id="params.debug_switch", title=f"Debug parameter '{row['name']}' changes the response",
@@ -631,18 +652,22 @@ def run(session, params: dict) -> ToolResult:
     words = candidate_words(where, page_words(first, url) if first.ok else (), params["wordlist"] or "")
     result = mine(session, req, words, where, params["max_requests"] - 1)
     result["requests"] += 1
-    findings = _findings(result)
-    urls = []
-    for row in result["params"]:
-        proof = row.pop("_req")
-        row.pop("_resp")
-        if where == "query" and method == "GET" and len(urls) < 50:
-            urls.append(proof.url)
-    data = {"url": url, "method": method, **result}
-    lines = [f"{len(result['params'])} {where} names found, {result['tested']} tested in {result['requests']} requests"]
-    for row in result["params"]:
-        lines.append(f"{row['name']} (value: {row['value']}): " + "; ".join(r["detail"] for r in row["reasons"]))
+    return _result(url, method, result)
+
+
+def _result(url: str, method: str, result: dict) -> ToolResult:
+    """What ``mine`` found, in the shape a tool returns."""
+    where, findings = result["where"], _findings(result)
+    real = [row for row in result["params"] if not row["blocked"]]
+    urls = [row["_req"].url for row in real if where == "query" and method == "GET"][:50]
+    rows = [{k: v for k, v in row.items() if not k.startswith("_")} for row in result["params"]]
+    data = {"url": url, "method": method, **result, "params": rows}
+    lines = [f"{len(real)} {where} names found, {result['tested']} tested in {result['requests']} requests"]
+    for row in sorted(rows, key=lambda row: row["blocked"]):
+        lines.append(("refused word: " if row["blocked"] else "") + f"{row['name']} (value: {row['value']}): "
+                     + "; ".join(r["detail"] for r in row["reasons"]))
         lines.append(f"    next: {row['follow_up']}")
+        lines.append(f"    check by hand, then again with a made-up name: {row['example']}")
     if result["baseline_status"] and not all(200 <= s < 300 for s in result["baseline_status"]):
         lines.append(f"note: harmless requests are answered with {result['baseline_status']}; check the base request")
     if result["strict"]:

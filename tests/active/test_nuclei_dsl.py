@@ -1,13 +1,18 @@
+import base64
 import hashlib
 import time
 
 import pytest
 
 from raven.active.nuclei import loader
-from raven.active.nuclei.dsl import DslError, Unresolved, compile_expr, go_regex, render
-from raven.active.nuclei.loader import Skip, YamlError, _Reader, load_template, read_yaml
+from raven.active.nuclei.dsl import DslError, Page, Unresolved, compile_expr, go_regex, mmh3, render
+from raven.active.nuclei.loader import Skip, YamlError, _Reader, load_template, parse_flow, read_yaml
 
 ENV = {"status_code": 200, "body": 'Hello <b>World</b> v2.4.1 "x": 1', "n": "7", "header": "Server: a\r\n", "ok": True}
+
+
+def ev_mmh3():
+    return str(mmh3(b"Zm9v\n"))
 
 
 def ev(text, **env):
@@ -24,7 +29,10 @@ def ev(text, **env):
     ("n == 7 && n < 10 && n > 6.5", True), ("'a' + 1 + 'b'", "a1b"), ("'10' > '9'", True),
     (r"regex('v\\d+\\.\\d+', body)", True), (r"regex('v\d+\.\d+$', body)", False), ("body =~ 'W.rld'", True),
     ("compare_versions('2.4.1', '>= 2.4', '< 2.5')", True), ("compare_versions('2.4.1', '>=2.0,<2.4.1')", False),
-    ("compare_versions('2.5.0-beta1', '< 2.5')", True), ("compare_versions('v1.10', '> 1.9')", True),
+    ("compare_versions('2.5.0-beta1', '< 2.5')", False),
+    ("compare_versions('2.5.0-beta1', '< 2.5.0-beta2')", True), ("compare_versions('2.5.0-rc.2', '>= 2.5-rc.10')", False),
+    ("compare_versions('2.4.41-1ubuntu4', '< 2.4.50')", False), ("compare_versions('1.0-a', '!= 1.0')", True),
+    ("mmh3(base64_py('foo'))", ev_mmh3()), ("compare_versions('v1.10', '> 1.9')", True),
     ("len('é')", 2), ("md5('a')", hashlib.md5(b"a").hexdigest()), ("sha256('a')", hashlib.sha256(b"a").hexdigest()),
     ("base64_decode(base64('x y'))", "x y"), ("hex_encode('AB')", "4142"), ("hex_decode('4142')", "AB"),
     ("url_encode('a b&/')", "a%20b%26%2F"), ("url_decode('a%20b')", "a b"), ("to_upper(trim_prefix('abc','a'))", "BC"),
@@ -203,7 +211,7 @@ OK = "  - path: ['{{BaseURL}}/']\n    matchers:\n      - type: status\n        s
 
 
 @pytest.mark.parametrize("text,reason", [
-    ("a: [", "invalid YAML"), ("a: 1", "not a nuclei"), (_t(OK, "flow: http(1)\n"), "flow"), (_t(OK, "dns:\n  - name: x\n"), "dns protocol"),
+    ("a: [", "invalid YAML"), ("a: 1", "not a nuclei"), (_t(OK, "flow: 'http(1); if (x) { http(1) }'\n"), "flow needs JavaScript"), (_t(OK, "dns:\n  - name: x\n"), "dns protocol"),
     (_t(OK, "javascript:\n  - code: x\n"), "javascript protocol"), (_t(OK, tags="cve,dos"), "denial of service"),
     (_t(OK, "self-contained: true\n"), "self-contained"), (_t(OK, "newthing: 1\n"), "newthing"),
     (_t(OK + "    unsafe: true\n"), "unsafe"), (_t(OK + "    race: true\n"), "race"), (_t(OK + "    fuzzing: [a]\n"), "fuzzing"),
@@ -243,3 +251,28 @@ def test_payload_files_stay_inside_the_folder(tmp_path):
     for bad in ("../outside.txt", "link.txt", str(tmp_path / "outside.txt")):
         with pytest.raises(Skip):
             load_template(_t(OK + f"    payloads:\n      p: {bad}\n"), path, root)
+
+
+def test_hashes_use_the_exact_bytes_of_a_page():
+    icon = b"\x00\x01\xff\xfe icon"
+    page = Page.of(icon.decode("utf-8", "replace"), icon)
+    assert ev("mmh3(base64_py(body))", body=page) == str(mmh3(base64.encodebytes(icon)))
+    assert ev("md5(body)", body=page) == hashlib.md5(icon).hexdigest() and ev("len(body)", body=page) == len(icon)
+    with pytest.raises(DslError, match="exact bytes"):
+        ev("md5(body)", body=Page.of(page, b""))
+
+
+@pytest.mark.parametrize("text,tree", [
+    ("http(1)", 1), ("http(1) && http(2);\n", ("&&", 1, 2)), ("http( 1 )||http(2)&&http(3)", ("||", 1, ("&&", 2, 3))),
+    ("(http(1) || http(2)) && http(3)", ("&&", ("||", 1, 2), 3)), ("http(1)\n  && http(2)\n  && http(3)", ("&&", ("&&", 1, 2), 3)),
+])
+def test_simple_flow_is_parsed(text, tree):
+    assert parse_flow(text, 3) == tree
+
+
+@pytest.mark.parametrize("text", [
+    "http(4)", "http(0)", "http()", "http(1) http(2)", "http(1); http(2)", "http(1) &&", "(http(1)", "http(1))", "()", "&& http(1)",
+    "http(1) & http(2)", "!http(1)", "http('a')", "set('a', 1)", "dns(1) && http(1)", "(" * 300 + "http(1)" + ")" * 300, ";"])
+def test_other_flow_is_refused(text):
+    with pytest.raises(Skip, match="flow"):
+        parse_flow(text, 3)

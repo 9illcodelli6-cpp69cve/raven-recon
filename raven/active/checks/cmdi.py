@@ -6,14 +6,17 @@ in ``;echo 1 #';echo 2 #";echo 3 #`` exactly the part that fits the surrounding 
 the rest into a comment. Tried in turn: ``;``, cmd.exe (``& set /a``), ``|`` and a line break. The same
 arithmetic also works in PowerShell. At most 6 requests per point.
 
-``cmdi.time`` (intrusive) sleeps 3 s, then 0, 2 and 0 s. The delay must follow the number. At most 6 requests.
+``cmdi.time`` (intrusive) sleeps 3 s; a late answer is followed by 0, 2, 0, 0 and 3 s and the delay must follow the number each
+time. 3 requests, at most 8 with a hit.
 
 ``cmdi.oob`` (needs an out-of-band server) makes the shell look up a host of ours: 3 requests, the engine
 reports the hit. The token in the host name is split by a shell escape character, so software that merely
 extracts and resolves host names from the request does not cause an interaction.
 
 Commands used: echo, set /a, sleep, Start-Sleep, nslookup and curl to our own host. Nothing reads files,
-variables or the environment, and nothing is written.
+variables or the environment, and nothing is written. A separator does cut off what follows the value in the
+original command (``rm -r /srv/$v/cache`` becomes ``rm -r /srv/$v``), so requests that read like a deletion get no
+probe at all.
 """
 from __future__ import annotations
 
@@ -24,8 +27,10 @@ from typing import Callable
 
 from ..model import Check, CheckInfo
 from ..registry import register
+from .lfi import purpose
 
 MAX_TEXT = 500_000
+_DELETES = re.compile(r"delete|remove|destroy|unlink|purge|clean|wipe|(?<![a-z])(?:del|rm|erase|prune)(?![a-z])", re.I)
 CONTEXTS = ("unquoted", "single-quoted", "double-quoted")
 _GAP = r"(?:\s|<br ?/?>|\\r|\\n){0,6}"       # cmd.exe prints on separate lines; pages turn those into <br> or \n
 
@@ -43,6 +48,10 @@ def _sh(sep: str, commands) -> str:
 def _cmd(one: str, two: str) -> str:
     """cmd.exe: unquoted, then inside double quotes (it has no single quotes)."""
     return f"& {one}& rem \"& {two}& rem "
+
+
+def deletes(point) -> bool:
+    return point.request.method == "DELETE" or any(map(_DELETES.search, purpose(point)[1]))
 
 
 def echo_payload(sep: str, *, evaluate: bool = True) -> tuple:
@@ -79,6 +88,8 @@ class CmdiEcho(Check):
     info = CheckInfo("cmdi.echo", "OS command injection", **_COMMON)
 
     def run_point(self, ctx, point, baseline):
+        if deletes(point):
+            return
         for sep in (";", "cmd", "|", "\n"):
             if sep == "\n" and point.kind == "header":
                 continue                                    # a header value cannot hold a line break
@@ -118,7 +129,7 @@ class CmdiTime(Check):
     delays = (3, 2)         # seconds; at most 5
 
     def run_point(self, ctx, point, baseline):
-        learned = ctx.baseline(point.request)
+        learned = None if deletes(point) else ctx.baseline(point.request)
         if learned is None:
             return
         usual = max(r.elapsed_ms for r in learned.samples)
@@ -137,9 +148,9 @@ class CmdiTime(Check):
                 yield self.finding(
                     url=point.request.url, point=point, request=request, response=resp, confidence="confirmed",
                     evidence=f"Response time follows the injected delay: sleep {long} -> {t[0]} ms, 0 -> {t[1]} ms, "
-                             f"{short} -> {t[2]} ms, 0 -> {t[3]} ms (normal: {usual} ms).",
+                             f"{short} -> {t[2]} ms, 0 -> {t[3]} ms, 0 -> {t[4]} ms, {long} -> {t[5]} ms (normal: {usual} ms).",
                     description="The value reaches a command shell. Only a short sleep was run.",
-                    steps=[control], detail={"technique": label, "delays_s": [long, 0, short, 0], "elapsed_ms": list(t)})
+                    steps=[control], detail={"technique": label, "delays_s": [long, 0, short, 0, 0, long], "elapsed_ms": list(t)})
             return                                          # a slow page: further delays would prove nothing
 
     @staticmethod
@@ -156,15 +167,22 @@ class CmdiTime(Check):
         again = self._timed(ctx, point, build, short)
         if again is None or again[0] - zero[0] < 900 * short:
             return None
-        last = self._timed(ctx, point, build, 0)
-        if last is None:
+        # Two fast ones in a row, then the long one: no server that is slow every n-th time does this.
+        rests = [zero[0]]
+        for _ in range(2):
+            last = self._timed(ctx, point, build, 0)
+            if last is None or again[0] - last[0] < 900 * short:
+                return None
+            rests.append(last[0])
+        repeat = self._timed(ctx, point, build, long)
+        if repeat is None:
             return None
         # Seconds waited per second asked. Equal for both delays, also when the command runs more than once.
-        rest = (zero[0] + last[0]) / 2
-        per_long, per_short = (t_long - rest) / long, (again[0] - rest) / short
-        if min(per_long, per_short) < 850 or max(per_long, per_short) > 1.3 * min(per_long, per_short):
+        rest = sum(rests) / 3
+        per = [(ms - rest) / s for ms, s in ((t_long, long), (again[0], short), (repeat[0], long))]
+        if min(per) < 850 or max(per) > 1.3 * min(per):
             return None
-        return again[1], again[2], zero[1], (t_long, zero[0], again[0], last[0])
+        return again[1], again[2], zero[1], (t_long, rests[0], again[0], rests[1], rests[2], repeat[0])
 
 
 def split_host(host: str, escape: str) -> str:
@@ -177,6 +195,9 @@ class CmdiOob(Check):
     info = CheckInfo("cmdi.oob", "Blind OS command injection (out-of-band)", needs_oob=True, **_COMMON)
 
     def run_point(self, ctx, point, baseline):
+        if deletes(point):
+            return ()
+
         def lookup(host):
             return f"nslookup {split_host(host, chr(92))}||curl -s -m 5 http://{split_host(host, chr(92))}/"
 

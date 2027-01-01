@@ -86,6 +86,25 @@ def test_intel():
     assert [(n, bool(w)) for n, _, w in got["libraries"]] == [("jQuery", True), ("Bootstrap", False)]
 
 
+@pytest.mark.parametrize("text,version,issue", [
+    ("/*! jQuery v3.4.1 | (c) JS Foundation */", "3.4.1", "CVE-2020-11023"), ("/*!\n * jQuery JavaScript Library v3.5.0\n", "3.5.0", ""),
+    ("/*! jQuery UI - v1.13.1 - 2022-01-20", "1.13.1", "CVE-2022-31160"), ("/*! jQuery UI - v1.12.1 - 2016", "1.12.1", "CVE-2021-41184"),
+    ("/*!\n  * Bootstrap v4.3.0 (https://getbootstrap.com/)", "4.3.0", "CVE-2019-8331"), ("/*!\n  * Bootstrap v4.3.1 (", "4.3.1", ""),
+    ("/*\n AngularJS v1.8.3\n", "1.8.3", "end of life"), ("//! moment.js\n//! version : 2.24.0\n", "2.24.0", "CVE-2022-31129"),
+    ("//! moment.js\n//! version : 2.10.6\n", "2.10.6", ""), ("/**!\n\n @license\n handlebars v4.7.9\n", "4.7.9", "CVE-2026-106446"),
+    ("/**\n * @license\n * lodash 4.17.21 (Custom Build)", "4.17.21", "CVE-2026-4800"), ("/* lodash 4.18.0 */", "4.18.0", ""),
+])
+def test_old_libraries(text, version, issue):
+    (_, got, why), = intel(text)["libraries"]
+    assert got == version and (issue in why if issue else why == "")
+
+
+def test_requirements_aria_roles_and_regex_flags_are_not_facts():
+    got = intel('throw new Error("Bootstrap\'s JavaScript requires at least jQuery v1.9.1 but less than v4.0.0");'
+                'if(e.role==="listbox"||t.role==="owner"){}x={flags:{ignoreCase:!0,sticky:!1}}')
+    assert got["libraries"] == [] and got["roles"] == ["owner"] and got["flags"] == []
+
+
 def test_cut_source_map_is_still_read():
     full = json.dumps({"version": 3, "sources": ["src/a.ts", "node_modules/x/i.js", "src/b.ts"],
                        "sourcesContent": ["const a=1", "lib", "const b=2"], "mappings": "AAAA"})

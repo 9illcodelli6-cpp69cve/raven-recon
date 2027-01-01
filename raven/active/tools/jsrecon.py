@@ -354,19 +354,41 @@ _ADMIN = re.compile(r"(?:^|[/_-])(?:admin\w*|backoffice|back-office|internal|man
 _PATH_LITERAL = re.compile(r"[\"'`](/[A-Za-z][\w/:-]{2,120})[\"'`]")
 _LOGOUT = re.compile(r"(?:log|sign)[-_]?(?:out|off)", re.I)
 
-# Libraries with a published fix, by banner. First fixed version per branch; a version at or above is not listed.
-_BANNER = re.compile(r"\b(jQuery UI|jQuery|Bootstrap|AngularJS|Lodash|lodash|Moment\.js|moment\.js|Handlebars|handlebars|"
-                     r"DOMPurify|axios|Axios|Vue\.js|Underscore\.js|Knockout)(?: JavaScript Library| - v| -)?\s{0,2}"
-                     r"v?(\d{1,2}\.\d{1,2}\.\d{1,3})\b")
-_FIXED = {
-    "jquery": ((3, 5, 0), "CVE-2020-11022, CVE-2020-11023: XSS through HTML passed to DOM methods"),
-    "jquery ui": ((1, 13, 2), "CVE-2022-31160 and earlier: XSS through widget options"),
-    "bootstrap": ((3, 4, 1), "CVE-2019-8331: XSS in tooltip/popover data-template"),
-    "angularjs": ((99, 0, 0), "end of life since January 2022, no more fixes"),
-    "lodash": ((4, 17, 21), "CVE-2021-23337, CVE-2020-8203: template injection, prototype pollution"),
-    "moment.js": ((2, 29, 4), "CVE-2022-31129, CVE-2022-24785"),
-    "handlebars": ((4, 7, 7), "CVE-2021-23369, CVE-2021-23383: code execution when compiling untrusted templates"),
+# A licence banner: a comment or a line that starts with the name ("requires jQuery v1.9.1" is not one).
+_BANNER = re.compile(r"(?:^|/\*|//|\*)[ \t*!]{0,8}(?:@license\s{1,4}|@preserve\s{1,4})?"
+                     r"(jQuery UI|jQuery|Bootstrap|AngularJS|Lodash|lodash|Moment\.js|moment\.js|Handlebars|handlebars|"
+                     r"DOMPurify|axios|Axios|Vue\.js|Underscore\.js|Knockout)"
+                     r"(?: JavaScript Library| - v| -|\r?\n//! version :)?\s{0,2}v?(\d{1,2}\.\d{1,2}\.\d{1,3})\b", re.M)
+# Published advisories: affected from, fixed in, what it is. Checked against the GitHub/GitLab advisory pages, January 2027.
+_ADVISORIES = {
+    "jquery": (((1, 2, 0), (3, 5, 0), "CVE-2020-11022, CVE-2020-11023: XSS through HTML passed to DOM methods"),),
+    "jquery ui": (((0, 0, 0), (1, 13, 2), "CVE-2022-31160: XSS when a checkboxradio widget is refreshed"),
+                  ((0, 0, 0), (1, 13, 0), "CVE-2021-41182, CVE-2021-41183, CVE-2021-41184: XSS through widget options")),
+    "bootstrap": (((0, 0, 0), (3, 4, 1), "CVE-2019-8331: XSS in tooltip/popover data-template"),
+                  ((4, 0, 0), (4, 3, 1), "CVE-2019-8331: XSS in tooltip/popover data-template")),
+    "angularjs": (((0, 0, 0), (99, 0, 0), "end of life since January 2022, no more fixes"),),
+    "lodash": (((4, 0, 0), (4, 18, 0), "CVE-2026-4800: code injection through _.template imports"),
+               ((4, 0, 0), (4, 17, 23), "CVE-2025-13465: prototype pollution in _.unset and _.omit"),
+               ((0, 0, 0), (4, 17, 21), "CVE-2021-23337: code injection through _.template")),
+    "moment.js": (((2, 18, 0), (2, 29, 4), "CVE-2022-31129: slow parsing of long date texts"),),
+    "handlebars": (((4, 0, 0), (4, 7, 10), "CVE-2026-33937, CVE-2026-106446: code injection when compiling an untrusted AST"),
+                   ((0, 0, 0), (4, 7, 7), "CVE-2021-23369, CVE-2021-23383: untrusted templates with certain compile options")),
 }
+# Component libraries compare these all the time (role === "listbox"); they say nothing about permissions.
+_ARIA_ROLES = frozenset("""alert alertdialog application article banner blockquote button caption cell checkbox code
+columnheader combobox complementary contentinfo definition deletion dialog document emphasis feed figure form generic
+grid gridcell group heading img image insertion link list listbox listitem log main mark marquee math menu menubar
+menuitem menuitemcheckbox menuitemradio meter navigation none note option paragraph presentation progressbar radio
+radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status strong subscript
+superscript switch tab table tablist tabpanel term textbox time timer toolbar tooltip tree treegrid treeitem text
+iframe""".split())
+_REGEX_FLAGS = frozenset(("global", "ignoreCase", "multiline", "unicode", "sticky", "dotAll", "hasIndices", "unicodeSets"))
+
+
+def known_issues(name: str, version: str) -> str:
+    """Published advisories for a library version, "" when there is none in the table."""
+    have = tuple(map(int, version.split(".")))
+    return "; ".join(why for since, fixed, why in _ADVISORIES.get(name.lower(), ()) if since <= have < fixed)
 
 
 def _grab(pattern, text, limit=300) -> list:
@@ -387,14 +409,10 @@ def intel(text: str) -> dict:
     flags = _grab(_FLAG, text)
     for m in _FLAG_MAP.finditer(text):
         flags += _FLAG_ENTRY.findall(m[1])
-    libs = []
-    for m in _BANNER.finditer(text):
-        name, version = m[1].lower(), tuple(int(x) for x in m[2].split("."))
-        fixed, why = _FIXED.get(name, (None, ""))
-        libs.append((m[1], m[2], why if fixed and version < fixed else ""))
+    libs = [(m[1], m[2], known_issues(m[1], m[2])) for m in _BANNER.finditer(text)]
     admin = [p for p in _grab(_PATH_LITERAL, text, 5000) if _ADMIN.search(p) and "/api" not in p]
-    return {"routes": ["/" + r for r in _grab(_CHILD_ROUTE, text)] + admin[:300], "roles": roles,
-            "permissions": _grab(_PERMISSION, text), "flags": flags, "env_names": _grab(_ENV_NAME, text),
+    return {"routes": ["/" + r for r in _grab(_CHILD_ROUTE, text)] + admin[:300], "roles": [r for r in roles if r not in _ARIA_ROLES],
+            "permissions": _grab(_PERMISSION, text), "flags": [f for f in flags if f not in _REGEX_FLAGS], "env_names": _grab(_ENV_NAME, text),
             "hosts": [(m[1].lower(), m[2] or "") for m in _HOST.finditer(text)][:5000], "libraries": libs}
 
 

@@ -1,5 +1,7 @@
 """access.bypass_403: real front-end/back-end mismatches against look-alikes."""
+import html
 import itertools
+from urllib.parse import unquote
 
 import pytest
 
@@ -92,7 +94,7 @@ def test_client_address_header_is_named():
 
 def test_host_wide_refusal_sends_only_header_probes():
     lab = Lab({}, fallback=lambda r: DENIED)
-    assert scan(lab) == [] and len(lab.hits) == 2 + 2 + 3
+    assert scan(lab) == [] and len(lab.hits) == 2 + 2 + 1 + 3
     lab = Lab({}, fallback=lambda r: app(r.path, r) if r.headers.get("x-forwarded-for") == "127.0.0.1" else DENIED)
     assert "X-Forwarded-For" in scan(lab)[0].title
 
@@ -131,7 +133,56 @@ SAFE = {
 def test_no_false_positive(name):
     lab = Lab({}, fallback=SAFE[name])
     assert scan(lab) == []
-    assert len(lab.hits) <= 2 + 2 + 17 + 9
+    assert len(lab.hits) <= 2 + 2 + 19 + 9
+
+
+@pytest.mark.parametrize("line", [
+    "No results for your query {raw}", "Page {path} was not found", "Nothing called {name} here", "No page {decoded}!",
+])
+@pytest.mark.parametrize("target", ["/admin", "/internal/administration-console", "/reports/q3&q4"])
+def test_soft_404_that_repeats_the_address_in_any_spelling(line, target):
+    """The wording is the same for every name; only the repeated address differs."""
+    def handle(r):
+        raw = r.headers.get("x-original-url") or r.raw_path
+        path = raw.split("?")[0]
+        if path == target:
+            return DENIED
+        said = line.format(raw=raw, path=path, name=path.rstrip("/").rsplit("/")[-1].title(), decoded=unquote(path))
+        return 200, HTML, f"<p>{html.escape(said)}</p>"
+    for _ in range(3):
+        assert scan(Lab({}, fallback=handle), target) == []
+
+
+def test_site_with_a_page_for_every_name_is_only_firm():
+    def handle(r):
+        path = r.raw_path.split("?")[0]
+        name = path.strip("/").lower()
+        return HOME if path == "/" else DENIED if path == "/admin" else \
+            (200, HTML, "<h1>Search</h1><p>Three articles: roles, rights, backup of accounts</p>" if "admin" in name else "<h1>Search</h1><p>Nothing</p>")
+    f, = scan(Lab({}, fallback=handle))
+    assert (f.confidence, f.severity) == ("firm", "medium")
+
+
+def test_rule_on_the_exact_request_line():
+    found = scan(Lab({}, fallback=lambda r: DENIED if r.raw_path == "/admin" or "%" in r.raw_path or ";" in r.raw_path else app(r.path, r)
+                     if r.raw_path.startswith("/admin?") or r.raw_path == "/" else MISSING))
+    assert len(found) == 1 and "added query parameter" in found[0].title and found[0].confidence == "confirmed"
+
+
+def test_no_header_trick_when_the_cache_ignores_the_query():
+    """Otherwise the page reached with X-Original-URL would be stored for every visitor of "/"."""
+    store = {}
+
+    def front(r):
+        path = r.raw_path.split("?")[0]
+        hit = path in store
+        out = store[path] if hit else app(r.headers.get("x-original-url", path), r) if not path.startswith("/admin") else DENIED
+        if out[0] == 200:
+            store[path] = out
+        return out[0], {**HTML, "X-Cache": "HIT" if hit else "MISS"}, out[2]
+    lab = Lab({}, fallback=front)
+    assert scan(lab) == [] and store == {"/": HOME}
+    assert not any({"x-original-url", "x-rewrite-url", "x-forwarded-for"} & set(h.headers) for h in lab.hits)
 
 
 def test_refusal_that_goes_away_is_not_a_bypass():
@@ -172,7 +223,7 @@ def test_every_variant_reaches_the_wire_unchanged():
             s.send(req)
             assert req.url == lab.base + lab.hits[-1].raw_path, t.label
             assert "q=1" in req.url or t.label.startswith("X-")
-    assert len(lab.hits) == 17
+    assert len(lab.hits) == 18
 
 
 def test_has_content():

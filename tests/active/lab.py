@@ -21,6 +21,10 @@ from raven.active.session import Session
 from raven.scope import Scope
 
 
+class _Server(ThreadingHTTPServer):
+    request_queue_size = 128          # the default of 5 stalls a second under parallel requests
+
+
 @dataclass
 class LabRequest:
     method: str
@@ -79,7 +83,7 @@ class Lab:
             def log_message(self, *a):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _Server(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"

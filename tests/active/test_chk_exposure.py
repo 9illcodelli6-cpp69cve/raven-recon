@@ -279,11 +279,41 @@ def test_rate_limited_or_dead_host_is_left_alone():
     assert scan(lab) == [] and len(lab.hits) == 3
 
 
-def test_request_cap():
+def test_request_cap_and_honeypot():
+    """A host that has everything is a decoy: one remark instead of a page of critical findings."""
     lab = Direct({p: h for p, (h, _) in EXPOSED.items()})
-    found = scan(lab)
+    f, = scan(lab)
     assert len(lab.hits) <= MAX_REQUESTS + 3          # a verification in progress may finish
-    assert {"critical", "high", "medium"} <= {f.severity for f in found} and len(found) > 15
+    assert (f.severity, f.confidence) == ("info", "firm") and "honeypot" in f.title and len(f.detail["decoy"]) > 15
+
+
+def test_one_neglected_host_is_not_a_honeypot():
+    paths = ("/.git/config", "/.env", "/backup.zip", "/wp-config.php.bak", "/phpinfo.php", "/server-status", "/metrics", "/actuator/env", "/_cluster/health")
+    assert len(scan(Direct({p: EXPOSED[p][0] for p in paths}))) == len(paths)
+
+
+def test_proven_findings_survive_a_stop():
+    from raven.active.http import StopScan
+    lab = Direct({"/.env": EXPOSED["/.env"][0]})
+    with lab.session(allow=("safe",), headers=None) as s:
+        s.client.max_requests = 40
+        found = []
+        with pytest.raises(StopScan):
+            for f in ExposedFiles().run_host(s, lab.url("/")):
+                found.append(f.title)
+    assert found == ["Environment file exposed"]
+
+
+def test_file_labelled_html_by_the_server_is_still_found():
+    lab = Direct({p: text(EXPOSED[p][0](None)[2], HTML) for p in ("/.env", "/.git/config", "/wp-config.php.bak")})
+    assert len(scan(lab)) == 3
+
+
+def test_login_redirect_for_unknown_paths_does_not_hide_a_file():
+    lab = Direct({"/.env": text(ENV)}, fallback=lambda r: (302, {"Location": "/login?next=" + r.raw_path}, ""))
+    assert [f.severity for f in scan(lab)] == ["high"]
+    lab = Direct({"/.env": text(ENV)}, fallback=lambda r: (301, {"Location": "https://127.0.0.1" + r.raw_path}, ""))
+    assert scan(lab) == [] and len(lab.hits) == 3
 
 
 def test_table_is_sane():
@@ -347,3 +377,7 @@ def test_backup_safe(routes, fallback):
 def test_backup_only_for_script_urls():
     lab = Lab({"/about": text("<html></html>", HTML)})
     assert backup(lab, "/about") == [] and len(lab.hits) == 2
+
+
+def test_env_file_with_a_single_secret():
+    assert len(scan(Direct({"/.env": text("DB_PASSWORD=x\n")}))) == 1 and scan(Direct({"/.env": text("STATUS=ok\n")})) == []

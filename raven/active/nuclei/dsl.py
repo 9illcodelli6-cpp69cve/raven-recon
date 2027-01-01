@@ -330,7 +330,56 @@ def go_regex(pattern: str, ignore_case: bool = False) -> Rx:
 
 # ── values ───────────────────────────────────────────────────────────────────
 
+class Page(str):
+    """Decoded response body that remembers the exact bytes, which hashes of icons and files need."""
+
+    raw: bytes = b""
+
+    @classmethod
+    def of(cls, text: str, raw: bytes) -> "Page":
+        page = cls(text)
+        page.raw = raw
+        return page
+
+
+def bytes_of(v: Any) -> bytes:
+    if isinstance(v, Page):
+        if v.raw:
+            return v.raw
+        if "\ufffd" in v:
+            raise DslError("the exact bytes of the page are not known")
+    return text_of(v).encode()
+
+
+@lru_cache(maxsize=64)
+def murmur3_32(data: bytes, seed: int = 0) -> int:
+    """MurmurHash3 x86 32-bit (public domain algorithm by Austin Appleby), unsigned."""
+    mask = 0xFFFFFFFF
+
+    def mix(k):
+        k = k * 0xCC9E2D51 & mask
+        return ((k << 15 | k >> 17) & mask) * 0x1B873593 & mask
+    h, whole = seed & mask, len(data) & ~3
+    for i in range(0, whole, 4):
+        h ^= mix(int.from_bytes(data[i:i + 4], "little"))
+        h = ((h << 13 | h >> 19) & mask) * 5 + 0xE6546B64 & mask
+    if whole < len(data):
+        h ^= mix(int.from_bytes(data[whole:], "little"))
+    h ^= len(data)
+    h = (h ^ h >> 16) * 0x85EBCA6B & mask
+    h = (h ^ h >> 13) * 0xC2B2AE35 & mask
+    return h ^ h >> 16
+
+
+def mmh3(data: bytes) -> int:
+    """Signed murmur3, the form favicon searches use."""
+    h = murmur3_32(data)
+    return h - (1 << 32) if h >> 31 else h
+
+
 def text_of(v: Any) -> str:
+    if isinstance(v, str):
+        return v
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, float) and v.is_integer():
@@ -385,26 +434,39 @@ def _unicode(raw: bytes) -> str:
         raise DslError("binary data is not supported") from None
 
 
+_VERSION = re.compile(r"\s*v?(\d{1,9}(?:\.\d{1,9}){0,7})(?:-?([0-9A-Za-z~][\w.~-]{0,60}))?(?:\+[\w.~-]{0,60})?\s*")
+
+
 def _version(text: Any) -> tuple:
-    m = re.fullmatch(r"\s*v?(\d{1,9}(?:\.\d{1,9}){0,7})(?:[-_+.]?([0-9A-Za-z][\w.+-]{0,60}))?\s*", text_of(text))
+    """(release numbers, pre-release key). Anything after the numbers is a pre-release, as in go-version."""
+    m = _VERSION.fullmatch(text_of(text))
     if not m:
         raise DslError("not a version")
     nums = [int(n) for n in m.group(1).split(".")]
     while nums and not nums[-1]:
         nums.pop()
-    return nums, (0, m.group(2)) if re.match(r"(?i)(alpha|beta|rc|dev|pre|snapshot)", m.group(2) or "") else (1, "")
+    return nums, [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in (m.group(2) or "").split(".") if p]
 
 
 def compare_versions(version, *constraints) -> bool:
-    """``compare_versions("1.2.3", ">= 1.0", "< 1.3")``: every constraint must hold."""
+    """``compare_versions("1.2.3", ">= 1.0", "< 1.3")``: every constraint must hold.
+
+    As in nuclei, ``5.0-beta1`` or a distribution's ``2.4.41-1ubuntu`` is never above or below a plain release:
+    such a version says too little (patches are backported) to call it vulnerable."""
     have, rules = _version(version), [r for c in constraints for r in text_of(c).split(",")]
     for rule in rules:
         m = re.fullmatch(r"\s*(==|=|!=|<=|>=|<|>|)\s*([^<>=!\s]+)\s*", rule)
         if not m:
             raise DslError("bad version constraint")
-        want = _version(m.group(2))
-        if not {"": have == want, "=": have == want, "==": have == want, "!=": have != want, "<": have < want,
-                "<=": have <= want, ">": have > want, ">=": have >= want}[m.group(1)]:
+        op, want = m.group(1), _version(m.group(2))
+        if op in ("", "=", "==", "!="):
+            ok = (have == want) != (op == "!=")
+        elif have[1] and not (want[1] and have[0] == want[0]):
+            ok = False
+        else:
+            a, b = ((nums, not pre, pre) for nums, pre in (have, want))     # 2.0-rc1 comes before 2.0
+            ok = a < b if op == "<" else a <= b if op == "<=" else a > b if op == ">" else a >= b
+        if not ok:
             return False
     return bool(rules)
 
@@ -421,7 +483,7 @@ def _rand_base(n=8, charset=string.ascii_letters + string.digits):
 
 
 def _hash(name: str) -> Callable:
-    return lambda s: hashlib.new(name, text_of(s).encode(), usedforsecurity=False).hexdigest()
+    return lambda s: hashlib.new(name, bytes_of(s), usedforsecurity=False).hexdigest()
 
 
 def _hmac_hex(algorithm, data, key):
@@ -506,7 +568,7 @@ FUNCTIONS: dict = {
     "regex": _matches,
     "regexall": lambda p, *t: bool(t) and all([_matches(p, x) for x in t]),
     "regexany": lambda p, *t: any([_matches(p, x) for x in t]),
-    "len": lambda v: len(v) if isinstance(v, (list, tuple)) else len(text_of(v).encode()),
+    "len": lambda v: len(v) if isinstance(v, (list, tuple)) else len(getattr(v, "raw", b"") or text_of(v).encode()),
     "tolower": _texts(str.lower), "toupper": _texts(str.upper),
     "trim": _texts(lambda s, c=" ": s.strip(c)), "trimspace": _texts(str.strip),
     "trimleft": _texts(lambda s, c=" ": s.lstrip(c)), "trimright": _texts(lambda s, c=" ": s.rstrip(c)),
@@ -516,8 +578,8 @@ FUNCTIONS: dict = {
     "concat": lambda *a: _join("", *a), "join": _join, "index": _index,
     "split": lambda s, sep, n=-1: text_of(s).split(text_of(sep) or None, int(_num(n)) - 1 if _num(n) > 0 else -1),
     "substr": lambda s, a, b=None: text_of(s)[int(_num(a)):None if b is None else int(_num(b))],
-    "base64": _texts(lambda s: base64.b64encode(s.encode()).decode()), "base64decode": _b64decode,
-    "base64py": _texts(lambda s: base64.encodebytes(s.encode()).decode()),
+    "base64": lambda s: base64.b64encode(bytes_of(s)).decode(), "base64decode": _b64decode,
+    "base64py": lambda s: base64.encodebytes(bytes_of(s)).decode(), "mmh3": lambda s: str(mmh3(bytes_of(s))),
     "hexencode": _texts(lambda s: s.encode().hex()), "hexdecode": _hex_decode,
     "urlencode": _texts(lambda s: quote(s, safe="")), "urldecode": _texts(unquote_plus),
     "htmlescape": _texts(html.escape), "htmlunescape": _texts(html.unescape),

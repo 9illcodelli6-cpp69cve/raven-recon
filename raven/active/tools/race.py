@@ -18,14 +18,17 @@ How a verdict is reached:
 3. Answers are grouped by status and normalised body. Only groups that look exactly like the
    control's successes are counted; unknown answers are listed, never counted.
 4. ``race.limit_overrun`` is reported when a round has more successes than the control allowed:
-   ``firm`` after one such round, ``confirmed`` after two.
+   ``firm`` after one such round, ``confirmed`` after two. It stays ``tentative`` (medium) when every
+   success of a round names the same new object (an idempotent endpoint repeating one answer) or
+   only says that the work was accepted for later: then just the real state can tell.
 
-Requests: at most ``count`` for the control plus ``count + 1`` per round (default 32, maximum 180).
+Requests: at most ``count`` for the control plus ``count + 1`` per round (default 32, maximum 185).
 This is a write test. It runs only with ``state_changing`` allowed.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -35,6 +38,7 @@ from ..model import Finding, insertion_points
 from ..raw import MAX_RACE
 from ..seeds import detect, parse
 from ..session import Param, ToolResult
+from .authz import strip_credentials
 
 NAME = "race"
 HELP = "race condition test of a limited action on your own account (writes data)"
@@ -138,6 +142,54 @@ def groups(req: Req, responses: list) -> list:
     return sorted(rows.values(), key=lambda r: -r["count"])
 
 
+_RECEIPT = re.compile(r"id|uuid|guid|number|no|ref|reference|order|receipt|confirmation|transaction|payment|redemption", re.I)
+_LATER = re.compile(r"\b(?:queued|pending|processing|accepted|in progress|scheduled)\b", re.I)
+
+
+def _receipts(resp: Resp, sent: str) -> frozenset:
+    """Ids of new objects in one answer: id-like keys whose value was not part of the request."""
+    try:
+        todo, out = [json.loads(resp.body[:200_000])], set()
+    except (ValueError, RecursionError):
+        return frozenset()
+    for node in todo:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                last = re.findall(r"[A-Z]?[a-z]+|[A-Z]+", str(key))[-1:]
+                if isinstance(value, (dict, list)):
+                    todo.append(value)
+                elif last and _RECEIPT.fullmatch(last[0]) and isinstance(value, (str, int)) and not isinstance(value, bool) \
+                        and str(value) and str(value) not in sent:
+                    out.add((str(key), str(value)))
+        elif isinstance(node, list):
+            todo += node[:20]
+        if len(todo) > 500:
+            break
+    return frozenset(out)
+
+
+def _doubt(req: Req, wins: list) -> str:
+    """Why many equal successes may still be one action, or ""."""
+    if all(r.status == 202 or _LATER.search(r.body[:2000]) for r in wins):
+        return "the successes only say that the work was accepted for later, so the limit may still be applied afterwards"
+    sent = req.url + " " + req.body
+    ids = {_receipts(r, sent) for r in wins}
+    if len(ids) == 1 and next(iter(ids)):
+        return "every success names the same object (" + ", ".join(sorted({k for k, _ in next(iter(ids))})[:4]) \
+            + "), which is what an idempotent endpoint does when it repeats its answer"
+    return ""
+
+
+def _shown(req: Req) -> Req:
+    """The request for the report: credential headers and token-like fields are placeholders or left out."""
+    out = strip_credentials(req)
+    kept = {k.lower() for k, _ in out.headers}
+    for k, _ in req.headers:
+        if k.lower() not in kept:
+            out = out.with_header(k, f"<your {k.lower()}>")
+    return out
+
+
 def _refuse(text: str) -> ToolResult:
     return ToolResult(data={"ran": False, "reason": text}, lines=[text])
 
@@ -156,6 +208,8 @@ def run(session, params) -> ToolResult:
 
     lines, data = [], {"ran": True, "requests_in_file": len(reqs), "count": count, "control": None, "rounds": []}
     control, queue = None, list(reqs)
+    overruns: list = []
+    session.partial = lambda: _result(data, lines, control, overruns, count)
     if params["baseline"]:
         control = sequential(session, queue[0], count)
         data["control"] = {"sent": len(control.outcomes), "allowed": control.allowed if control.limited else None,
@@ -167,7 +221,6 @@ def run(session, params) -> ToolResult:
             return ToolResult(data=data, lines=lines)
         lines.append(f"control: {control.allowed} success(es), then refused, one request at a time")
         queue = queue[1:]
-    overruns = []
     for number in range(1, rounds + 1):
         fresh = bool(queue)
         req = queue.pop(0) if fresh else reqs[-1]
@@ -179,24 +232,39 @@ def run(session, params) -> ToolResult:
         lines.append(f"round {number}: " + ", ".join(f"{r['count']} x {r['status'] or 'no answer'}" for r in rows)
                      + (f"; {won} like the control's success" if control else ""))
         if control and won > control.allowed:
-            overruns.append((req, won, next(r for r in responses if outcome(req, r) in control.success)))
+            wins = [r for r in responses if outcome(req, r) in control.success]
+            overruns.append((req, won, wins[0], _doubt(req, wins)))
         elif not fresh and won == 0 and control:
             lines.append("inconclusive: the limit was already used up. Add a second request with an unused coupon/account "
                          "to the file, separated by a ### line")
             break
     if control is None:
         lines.append("no control was sent, so nothing is reported: compare the groups with what the limit should allow")
-    data["overrun_rounds"] = len(overruns)
+    return _result(data, lines, control, overruns, count)
+
+
+def _result(data: dict, lines: list, control, overruns: list, count: int) -> ToolResult:
+    data, lines = {**data, "overrun_rounds": len(overruns)}, list(lines)
     if not overruns:
+        if control and data["rounds"] and any(r["fresh_request"] for r in data["rounds"]):
+            lines.append("no round got more successes than the control: no race seen with this timing (not a proof that there is none)")
         return ToolResult(data=data, lines=lines)
-    req, won, resp = max(overruns, key=lambda o: o[1])
+    # A round without doubt decides; its successes named different objects.
+    req, won, resp, doubt = max(overruns, key=lambda o: (not o[3], o[1]))
+    clear = sum(not o[3] for o in overruns)
+    shown = _shown(req)
+    if doubt:
+        lines.append("careful: " + doubt)
+    lines.append(f"request (send {count} at once, each test with an unused coupon/account): {shown.to_curl()}")
     lines.append("to verify: " + VERIFY)
     return ToolResult(data=data, lines=lines, findings=[Finding(
         check_id="race.limit_overrun", title="Race condition: a limit can be exceeded with simultaneous requests",
-        severity="high", confidence="confirmed" if len(overruns) > 1 else "firm", url=req.url, method=req.method,
+        severity="medium" if doubt else "high", confidence="tentative" if doubt else "confirmed" if clear > 1 else "firm",
+        url=shown.url, method=req.method,
         evidence=f"One by one: {control.allowed} success(es), then refused ({control.outcomes[-1][0]}). {count} at once: "
-                 f"{won} answers equal to the success. Seen in {len(overruns)} of {len(data['rounds'])} round(s).",
-        request=req, response=resp, cwe="CWE-362",
+                 f"{won} answers equal to the success. Seen in {len(overruns)} of {len(data['rounds'])} round(s)."
+                 + (f" Doubt: {doubt}." if doubt else ""),
+        request=shown, response=resp, cwe="CWE-362",
         description="The limit is checked and used in separate steps, so requests that arrive together pass the check before "
                     "any of them has been recorded. " + VERIFY,
         remediation="Make check and use one atomic step: a unique constraint, a conditional UPDATE, a row lock or an "

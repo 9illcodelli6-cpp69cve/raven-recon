@@ -39,7 +39,7 @@ _URLISH = re.compile(r"\s{0,4}(?:https?:|[/\\]|%2f)", re.I)
 _LOCATION_JS = re.compile(
     r"(?<![\w$.])(?<!var )(?<!let )(?<!const )(?:(?:window|document|self|top|parent|globalThis)\s{0,4}\.\s{0,4}){0,2}"
     r"location(?:\.href\s{0,4}=|\s{0,4}=|\.(?:assign|replace)\s{0,4}\()\s{0,4}"
-    r"(?:\"((?:[^\"\\\r\n]|\\.){1,600})\"|'((?:[^'\\\r\n]|\\.){1,600})')(?!\s{0,4}\+)")
+    r"(?:\"((?:[^\"\\\r\n]|\\.){1,600})\"|'((?:[^'\\\r\n]|\\.){1,600})')(\s{0,4}\+)?")
 _JS_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))")
 _JS_CONTROL = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v"}
 
@@ -53,6 +53,13 @@ def cache_busted(req: Req) -> Req:
     """Same request with a random extra query parameter, so its answer gets its own cache entry."""
     head = req.url.partition("#")[0]
     return req.with_(url=f"{head}{'&' if '?' in head else '?'}{token()}=1")
+
+
+def from_cache(resp: Resp) -> bool:
+    """The response says that a shared cache answered. On a URL made by :func:`cache_busted`, which
+    nobody can have asked for before, that means the cache ignores the query string."""
+    marks = " ".join(resp.header(h) for h in ("x-cache", "cf-cache-status", "x-cache-status", "x-proxy-cache", "x-varnish-cache"))
+    return bool(re.search(r"(?<![a-z])hit(?![a-z])", marks, re.I)) or resp.header("age").strip().strip("0").isdigit()
 
 
 def name_words(name: str) -> set:
@@ -134,8 +141,11 @@ def _script_locations(script: str, needle: str):
         for m in _LOCATION_JS.finditer(script, start, pos + 400):
             head = script[:m.start()]
             commented = head.rpartition("\n")[2].lstrip().startswith("//") or head.rfind("/*") > head.rfind("*/")
-            if m.start() < pos < m.end() and not commented:
-                yield _unescape_js(m[1] or m[2])
+            value = _unescape_js(m[1] or m[2])
+            # "https://host" + x may still become another host; "https://host/" + x may not.
+            if m.start() < pos < m.end() and not commented and (not m[3] or "/" in value.lower().partition(needle)[2]
+                                                                or value.lower().startswith("javascript:")):
+                yield value
         pos = script.lower().find(needle, pos + len(needle))
 
 
@@ -209,7 +219,11 @@ class OpenRedirect(Check):
         likely = bool(name_words(point.name) & REDIRECT_NAME_KEYWORDS) or bool(_URLISH.match(point.value)) or (
             len(point.value) > 2 and point.value in baseline.header("location"))
         reacts = False
-        for i, (label, make) in enumerate(VARIANTS):
+        http = point.value.lower().startswith("http://")          # the page may insist on the scheme it uses
+        for i, (label, form) in enumerate(VARIANTS):
+            def make(*names, form=form):
+                text = form(*names)
+                return "http" + text[5:] if http and text.startswith("https://") else text
             mark = token()
             host = f"{mark}.example"
             req = point.build(make(host, site, other))

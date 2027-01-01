@@ -6,6 +6,7 @@ import pytest
 from raven.active import registry
 from raven.active.http import Client, Resp
 from raven.active.model import Check, CheckInfo
+from raven.active.nuclei.dsl import murmur3_32
 from raven.active.session import Session, coerce_params
 from raven.active.tools import fingerprint as fp
 from raven.scope import Scope
@@ -30,13 +31,13 @@ def _run(lab, *paths):
     (b"Hello, world!", 0x9747B28C, 0x24884CBA),
     (b"The quick brown fox jumps over the lazy dog", 0, 0x2E4FF723)])
 def test_murmur3_published_vectors(data, seed, expected):
-    assert fp.murmur3_32(data, seed) == expected
+    assert murmur3_32(data, seed) == expected
 
 
 def test_favicon_hash_is_signed_and_uses_wrapped_base64():
-    assert fp.murmur3_32(b"foo") - (1 << 32) == -156908512      # value in the mmh3 package's README
+    assert murmur3_32(b"foo") - (1 << 32) == -156908512      # value in the mmh3 package's README
     icon = bytes(range(200))
-    h = fp.murmur3_32(base64.encodebytes(icon))
+    h = murmur3_32(base64.encodebytes(icon))
     assert base64.encodebytes(icon).count(b"\n") > 1 and fp.favicon_hash(icon) % (1 << 32) == h
     assert -(1 << 31) <= fp.favicon_hash(icon) < 1 << 31
 
@@ -131,6 +132,12 @@ def test_next_steps_name_only_what_exists(monkeypatch):
 def test_hints_use_names_the_detector_knows():
     from raven.analyzers.tech_fingerprint import RULES
     assert {t for h in fp.HINTS for t in h[0]} <= {r.name for r in RULES}
+
+
+def test_hints_name_registered_checks_tags_and_tools():
+    checks, tools = registry.load(), registry.tools()
+    known = set(checks) | {t for c in checks.values() for t in c.info.tags}
+    assert {w for h in fp.HINTS for w in h[2]} <= known and {t for h in fp.HINTS for t in h[3]} <= set(tools)
 
 
 def test_raw_bytes_are_used_when_the_client_has_them():

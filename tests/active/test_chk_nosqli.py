@@ -196,6 +196,21 @@ def test_coin_flips_never_match():
         assert scan(nosqli.NoSqlWhere, coin_route(seed), "/p?name=alice")[0] == []
 
 
+def test_random_server_errors_are_no_answer():
+    # Whether a URL fails is random but then stays so (a cache in front), which looks like a selection.
+    for seed in range(300):
+        def route(r, seed=seed):
+            if r.query.get("name") == "alice":
+                return 200, H, "<p>static</p>"
+            return (500, H, "error") if random.Random(f"{seed}{r.raw_path}").random() < .6 else (200, H, "<p>static</p>")
+        assert scan(nosqli.NoSqlOperator, route, "/p?name=alice")[0] == [], seed
+
+
+def test_operator_is_found_where_an_invented_operator_gives_500():
+    found, _ = scan(nosqli.NoSqlOperator, lambda r: listing(qs(r.query_all)), "/p?name=alice")
+    assert len(found) == 1
+
+
 # ── errors ───────────────────────────────────────────────────────────────────
 
 def test_error_from_unknown_operator():

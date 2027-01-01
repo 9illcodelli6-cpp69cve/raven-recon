@@ -19,6 +19,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+from urllib.parse import quote
 
 from ..analysis import clean
 from ..api.scheduler import Cancelled, _positive_integer, _positive_number
@@ -27,19 +28,19 @@ from ..security.redaction import MASK, forget_secret, redact, register_secret
 from . import registry, seeds
 from .dns import Resolver
 from .engine import ScanOptions, Scanner, merge_findings
-from .http import Client, Req, StopScan
+from .http import _SECRET_NAME, Client, Req, StopScan
 from .model import RISKS
-from .raw import RawSender
-from .session import Session, ToolResult, coerce_params
+from .session import BoundRawSender, Session, ToolResult, coerce_params, named_targets
 
 MAX_URLS, MAX_SEEDS = 500, 2000
 MAX_IMPORT_CHARS = 3_500_000             # the local API reads bodies of up to 4 MiB
 MAX_KEPT = 20                         # finished jobs in memory; older ones are read from disk
 MAX_FINDINGS, MAX_SIGNALS, MAX_STORED, MAX_DATA_CHARS = 500, 300, 5000, 2_000_000
+MAX_LINE = 2000
 DEFAULT_BUDGET = 2000
 AGENT_BUDGET, AGENT_MAX_BUDGET, AGENT_MAX_URLS = 300, 1000, 50
 
-_COMMON = {"allow", "confirm_intrusive", "confirm_state_changing", "headers", "identities", "rate", "budget"}
+_COMMON = {"allow", "confirm_intrusive", "confirm_state_changing", "headers", "session_all_hosts", "identities", "rate", "budget"}
 _SCAN_KEYS = _COMMON | {"urls", "import_text", "import_format", "base_url", "checks", "tags", "skip",
                         "header_points", "passive"}
 _TOOL_KEYS = _COMMON | {"params"}
@@ -49,13 +50,13 @@ _LABEL = re.compile(r"[\w .@-]{1,40}")
 _FIXED_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "proxy-authorization", "x-raven-token"}
 _PLAIN_HEADERS = {"accept", "accept-language", "accept-encoding", "content-type", "user-agent", "origin",
                   "referer", "cache-control", "x-requested-with"}
-_SECRET_NAME = re.compile(r"auth|cookie|token|key|secret|session|csrf|xsrf|passw|credential", re.I)
 _RISK_TEXT = {"safe": "Benign probes only. Always on.",
               "intrusive": "Noisy or unusual traffic, such as short time delays and odd framing.",
               "state_changing": "May create or change data on the target."}
 
 _LOCK = threading.Lock()
 _RESULTS: "OrderedDict[str, dict]" = OrderedDict()
+_WAITING: dict = {}                            # job id -> (job, [plan]) until the job starts
 
 
 def _server():
@@ -82,6 +83,7 @@ class _Mask:
         parts = [value, value.partition(" ")[2]]
         if name.lower() == "cookie":
             parts += [p.partition("=")[2].strip() for p in value.split(";")]
+        parts += [quote(p, safe="") for p in parts]          # as it looks inside a URL
         shortest = 6 if _SECRET_NAME.search(name) else 8
         self.values = sorted({*self.values, *(p for p in parts if len(p) >= shortest)}, key=len, reverse=True)
 
@@ -111,6 +113,7 @@ class Plan:
     headers: dict
     identities: dict
     mask: _Mask
+    all_hosts: bool = False                    # session headers also to hosts nobody named
     seeds: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
     options: Optional[ScanOptions] = None
@@ -200,7 +203,7 @@ def _common(kind: str, payload: dict) -> Plan:
             isinstance(k, str) and _LABEL.fullmatch(k) for k in identities):
         raise ValueError("identities must map up to 4 short labels to header objects")
     plan = Plan(kind, context, rate, budget, ("safe", *dict.fromkeys(allow)), _headers(payload.get("headers"), "headers"),
-                {k: _headers(v, f"identity {k}") for k, v in identities.items()}, _Mask())
+                {k: _headers(v, f"identity {k}") for k, v in identities.items()}, _Mask(), _bool(payload, "session_all_hosts"))
     for headers in (plan.headers, *plan.identities.values()):
         for name, value in headers.items():
             plan.mask.add(name, value)
@@ -315,7 +318,7 @@ class _JobClient:
         self._gate(host)
 
 
-class _JobRawSender(RawSender):
+class _JobRawSender(BoundRawSender):
     """Raw requests carry the workspace's research headers and User-Agent, as ``do_send`` does."""
 
     forced: tuple = ()
@@ -353,6 +356,9 @@ def _session(plan: Plan, control, stopped: list) -> Session:
     scope = plan.context.scope
     client = Client(send, allows_url=scope.allows_url, max_requests=plan.budget, rate=plan.rate,
                     headers=plan.headers, stop=control.job.cancel_event)   # a cancel also ends every wait
+    if not plan.all_hosts:
+        urls, hosts = named_targets(plan.module, plan.params) if plan.module else ([r.url for r in plan.seeds], [])
+        client.bind_credentials(urls, [*hosts, *(r for r in scope.include if not r.startswith("*."))])
     raw = _JobRawSender(scope, plan.context.allow_private, plan.context.timeout, _JobClient(client, admit))
     raw.forced = (*plan.context.search_headers, ("User-Agent", plan.context.user_agent))
     return Session(client, scope, allow_risk=plan.allow, identities=plan.identities, dns=Resolver(),
@@ -375,8 +381,11 @@ def _run_tool(plan: Plan, session: Session):
     except StopScan as exc:
         result, stopped = session.stopped_result(exc), str(exc) or "stopped"
     result.findings = merge_findings(result.findings)
+    if session.client.withheld:
+        result.lines = [session.client.withheld_note(), *result.lines]
     out = result.to_dict()
-    out["lines"], out["urls"], out["hosts"] = out["lines"][:5000], out["urls"][:MAX_STORED], out["hosts"][:MAX_STORED]
+    out["lines"] = [str(line)[:MAX_LINE] for line in out["lines"][:5000]]
+    out["urls"], out["hosts"] = out["urls"][:MAX_STORED], out["hosts"][:MAX_STORED]
     out["stats"] = {"requests_sent": session.client.sent, "stopped": stopped}
     return out, out["urls"], out["hosts"]
 
@@ -391,6 +400,11 @@ def _jsonable(out: dict, mask: _Mask) -> dict:
         data = mask.obj(json.loads(text))
     except (TypeError, ValueError, RecursionError) as exc:
         data = {"note": f"the full data was not kept: {clean(exc, 200)}"}
+    for finding in out["findings"]:            # free-form, so a hostile answer can make it too deep
+        try:
+            finding["detail"] = mask.obj(json.loads(json.dumps(finding.get("detail"), default=str)))
+        except (TypeError, ValueError, RecursionError):
+            finding["detail"] = {"note": "the detail was not kept"}
     return {**mask.obj(json.loads(json.dumps(out, default=str))), "data": data}
 
 
@@ -479,7 +493,17 @@ def _now() -> str:
     return now()
 
 
+def _forget_cancelled() -> None:
+    """A job cancelled in the queue never runs, so nothing else would drop its session headers."""
+    with _LOCK:
+        for jid, (job, box) in list(_WAITING.items()):
+            if not box or job.state == "CANCELLED":
+                box.clear()
+                del _WAITING[jid]
+
+
 def _submit(plan: Plan, work: Callable) -> dict:
+    _forget_cancelled()
     srv, box = _server(), [plan]               # popped by the job: the scheduler keeps the function for long
     limits = _limits(plan.context)
     # The scheduler remembers the lowest rate per host and budget per workspace for good, so this
@@ -487,6 +511,8 @@ def _submit(plan: Plan, work: Callable) -> dict:
     job = srv.SCHEDULER.submit("active", plan.context.name, lambda control: _job(control, box.pop(), work), {
         "workspace_key": plan.context.workspace_key, "rate": limits["max_rate"], "budget": limits["max_budget"],
         "active": plan.kind, "scan_rate": plan.rate, "scan_budget": plan.budget, "risk": list(plan.allow)})
+    with _LOCK:
+        _WAITING[job.id] = (job, box)
     return {"job_id": job.id, "state": job.state, "kind": plan.kind, "budget": plan.budget, "rate": plan.rate,
             "checks": plan.checks, "targets": len(plan.seeds), "skipped": plan.skipped[:50]}
 
@@ -521,6 +547,7 @@ def get_job(job_id) -> Optional[dict]:
     """State, progress and, once finished, the result. None when there is no such active job."""
     if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
         return None
+    _forget_cancelled()
     job = _server().SCHEDULER.get(job_id)      # before the record: a finished job already has one
     if job and job["kind"] != "active":
         return None

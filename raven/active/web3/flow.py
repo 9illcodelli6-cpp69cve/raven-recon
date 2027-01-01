@@ -9,7 +9,8 @@ parameter?" or "does the signed digest contain the chain id?". The tags are:
 of external call f, ``const``, ``sender`` ``origin`` ``value`` ``this`` ``time`` ``block`` (entropy),
 ``chainid``, ``domain``, ``hash``, ``rec`` (recovered signer), ``proof``, ``bal:this`` ``bal:other``,
 ``spot:*``, ``cl:*`` (Chainlink round), ``len:x``, ``max:T`` and the arithmetic shapes ``div`` ``ceil``
-``plusc`` (a constant was added) ``scaled`` ``mod`` ``masked`` ``enc`` (ABI-encoded here, so the selector is fixed) ``d:<n>`` (result of division event n).
+``plusc`` (a constant was added) ``scaled`` ``mod`` ``masked`` ``enc`` (ABI-encoded here, so the selector is fixed) ``d:<n>`` (result of division event n)
+``a:<n>`` (result of arithmetic event n, which can wrap around), ``entropy`` (block hash, proposer, difficulty).
 
 It is a path-insensitive walk, not symbolic execution: loops are walked once, values of both
 branches are merged, external code is not followed.
@@ -34,12 +35,14 @@ VIEW_NAME = re.compile(
     r"(?:balanceOf|totalSupply|allowance|decimals|symbol|name|owner|ownerOf|asset|token[01]?|factory|slot0|observe|consult|"
     r"(?:get|is|has|can|preview|convertTo|max|latest|quote|view|calc|compute|check|supports|total)[A-Z_0-9]\w*|"
     r"[A-Z][A-Z0-9_]+|price\w*|\w*[pP]rice|exchangeRate\w*|totalAssets|nonces|eip712Domain|isValidSignature|canCall)$")
+_ACTS = re.compile(r"(?:accrue|burn|cancel|checkpoint|claim|collect|deposit|distribute|drip|exec|exit|harvest|mint|notify|on[A-Z]|poke|rebalance|rebase|redeem|refund|release|"
+                   r"reset|run|settle|skim|stake|start|stop|sweep|sync|trigger|unlock|lock|unstake|update|unwrap|wrap|withdraw|work)", re.I)
 ROLE_NAME = re.compile(
     r"_?(?:(?:only|check|require|assert|enforce|ensure|validate|auth|authorize|verify)(?:Is)?(?:[A-Z]\w*)?"
     r"(?:Owner|Admin|Role|Auth|Gov|Operator|Manager|Keeper|Minter|Guardian|Sender|Caller|Controller|Timelock|Multisig|"
     r"Permission|Upgrade|CanCall|Strateg|Vault|Self|Pool|Bridge|Deployer|Dao|DAO)\w*|only[A-Z]\w*|auth|authorized|requiresAuth\w*|restricted|"
     r"isOwner|isAuthorized)$")
-LOCK_NAME = re.compile(r"(?:non|no|not|_?prevent)_?re-?entran\w*|locks?$|mutex|globalLock", re.I)
+LOCK_NAME = re.compile(r"(?:non|no|not|_?prevent)_?re-?entran\w*|(?<!time)locks?$|mutex|globalLock", re.I)
 INIT_NAME = re.compile(r"(?:re)?initializer$|onlyInitializing$")
 _MULDIV = re.compile(r"(?:full|unsafe)?(?:mulDiv|MulDiv|mul_div|fmul|fdiv|mulWad|divWad|mulDivFixedPoint|[wr]mul|[wr]div|[wr]adMul|[wr]adDiv|"
                      r"rayMul|rayDiv|percentMul|percentDiv)(Down|Up|RoundingUp|RoundUp|Ceil)?$")
@@ -163,6 +166,7 @@ class Frame(Span):
         self.returns: list = []
         self.assumes: list = []
         self.caller, self.call_tok = None, -1      # where the walk entered this function
+        self.wraps = unit.wraps                    # arithmetic here does not revert on overflow
 
 
 class Trace:
@@ -237,6 +241,11 @@ def pointer_id(t: str) -> str:
 def pool_ratio(num: V, den: V) -> bool:
     """One live token balance divided by another one of the same account: a spot price."""
     return any(b in num.tags and b in den.tags and (b == "bal:other" or not (num.has("s:") or den.has("s:"))) for b in ("bal:other", "bal:this"))
+
+
+def has_hole(stmts: list) -> bool:
+    """The modified function's body (``_``) runs somewhere in these statements."""
+    return any(s.k == "hole" or s.k == "block" and has_hole(s.body) or s.k == "if" and (has_hole(s.a) or has_hole(s.b)) for s in stmts)
 
 
 def text_of(n) -> str:
@@ -318,7 +327,8 @@ class Model:
             for v in c.sol.state_vars if c not in self.c.linear else ():
                 if v.name == name:
                     return f"{name}@{c.name}", v, c
-        return None
+        got = self.p.constant(name, owner.unit)
+        return (name, *got) if got else None
 
     def functions(self, name: str, linear, argc: int = -1, body: bool = True):
         for c in linear:
@@ -355,6 +365,8 @@ class Model:
         if self.p.struct(typ, unit):
             return "struct"
         name = typ.rpartition(".")[2]
+        if name in self.p.value_types:
+            return "elementary"
         if any(name in u.enums for u in self.p.units.values()):
             return "enum"
         c = self.p.find(typ, unit)
@@ -391,6 +403,7 @@ class _Walk:
         self.loop_spans: list = []
         self.calls: list = []
         self.fr: Frame = None
+        self.gone = False                          # an internal function that always reverts was called
 
     def emit(self, kind, tok, **kw) -> Ev:
         self.seq += 1
@@ -443,15 +456,19 @@ class _Walk:
 
     def modifiers(self, fr: Frame, mods: list, n: int) -> None:
         if n >= len(mods):
-            if self.block(self.p.body(fr.unit, fr.fn)) == "revert" and not fr.depth:
-                self.tr.reverts = True
+            if self.block(self.p.body(fr.unit, fr.fn)) == "revert":
+                if fr.depth:
+                    self.gone = True
+                else:
+                    self.tr.reverts = True
             return
         name, args, tok = mods[n]
         found = self.m.modifier(name.rpartition(".")[2])
         values = [self.ev(a) for a in args]
         if found is None and self.p.find(name, fr.unit):           # base constructor
             return self.modifiers(fr, mods, n + 1)
-        self.emit("mod_", tok, name=name, args=values, known=found is not None)
+        self.emit("mod_", tok, name=name, args=values, known=found is not None,
+                  trusted=found is not None and (found[0].unit.vendor or found[1].name == "restricted"))
         if found is None:
             return self.modifiers(fr, mods, n + 1)
         owner, mod = found
@@ -519,22 +536,30 @@ class _Walk:
             if e.k == "call" and e.f.k == "id" and e.f.name in ("revert", "selfdestruct", "suicide"):
                 self.ev(e)
                 return "revert" if e.f.name == "revert" else "return"
+            self.gone = False
             v = self.ev(e)
             if v.call is not None and e.k == "call":
                 v.call.ignored = True
+            if self.gone and e.k == "call":                            # _revert(Error.selector);
+                self.gone = False
+                return "revert"
             return None
         if k == "decl":
             v = self.ev(s.e) if s.e else None
             for n, var in enumerate(s.vars):
                 if var is None or not var[1]:
                     continue
-                typ, name, loc, _ = var
-                typ = norm(typ)
+                typ, name, loc, at = var
+                typ = "" if typ == "var" else norm(typ)
                 if v is None:
                     got = V(NONE, typ, ref=pointer_id(typ) if loc == "storage" else None, sp=loc == "storage", lit=0)
+                    if self.fr.unit.legacy and loc != "memory" and self.m.kind_of(typ, self.fr.unit) in ("struct", "array"):
+                        got = V({"stray"}, typ, keys=(at,))                 # 0.4: a pointer to slot 0 until it is assigned
                 else:
                     got = (v.elems[n] if s.tuple and v.elems and n < len(v.elems) and v.elems[n] else
                            V(v.tags, call=v.call) if s.tuple else v)
+                    if not loc and got.sp and got.ref and self.m.kind_of(typ or got.typ, self.fr.unit) in ("struct", "array", "mapping"):
+                        loc = "storage"                                     # the default before 0.5
                     if loc == "memory" and got.sp and got.ref:
                         self.emit("read", s.t, id=got.ref, keys=got.keys, pointer=False)
                     got = got.but(typ=typ or got.typ, sp=loc == "storage")
@@ -544,7 +569,10 @@ class _Walk:
                 v.call.tupled = True
             return None
         if k == "block":
-            return self.block(s.body)
+            keep, self.fr.wraps = self.fr.wraps, self.fr.wraps or s.unchecked
+            end = self.block(s.body)
+            self.fr.wraps = keep
+            return end
         if k == "if":
             return self.if_(s)
         if k == "for":
@@ -579,6 +607,11 @@ class _Walk:
             return self.arms([(None, arm) for arm in s.arms])
         if k == "asm":
             self.asm(s)
+            x, m, i = self.fr.unit.lex.texts, self.fr.unit.lex.match, s.start
+            while i < s.end:                                           # assembly { ... revert(0, 4) } outside any branch
+                if x[i] == "revert" and x[i + 1] == "(":
+                    return "revert"
+                i = m[i] + 1 if m[i] > i else i + 1
         return None
 
     def arms(self, arms: list):
@@ -619,6 +652,10 @@ class _Walk:
 
     def if_(self, s: N):
         cond = cond_of(self.ev(s.c))
+        for arm, other, holds in ((s.a, s.b, cond), (s.b, s.a, negate(cond))):
+            if self.holes and has_hole(arm) and not has_hole(other):     # modifier m { if (ok) _; } works like require(ok)
+                self.check(s.t, holds, hard=False)
+                return self.block(arm)
         end = self.arms([(cond, s.a), (negate(cond), s.b)])
         ends = self.last_ends
         if bool(ends[0]) != bool(ends[1]):
@@ -646,6 +683,8 @@ class _Walk:
         x, m, kinds = lex.texts, lex.match, lex.kinds
         ops = {x[i] for i in range(s.start, s.end) if x[i + 1] == "("}
 
+        mem: set = set()                                            # what mstore put there, hashed later (computed slots)
+
         def tags(a: int, b: int) -> frozenset:
             out = set()
             for i in range(a, b + 1):
@@ -656,6 +695,8 @@ class _Walk:
                     out |= {"caller": {"sender"}, "origin": {"origin"}, "callvalue": {"value"}, "chainid": {"chainid"},
                             "address": {"this"}, "timestamp": {"time"}, "calldataload": {"p:msg.data"}, "keccak256": {"hash"},
                             "call": {"x:asm"}, "delegatecall": {"x:asm"}, "staticcall": {"x:asm"}}.get(t, set())
+                    if t == "keccak256":
+                        out |= mem
                     if t in ("sload", "tload"):
                         out.add("s:" + slot(i + 2))
                 elif t in env:
@@ -694,6 +735,10 @@ class _Walk:
                 if name in env:
                     alone = x[i + 1] == "sload" and b == i + 4
                     env[name] = V(tags(i + 1, b), env[name].typ, ref=slot(i + 3) if alone else None)
+                elif name == "slot" and x[i - 3] in env and env[x[i - 3]].sp:      # $.slot := keccak256(id, ...)
+                    at = tags(i + 1, b)
+                    if "hash" in at and at - {"hash", "const"}:
+                        env[x[i - 3]] = env[x[i - 3]].but(keys=(V(at),))
                 elif x[i - 2] != "." and kinds[i - 1] == "i":
                     env[name] = V(tags(i + 1, b), "uint256")
             elif x[i + 1] == "(" and kinds[i] == "i" and m[i + 1] > i:
@@ -702,6 +747,12 @@ class _Walk:
                     self.emit("call", i, cls={"call": "low", "callcode": "delegatecall"}.get(t, t), target=V(tags(*args[1]), "address"),
                               method=t, args=[V(tags(args[3][0], args[-1][1]))], value=V(tags(*args[2])) if t == "call" else None,
                               view=t == "staticcall", ttype="", ignored=False, asm=True)
+                elif t == "mstore" and len(args) == 2:
+                    mem |= tags(*args[1]) - SHAPES
+                elif t == "tstore" and len(args) == 2:
+                    at = tags(*args[0])
+                    if "hash" in at:                                 # a transient mapping
+                        self.emit("write", i, id=slot(args[0][0]), keys=(V(at),), op="=", value=V(tags(*args[1])), typ="")
                 elif t == "sstore" and len(args) == 2:
                     name = x[args[0][0]] if kinds[args[0][0]] == "i" else "asm"
                     at = env.get(name)
@@ -780,6 +831,12 @@ class _Walk:
             old = env[n.name]
             env[n.name] = value.but(typ=old.typ or value.typ, sp=old.sp)
             return
+        if n.k == "mem" and n.name == "length":
+            p = self.place(n.x)
+            if p and p[2].endswith("]"):                          # resizing, before 0.6
+                self.emit("write", tok, id=p[0], keys=p[1], typ=p[2], value=value, size=True,
+                          op={"+=": "push", "-=": "pop"}.get(op, "delete" if value.lit == 0 else "="))
+                return
         p = self.place(n)
         if p:
             old = cached[1] if cached else None
@@ -792,6 +849,8 @@ class _Walk:
             root = root.x
         if root.k == "id" and root.name in env:                 # memory struct or array
             old = env[root.name]
+            if "stray" in old.tags:
+                self.emit("stray", old.keys[0], name=root.name, typ=old.typ)
             fields = dict(old.fields or {})
             if field:
                 fields[field] = value
@@ -889,7 +948,11 @@ class _Walk:
                     self.emit("msgvalue", n.t)
                 return V({special[0]}, special[1])
             if x.name == "block":
-                return V({"block"}, "uint256")
+                if name == "coinbase":
+                    return V({"block", "entropy"}, "address")
+                return V({"block", "entropy"} if name in ("difficulty", "prevrandao") else {"block"}, "uint256")
+            if x.name == "msg":                                 # msg.gas
+                return V(NONE, "uint256")
             if x.name == "tx":
                 return V({"const"}, "uint256")
             if self.m.state(x.name, self.fr.owner) is None:
@@ -957,13 +1020,15 @@ class _Walk:
         op = n.op
         if op != "=":
             old = self.ev(n.l)
-            value = self.arith(op[:-1], old, value, n)
+            value = self.noted(op[:-1], old, value, n, self.fr.wraps)
             if self.loops and value.lit is not None:
                 value = value.but(lit=None)                     # a running total is not a constant
         elif n.r.k == "bin" and n.r.op in "+-" and text_of(n.r.l) == text_of(n.l):
             op = n.r.op + "="                                   # x = x + y is x += y
         if value.fields and "?" in value.fields:
             value = value.but(fields=None)
+        if n.l.k == "tuple" and value.call is not None and n.l.items and n.l.items[0] is not None:
+            value.call.kept = n.l.items[0].k in ("mem", "idx")      # (results[i].success, ...) = x.call(...)
         cached = (n.r.op + "=", self.fr.env.get(n.r.l.name)) if op == "=" and n.r.k == "bin" and n.r.op in "+-" and n.r.l.k == "id" else ()
         self.write(n.t, n.l, value, op, cached)
         return value
@@ -999,7 +1064,16 @@ class _Walk:
                     c = cond_of(flag)
                     return V(flag.tags, "bool", cond=c if bool(value) == (op == "==") else negate(c))
             return V(l.tags | r.tags, "bool", cond=("cmp", op, l, r))
-        return self.arith(op, l, r, n)
+        return self.noted(op, l, r, n, self.fr.wraps)
+
+    def noted(self, op: str, l: V, r: V, n: N, wraps: bool) -> V:
+        """Arithmetic on caller-chosen numbers, recorded with whether it can wrap around; the result carries ``a:<n>``."""
+        out = self.arith(op, l, r, n)
+        if op in ("+", "-", "*") and out.lit is None and (l.has("p:") or r.has("p:")):
+            e = self.emit("arith", n.t, op=op, l=l, r=r, wraps=wraps, text=text_of(n))
+            if wraps:
+                out.tags |= {f"a:{e.seq}"}
+        return out
 
     def arith(self, op: str, l: V, r: V, n: N) -> V:
         tags = l.tags | r.tags
@@ -1015,12 +1089,14 @@ class _Walk:
                 return V(tags & {"const", "scaled"}, typ, lit=lit)
         if op == "**":
             return V(tags | {"scaled", "const"} if l.lit is not None else tags, typ)
+        if op == "-" and "bal:this" in l.tags & r.tags:
+            tags |= {"received"}                                # balance after minus balance before
         if op in "+-":
             if "div" in tags and op == "+" and 1 in (l.lit, r.lit):
-                tags = tags - {"div"} | {"ceil"}
+                tags = tags - {"div"} | {"ceil", "plusc"}
             elif op == "+":
                 for a, b in ((l, r), (r, l)):
-                    if "const" in a.tags and a.lit != 0 and not a.has("s:") and a.lit is not False and "const" not in b.tags:
+                    if "const" in a.tags and a.lit != 0 and not a.has("s:") and a.lit is not False and not b.tags <= {"const", "scaled"}:
                         tags |= {"plusc"}
         elif op == "*":
             if "div" in tags:
@@ -1056,6 +1132,8 @@ class _Walk:
         if f.k == "id" and f.name not in self.fr.env:
             return self.call_name(n, f.name)
         if f.k == "mem":
+            if f.name == "value" and f.x.k == "mem" and f.x.name == "call" and len(n.args) == 1 and not n.opts:
+                return self.call(N("call", n.t, f=f.x, args=[], names=(), opts={"value": n.args[0]}))     # a.call.value(x); sends nothing
             return self.call_member(n, f.x, f.name)
         if f.k == "new":
             args = [self.ev(a) for a in n.args]
@@ -1101,7 +1179,7 @@ class _Walk:
             self.emit("recover", n.t, digest=first, sig=args[1:], raw=True, signer=None)
             return V({"rec", "ecrec"}, "address")
         if name in ("blockhash", "blobhash"):
-            return V({"block"}, "bytes32")
+            return V({"block", "entropy"}, "bytes32")
         if name in ("selfdestruct", "suicide"):
             self.emit("selfdestruct", n.t, target=first)
             return V()
@@ -1166,6 +1244,10 @@ class _Walk:
             if x.name == "abi":
                 args = [self.ev(a) for a in n.args]
                 return V(union(args).tags - SHAPES | ({"enc"} if "ncode" in name else NONE), "bytes")
+            if x.name == "block" and name == "blockhash":
+                for a in n.args:
+                    self.ev(a)
+                return V({"block", "entropy"}, "bytes32")
             if x.name in ("bytes", "string"):                         # bytes.concat
                 return V(union([self.ev(a) for a in n.args]).tags, x.name)
             if x.name == "super":
@@ -1175,6 +1257,8 @@ class _Walk:
                 found = self.m.function(name, args, after)
                 return self.invoke(*found, args) if found else self.unknown(n, name, args)
             if self.m.state(x.name, fr.owner) is None and x.name not in ("msg", "block", "this", "tx"):
+                if name in ("wrap", "unwrap") and len(n.args) == 1 and x.name in self.p.value_types:
+                    return self.ev(n.args[0]).but(typ=x.name if name == "wrap" else norm(self.p.value_types[x.name]))
                 owner = self.p.find(x.name, fr.unit)
                 if owner is not None or re.match(r"[A-Z]", x.name):
                     return self.call_library(n, owner, name)
@@ -1191,14 +1275,17 @@ class _Walk:
             e = self.emit("call", n.t, cls={"call": "low", "callcode": "delegatecall"}.get(name, name), target=recv, method=name, args=args,
                           value=opts.get("value"), view=name == "staticcall", ttype="", ignored=False)
             tags = {"x:" + name} | ({"bal:this"} if name == "staticcall" and args and "this" in args[0].tags else set())
-            return V(tags, "", elems=[V({"x:ok"}, "bool", call=e), V(tags, "bytes", call=e)], call=e)
+            return V(tags | ({"x:ok"} if fr.unit.legacy else set()), "", elems=[V({"x:ok"}, "bool", call=e), V(tags, "bytes", call=e)], call=e)
         if name in ("transfer", "send") and len(n.args) == 1 and typ in ("address", ""):
             args = [self.ev(a) for a in n.args]
             e = self.emit("call", n.t, cls="send", target=recv, method=name, args=[], value=args[0], view=False, ttype="", ignored=False)
             return V({"x:ok"}, "bool", call=e)
         kind = self.m.kind_of(typ, fr.unit)
+        target = self.p.find(typ, fr.unit) if kind == "contract" else None
+        if kind == "contract" and target is None and not re.match(r"I[A-Z]|.*(?:20|721|1155|Token|WETH|Vault)", typ) and any(u.target == typ and self.p.find(u.library, fr.unit) is None
+                                                         for un in (fr.unit, *(c.unit for c in self.m.c.linear)) for s in (un.sf, *un.sf.contracts) for u in s.using_for):
+            kind = "other"                                           # using AddressLib for Address, both without source
         if kind == "contract":
-            target = self.p.find(typ, fr.unit)
             known = next(((c, hits) for c, hits in self.m.functions(name, target.linear, len(n.args), body=False)), None) if target else None
             if known or name not in _TOKEN_OPS and not self.attached(name, len(n.args) + 1):
                 return self.external(n, recv, name, known, opts)
@@ -1226,6 +1313,8 @@ class _Walk:
         found = self.attached(name, len(args))
         if found:
             return self.invoke(found[0], found[1], args, found[2])
+        if name == "balanceOf" and len(args) == 2 and "this" in args[1].tags:      # token variable of a base without source
+            return V({"x:balanceOf", "bal:this"}, "uint256")
         self.emit("unknown", n.t, name=name, args=args)
         return V(union(args).tags | {"u:" + name})
 
@@ -1246,6 +1335,7 @@ class _Walk:
             return V(union(args).tags, name, fields=dict(zip(n.names or tuple(fields), args)))
         if owner is None:
             return self.unknown(n, name, args)
+        self.emit("unknown", n.t, name=name, args=args)
         return V(union(args).tags | {"u:" + name})
 
     def special(self, n: N, name: str, args: list, owner):
@@ -1262,8 +1352,8 @@ class _Walk:
             size = {"len:" + recv.ref} if name in ("length", "values") else set()
             return V({"s:" + recv.ref} | size, "bool" if name in ("contains", "get") else "", ref=recv.ref, keys=keys)
         if name in ("add", "sub", "mul", "div", "mod") and len(args) in (2, 3) and re.match(r"u?int\d|lit$|$", recv.typ):     # SafeMath
-            return self.arith({"add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%"}[name], args[0], args[1], n)
-        if name in _TOKEN_OPS and len(args) >= 2:
+            return self.noted({"add": "+", "sub": "-", "mul": "*", "div": "/", "mod": "%"}[name], args[0], args[1], n, False)
+        if name in _TOKEN_OPS and len(args) >= 2 and not (n.f.k == "mem" and n.f.x.k == "id" and any(n.f.x.name in c.missing for c in self.m.c.linear)):
             self.emit("call", n.t, cls="erc20", target=args[0], method=_TOKEN_OPS[name], args=args[1:], value=None, view=False,
                       ttype=args[0].typ, ignored=False, safe=True)
             return V()
@@ -1311,7 +1401,7 @@ class _Walk:
         if fn is not None:
             if len(known[1]) > 1:
                 fn = max(known[1], key=lambda f: sum(norm(p.type) == a.typ for p, a in zip(f.params, args)))
-            view = fn.mutability in ("view", "pure")
+            view = fn.mutability in ("view", "pure") and not (self.fr.unit.legacy and "sender" in recv.tags)     # no STATICCALL before 0.5
             types = [norm(r.type) for r in fn.returns]
         elif target is not None:
             var = next((v for c in target.linear for v in c.sol.state_vars if v.name == name and v.visibility == "public"), None)
@@ -1320,8 +1410,8 @@ class _Walk:
                 while typ.startswith("mapping") or typ.endswith("]"):
                     typ = mapping_value(typ) if typ.startswith("mapping") else typ[:typ.rfind("[")]
                 types = [typ]
-        if view is None:
-            view = bool(VIEW_NAME.match(name))
+        if view is None:                               # no source: judge by name; a noun without arguments is a getter
+            view = bool(VIEW_NAME.match(name)) or not args and not opts and target is None and not _ACTS.match(name)
         is_self = recv.tags == {"this"}
         e = self.emit("call", n.t, cls="self" if is_self else "iface", target=recv, method=name, args=args, value=opts.get("value"), view=view,
                       ttype=recv.typ, ignored=False, returns=types if fn is not None else None, params=[p.name for p in fn.params] if fn else [])
@@ -1340,7 +1430,7 @@ class _Walk:
             tags |= {"spot:" + name}
         elif re.match(r"getAmounts?(?:Out|In)|quoteExact|get_dy|calc_withdraw_one_coin", name):
             tags |= {"spot:quote"}
-        elif name in ("get_virtual_price", "getPoolTokens"):
+        elif name == "get_virtual_price" or name == "getPoolTokens" and len(types) != 1:       # Balancer v3 returns only the token list
             tags |= {"lp:" + name}
         elif name in ("consult", "observe", "latestAnswer"):
             tags |= {"cl:old" if name == "latestAnswer" else "twap"}

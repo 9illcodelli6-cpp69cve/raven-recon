@@ -136,3 +136,16 @@ def test_hostile_page_is_bounded():
         navigations(Resp(True, 200, {"content-type": "text/html"}, text + "m.example"), "m.example")
         parse_page(text)
         assert time.perf_counter() - t < 2
+
+
+def test_filter_that_insists_on_the_http_scheme():
+    f = one(scan(lambda r: go(r.query["next"] if r.query["next"].startswith("http://") else "/"), "/go?next=http://shop.test/a")[0])
+    assert f.detail["target"].startswith("http://rvn") and f.confidence == "confirmed"
+
+
+def test_script_target_with_something_appended():
+    def script(code):
+        return lambda r: page("<script>%s</script>" % code.replace("$", json.dumps(r.query["next"] if r.query["next"][:4] in ("http", "/rvn") else "/")))
+    assert one(scan(script("location.href = $ + location.hash"))[0]).detail["mechanism"] == "script"
+    # Without a slash after it the host is still open: "https://x.example" + ".shop.test"
+    assert not navigations(Resp(True, 200, {"content-type": "text/html"}, "<script>location='https://m.example'+x</script>"), "m.example")

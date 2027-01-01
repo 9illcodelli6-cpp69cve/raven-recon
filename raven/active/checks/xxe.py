@@ -10,7 +10,7 @@ from a JSON body (sent as ``application/xml``). Bodies normally mean POST, so th
 Nothing is parsed with an XML library on our side.
 
 Worst case requests per request with XML, baseline excluded (+1 for a JSON endpoint):
-``xxe.internal_entity`` 7, ``xxe.external_file`` 9, ``xxe.oob`` 3.
+``xxe.internal_entity`` 7, ``xxe.external_file`` 10, ``xxe.oob`` 3.
 """
 from __future__ import annotations
 

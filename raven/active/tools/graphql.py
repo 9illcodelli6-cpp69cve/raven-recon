@@ -137,6 +137,8 @@ class Api:
         self.limit, self.used, self.reserve = min(limit, session.client.remaining), 0, 0
         self.leaks: dict = {}                 # kind -> (query, via, short evidence)
         self.last: Req = None
+        self.persisted_only = False
+        self.refused: dict = {}               # status -> first path that answered with it instead of data
         default = {k.lower(): v for k, v in session.client.headers}
         self.extra: tuple = ()
         if not CREDENTIAL_HEADERS & set(default):
@@ -162,9 +164,11 @@ class Api:
         if self.left <= 0:
             raise OutOfBudget
         self.used += 1
+        shown = req                          # what a finding shows: no credential, whatever its header is called
         for k, v in {"me": self.extra, "anon": self.program, "cross": (*self.program, *self.cookies, *FOREIGN)}[who]:
             req = req.with_header(k, v)
-        self.last = req
+            shown = shown.with_header(k, f"<your {k.lower()}>" if (k, v) in (*self.extra, *self.cookies) else v)
+        self.last = shown
         return self.session.send(req, identity=who == "me")
 
     def request(self, query, via: str = "json", operation: str = "") -> Req:
@@ -195,6 +199,7 @@ class Api:
 
 # ── endpoint, IDE, engine ────────────────────────────────────────────────────
 
+_PERSISTED = re.compile(r"persisted ?quer(?:y|ies)|allow-?list|whitelist|safelist|(?:query|operation) (?:is )?not registered|trusted documents?", re.I)
 _GRAPHQL_ERROR = re.compile(r"graphql|syntax error|query string|persisted ?quer|selection set|operation", re.I)
 
 
@@ -214,8 +219,12 @@ def locate(api: Api) -> tuple:
                 name = api.typename()
         if name:
             return name, "confirmed"
-        if not likely and any(_GRAPHQL_ERROR.search(m) for m in _messages(_load(api.response.body))):
+        said = _messages(_load(api.response.body))
+        if not likely and any(_GRAPHQL_ERROR.search(m) or _PERSISTED.search(m) for m in said):
             likely = api.url
+            api.persisted_only = any(_PERSISTED.search(m) for m in said)
+        elif api.response.status in (401, 403, 429) or said:
+            api.refused.setdefault(api.response.status, path or u.path)
     api.url = likely or api.url
     return "", "likely" if likely else ""
 
@@ -924,6 +933,9 @@ def check_suggestions(api: Api, root: str, sent: str, offered: list, *, introspe
 _SECRET = re.compile(r"passw(?:or)?d|secret|token|api_?key|private_?key|ssn|social_?security|iban|card_?number|cvv|otp|recovery_?code", re.I)
 _PERSONAL = re.compile(r"e_?mail|phone|mobile|birth|^dob$|street|postal_?code|zip_?code|ip_?address|tax_?id|passport|salary|^balance$", re.I)
 _HARMLESS = re.compile(r"csrf|xsrf|captcha|public|publish|hint|policy|count|enabled|verified|url$|^has|^is", re.I)
+# A shop's own address and phone number are meant to be read.
+_BUSINESS = re.compile(r"(?:^|\.)(?:\w{0,40}?(?:shop|store|branch|branche|location|office|warehouse|pickup\w{0,10}|contact|support|company|site|"
+                       r"settings?|config|vendor|merchant|restaurant|venue|geo))(?:e?s|info)?\.", re.I)
 _ACTION = re.compile(r"^(?:_|log_?out|sign_?out|delete|remove|send|create|update|reset|generate|revoke|cancel|run|trigger|start|stop|export|sync)", re.I)
 _LIMIT_ARG = ("first", "limit", "take", "pageSize", "perPage", "per_page", "size")
 _WRAPPERS = ("edges", "node", "nodes", "items", "data", "results", "records")
@@ -1018,7 +1030,8 @@ def sample_authorization(api: Api, schema, *, max_fields: int = 20) -> tuple:
     ids, rows, hits, enforced = {}, [], [], False
 
     def sensitive(doc):
-        return {(p, str(v)): _tier(k, v) for p, k, v, _ in _walk(_data(doc)) if _tier(k, v)}
+        found = ((p, str(v), _tier(k, v)) for p, k, v, _ in _walk(_data(doc)))
+        return {(p, v): tier for p, v, tier in found if tier and not (tier == "personal" and _BUSINESS.search(p))}
 
     def compare(name, call, text):
         nonlocal enforced
@@ -1088,8 +1101,13 @@ def run(session, params) -> ToolResult:
     root, certainty = stage("endpoint detection", locate, api, default=("", ""))
     if not certainty:
         data["requests"] = api.used
+        data["refused"] = {str(k): v for k, v in api.refused.items()}
         lines.append("no GraphQL endpoint found" + (" (request limit reached)" if unfinished else "") +
                      ("" if urlsplit(params["url"]).path in ("", "/") else "; give the site root to try the common paths"))
+        why = {401: "it wants a session: give one with -H and run again", 429: "the target is throttling: lower --rate and run again",
+               403: "a firewall or a missing session may hide an endpoint; give a session with -H or open the page in a browser"}
+        lines += [f"not conclusive: {path} answered HTTP {status}; {why.get(status, 'it refused the query, a session may be needed')}"
+                  for status, path in api.refused.items()]
         return res
     data.update(endpoint=api.url, certainty=certainty, query_type=root)
     res.urls.append(api.url)
@@ -1112,14 +1130,22 @@ def run(session, params) -> ToolResult:
             lines.append("aliases: 4 in one query accepted (normal GraphQL). If login/OTP/coupon limits count HTTP requests, check by hand that "
                          "several aliased attempts are counted one by one")
 
-    raw, how, tried, found = stage("introspection", introspect, api, root, mutation_root, default=(None, "", [], []))
-    res.findings += found
+    raw, how, tried = None, "", []
+    data["persisted_only"] = persisted = not root and api.persisted_only
+    if persisted:
+        lines.append("only persisted (pre-registered) operations are accepted: introspection, schema recovery, batching and the "
+                     "authorization sample were not tested. Record the app's own requests and replay them with the authz tool (it needs "
+                     "--include-writes for them, because a persisted operation does not show whether it writes)")
+    else:
+        raw, how, tried, found = stage("introspection", introspect, api, root, mutation_root, default=(None, "", [], []))
+        res.findings += found
+        lines.append("introspection: " + ("on" if how == "standard" else f"filtered, but answered with: {how}" if how else "off"))
     data["introspection"] = {"enabled": how == "standard", "via": how, "tried": tried}
-    lines.append("introspection: " + ("on" if how == "standard" else f"filtered, but answered with: {how}" if how else "off"))
 
     hint = None
-    if raw is None and (params["recover_schema"] or state):
+    if raw is None and not persisted and (params["recover_schema"] or state):
         rec = Recovery(api, state)
+        data["recovery"] = {"complete": False, "note": "stopped; give this result back as 'resume' to go on", "state": rec.state}
         api.reserve = min(60, api.limit // 5)           # leave something for the authorization sample
         complete = False
         try:
@@ -1169,6 +1195,7 @@ def run(session, params) -> ToolResult:
         res.findings += found
         lines.append(f"authorization sample: {len(rows)} fields compared with and without credentials" if api.has_identity else
                      "authorization sample: skipped, it needs a session (-H) or an --identity")
+    lines += [f"reproduce {f.check_id}: {f.request.to_curl()}" for f in res.findings[:10] if f.request]
     lines.append("not tested: query depth / complexity limits (that would be a load test). Review them by hand with the program's permission")
     if unfinished:
         lines.append("request limit reached during: " + ", ".join(unfinished))

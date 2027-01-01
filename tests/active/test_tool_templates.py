@@ -1,9 +1,11 @@
+import base64
 import json
 
 import pytest
 
 from raven.active.http import StopScan
 from raven.active.nuclei import loader, runner
+from raven.active.nuclei.dsl import mmh3
 from raven.active.oob import Interaction, Oob
 from raven.active.session import coerce_params
 from raven.active.tools import templates as tool
@@ -346,6 +348,162 @@ def test_base_path_and_url_encoding():
         for path in ("  - path: ['{{BaseURL}}/a b\\c?q=\"é']\n", "  - raw: ['GET /r HTTP/1.1']\n", "  - path: ['{{RootURL}}/top']\n"):
             tool.run(s, coerce_params(tool, {"url": [lab.url("/app/?x=1")], "templates": tpl("b", path + http), "tech_aware": False}))
     assert [h.raw_path for h in lab.hits] == ["/app/a%20b%5Cc?q=%22%C3%A9", "/app/r", "/top"]
+
+
+PRODUCT = """  - path: ['{{BaseURL}}/about']
+    matchers:
+      - {type: word, words: [Acme CMS]%s}
+    extractors:
+      - {type: regex, name: build, group: 1, internal: true, regex: ['build ([a-z0-9]+)']}
+"""
+SECRET = """  - path: ['{{BaseURL}}/%s/{{build}}/dump']
+    matchers:
+      - {type: word, words: [root-password]}
+"""
+
+
+@pytest.mark.parametrize("flow,internal,dump,want,hits", [
+    ("http(1) && http(2)", True, True, "/a/x9/dump", 3),                       # two steps and the control
+    ("http(1) && http(2)", True, False, "", 2),
+    ("http(1) && http(2)", False, False, "", 3),                               # the product alone is not the finding
+    ("http(1) && (http(3) || http(2))", True, True, "/a/x9/dump", 4),
+    ("http(1) || http(2)", False, True, "/about", 2),
+])
+def test_flow(flow, internal, dump, want, hits):
+    routes = {"/about": lambda r: "Acme CMS build x9"}
+    if dump:
+        routes["/a/x9/dump"] = lambda r: "root-password: 1"
+    lab = Lab(routes)
+    text = tpl("f", PRODUCT % (", internal: true" if internal else "") + SECRET % "a" + SECRET % "b", extra=f"flow: {flow}\n")
+    res = go(lab, text)
+    assert [f.url.removeprefix(lab.base) for f in res.findings] == [want] * bool(want) and len(lab.hits) == hits
+
+
+def test_flow_stops_at_a_failed_precondition():
+    lab = Lab({"/a//dump": lambda r: "root-password"})
+    assert not go(lab, tpl("f", PRODUCT % "" + SECRET % "a", extra="flow: http(1) && http(2)\n")).findings
+    assert [h.path for h in lab.hits] == ["/about"]
+
+
+def test_flow_last_step_may_only_add_details():
+    text = tpl("f", PRODUCT % "" + (SECRET % "a").replace("password]", "password], internal: true"), extra="flow: http(1) && http(2)\n")
+    assert len(go(Lab({"/about": lambda r: "Acme CMS build x9"}), text).findings) == 1
+
+
+def test_redirect_answers_are_matched_too_and_extracts_kept():
+    lab = Lab({"/go": lambda r: (302, {"Location": "/end", "X-Token": "t1"}, ""), "/end": lambda r: "done"})
+    f, = go(lab, tpl("r", """  - path: ['{{BaseURL}}/go']
+    redirects: true
+    matchers-condition: and
+    matchers:
+      - {type: word, part: header, words: ['Location: /end']}
+      - {type: status, status: [302]}
+""")).findings
+    assert f.url.endswith("/go")
+
+
+def test_login_redirect_for_every_path_does_not_hide_the_product():
+    login = lambda r: (200, HTML, "<title>Acme Panel</title>")
+    lab = Lab({"/login": login}, fallback=lambda r: (302, {"Location": "/login"}, ""))
+    http = "    redirects: true\n    matchers:\n      - {type: word, words: [Acme Panel]}\n"
+    assert go(lab, tpl("p", "  - path: ['{{BaseURL}}']\n" + http)).findings
+    lab = Lab({"/login": login}, fallback=lambda r: (302, {"Location": "/login"}, ""))
+    res = go(lab, tpl("p", "  - path: ['{{BaseURL}}/secret.zip']\n" + http))
+    assert not res.findings and len(res.data["generic_matches"]) == 1
+
+
+VERSION = tpl("v", """  - path: ['{{BaseURL}}/v/about']
+    matchers:
+      - {type: dsl, dsl: ['compare_versions(version, "< 2.5")']}
+    extractors:
+      - {type: regex, name: version, group: 1, regex: ['Acme ([0-9.]+)']INTERNAL}
+""")
+
+
+@pytest.mark.parametrize("internal", ["", ", internal: true"])
+@pytest.mark.parametrize("body,hit", [("Acme 2.4.1", True), ("Acme 2.5.0", False), ("Acme 2.4.1, not Acme 2.9", False), ("x", False)])
+def test_matchers_see_extracted_values(internal, body, hit):
+    found = go(Lab({"/v/about": lambda r: body}), VERSION.replace("INTERNAL", internal)).findings
+    assert [f.confidence for f in found] == ["tentative"] * hit
+
+
+def test_variables_resolve_in_any_order_and_after_extraction():
+    lab = Lab({"/form": lambda r: "token=abc;"})
+    go(lab, tpl("o", """  - raw:
+      - "GET /form HTTP/1.1"
+      - "GET /use?a={{first}}&b={{signed}}&c={{withpay}} HTTP/1.1"
+    payloads:
+      pay: [p1]
+    extractors:
+      - {type: regex, name: token, group: 1, internal: true, regex: ['token=(\\w+)']}
+    matchers:
+      - {type: word, words: [never]}
+""", extra="variables:\n  first: '{{second}}1'\n  second: two\n  signed: 's-{{token}}'\n  withpay: '{{to_upper(pay)}}'\n"))
+    assert lab.hits[1].query == {"a": "two1", "b": "s-abc", "c": "P1"}
+
+
+NUMBERED = tpl("n", """  - raw:
+      - "GET /one HTTP/1.1"
+      - "GET /admin/two HTTP/1.1"
+      - "GET /three HTTP/1.1"
+    matchers:
+      - {type: dsl, dsl: ['status_code_1 == 200 && contains(body_2, "secret") && status_code == 200']}
+""")
+
+
+def test_numbered_parts_are_matched_after_each_answer_and_controlled():
+    routes = {"/one": lambda r: "1", "/admin/two": lambda r: "secret"}
+    lab = Lab(routes)                                               # the third request answers 404
+    f, = go(lab, NUMBERED).findings
+    assert f.url.endswith("/admin/two") and len(lab.hits) == 3
+    assert not go(Lab({}, fallback=lambda r: "secret"), NUMBERED).findings
+
+
+def test_repeated_headers_stay_apart_and_icons_hash_by_their_bytes():
+    icon = b"\x00\xff\x89icon" * 9
+    want = mmh3(base64.encodebytes(icon))
+    lab = Lab({"/p": lambda r: (200, [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")], icon)})
+    res = go(lab, tpl("c", f"""  - path: ['{{{{BaseURL}}}}/p']
+    matchers-condition: and
+    matchers:
+      - {{type: regex, part: header, regex: ['(?m)^Set-Cookie: b=2']}}
+      - {{type: dsl, dsl: ['mmh3(base64_py(body)) == "{want}"']}}
+"""))
+    assert len(res.findings) == 1
+
+
+def test_an_empty_value_matches_nothing_but_the_other_words_count():
+    lab = Lab({"/p": lambda r: "hello"})
+    for words, hit in (("['{{trim(\" \")}}', hello]", True), ("['{{trim(\" \")}}']", False)):
+        res = go(Lab(lab.routes), tpl("w", "  - path: ['{{BaseURL}}/p']\n    matchers:\n      - {type: word, words: " + words + "}\n"))
+        assert bool(res.findings) is hit
+
+
+def test_a_request_that_cannot_be_built_ends_the_sequence():
+    text = tpl("auth", """  - raw:
+      - "GET /login?u={{username}} HTTP/1.1"
+      - "GET /page?x=probe HTTP/1.1"
+    matchers:
+      - {type: dsl, dsl: ['contains(body_2, "probe")']}
+""")
+    lab = Lab({"/page": lambda r: "probe"})
+    res = go(lab, text)
+    assert not lab.hits and res.data["skipped"] == {"username has no value": 1}
+
+
+def test_post_match_has_no_control_and_is_tentative():
+    text = tpl("p", "  - method: POST\n    path: ['{{BaseURL}}/x']\n    body: a=1\n    matchers:\n      - {type: word, words: [boom]}\n")
+    f, = go(Lab({"/x": lambda r: "boom"}), text, allow=("safe", "state_changing")).findings
+    assert f.confidence == "tentative"
+
+
+@pytest.mark.parametrize("ops", ["matchers:\n      - {type: word, words: [report]}", "extractors:\n      - {type: regex, regex: ['for \\S*report']}"])
+def test_page_that_repeats_the_address_is_not_a_match(ops):
+    text = tpl("e", "  - path: ['{{BaseURL}}/report.html']\n    " + ops + "\n")
+    lab = Lab({}, fallback=lambda r: (200, HTML, "No results for " + r.raw_path))
+    res = go(lab, text)
+    assert not res.findings and len(lab.hits) == 3
+    assert go(Lab({"/report.html": lambda r: "for /report.html"}), text).findings
 
 
 def test_command_line_shape():

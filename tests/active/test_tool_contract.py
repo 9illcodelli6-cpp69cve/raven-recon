@@ -859,3 +859,156 @@ def test_command_line(tmp_path, monkeypatch, capsys):
 ])
 def test_remaining_detectors(kind, src):
     assert kind in kinds(src)
+
+
+# ── old compilers and the patterns real audits run into (each row: kind, vulnerable, fixed twin) ─────────────────
+
+def hits(src, **params):
+    return [(f.check_id[len("contract."):], f.severity, f.detail["function"] if "function" in f.detail else f.param) for f in audit(src, **params).findings]
+
+
+OLD = "pragma solidity ^0.4.18;\n"
+OLD_BANK = OLD + """contract Bank { mapping(address => uint) bal; address owner; function Bank() { owner = msg.sender; }
+  function put() payable { bal[msg.sender] += msg.value; }
+  function get(uint v) { %s } }"""
+NEW = "pragma solidity ^0.8.20;\n"
+
+TWINS = [
+    ("reentrancy", OLD_BANK % "require(bal[msg.sender] >= v); if (msg.sender.call.value(v)()) { bal[msg.sender] -= v; }",
+     OLD_BANK % "require(bal[msg.sender] >= v); bal[msg.sender] -= v; if (!msg.sender.call.value(v)()) throw;"),
+    ("reentrancy", OLD_BANK % "require(bal[msg.sender] >= v); if (msg.sender.call.value(v).gas(90000)()) { bal[msg.sender] -= v; }",
+     OLD_BANK % "require(bal[msg.sender] >= v); bal[msg.sender] -= v; msg.sender.transfer(v);"),
+    ("reentrancy", OLD + """contract B { struct A { uint amount; } mapping(address => A) acc; function put() payable { var a = acc[msg.sender]; a.amount += msg.value; }
+       function get(uint v) { A a = acc[msg.sender]; require(a.amount >= v); if (msg.sender.call.value(v)()) a.amount -= v; } }""",
+     OLD + """contract B { struct A { uint amount; } mapping(address => A) acc; function put() payable { var a = acc[msg.sender]; a.amount += msg.value; }
+       function get(uint v) { A a = acc[msg.sender]; require(a.amount >= v); a.amount -= v; msg.sender.transfer(v); } }"""),
+    ("unchecked-return", OLD_BANK % "require(bal[msg.sender] >= v); bal[msg.sender] -= v; msg.sender.call.value(v)();",
+     OLD_BANK % "require(bal[msg.sender] >= v); bal[msg.sender] -= v; require(msg.sender.call.value(v)());"),
+    ("integer-overflow", OLD_BANK % "require(bal[msg.sender] - v >= 0); bal[msg.sender] -= v; msg.sender.transfer(v);",
+     OLD_BANK % "require(bal[msg.sender] >= v); bal[msg.sender] -= v; msg.sender.transfer(v);"),
+    ("integer-overflow", OLD_BANK % "require(v >= bal[msg.sender]); bal[msg.sender] -= v; msg.sender.transfer(v);",
+     NEW + "contract B { mapping(address => uint) bal; function get(uint v) external { require(v >= bal[msg.sender]); bal[msg.sender] -= v; payable(msg.sender).transfer(v); } }"),
+    ("integer-overflow", OLD + "contract T { mapping(address => uint) bal; function buy(uint n) payable { require(msg.value == n * 1 ether); bal[msg.sender] += n; } }",
+     OLD + """library SafeMath { function mul(uint a, uint b) internal returns (uint) { uint c = a * b; assert(a == 0 || c / a == b); return c; } }
+       contract T { using SafeMath for uint; mapping(address => uint) bal; function buy(uint n) payable { require(msg.value == n.mul(1 ether)); bal[msg.sender] += n; } }"""),
+    ("integer-overflow", NEW + "contract T { mapping(address => uint) public bal; function burn(uint v) external { unchecked { bal[msg.sender] -= v; } } }",
+     NEW + "contract T { mapping(address => uint) public bal; function send(address to, uint v) external { bal[msg.sender] -= v; unchecked { bal[to] += v; } } }"),
+    ("storage-pointer", OLD + "contract R { bool unlocked; struct N { bytes32 a; address b; } mapping(bytes32 => N) m; function reg(bytes32 a) { N n; n.a = a; m[a] = n; } }",
+     OLD + "contract R { bool unlocked; struct N { bytes32 a; address b; } mapping(bytes32 => N) m; function reg(bytes32 a) { N memory n; n.a = a; m[a] = n; } }"),
+    ("storage-write", OLD + "contract R { uint[] a; function pop() { require(0 <= a.length); a.length--; } function set(uint i, uint v) { require(i < a.length); a[i] = v; } }",
+     OLD + "contract R { uint[] a; function pop() { require(a.length > 0); a.length--; } function set(uint i, uint v) { require(i < a.length); a[i] = v; } }"),
+    ("missing-debit", OLD_BANK.replace("function get(uint v)", "function refund() { msg.sender.transfer(bal[msg.sender]); } function get(uint v)")
+     % "require(bal[msg.sender] >= v); bal[msg.sender] -= v; msg.sender.transfer(v);", OLD_BANK % "uint x = bal[msg.sender]; bal[msg.sender] = 0; msg.sender.transfer(x);"),
+    ("push-payment", OLD + "contract K { address king; uint bid; function f() payable { require(msg.value > bid); king.transfer(bid); king = msg.sender; bid = msg.value; } }",
+     OLD + "contract K { address king; uint bid; mapping(address => uint) owed; function f() payable { require(msg.value > bid); owed[king] += bid; king = msg.sender; bid = msg.value; } }"),
+    ("weak-randomness", OLD + "contract L { function () payable { require(msg.value == 1 ether); if (now % 15 == 0) msg.sender.transfer(this.balance); } }",
+     OLD + "contract L { uint public day; function roll() { day = now / 1 days; uint x = now % 1 days; day += x; } }"),
+    ("weak-randomness", OLD + """contract G { uint8 answer; function G() payable { answer = uint8(keccak256(block.blockhash(block.number - 1), now)); }
+       function guess(uint8 n) payable { if (n == answer) msg.sender.transfer(2 ether); } }""",
+     OLD + "contract G { uint8 answer; address o; function G(uint8 a) payable { answer = a; } function guess(uint8 n) payable { if (n == answer) msg.sender.transfer(2 ether); } }"),
+    ("missing-access-control", OLD + "contract Old { address owner; modifier own { if (msg.sender == owner) _; } function OId() { owner = msg.sender; } function end() own { owner.transfer(this.balance); } }",
+     OLD + "contract Old { address owner; modifier own { if (msg.sender == owner) _; } function Old() { owner = msg.sender; } function set(address o) own { owner = o; } }"),
+    ("unprotected-initializer", OLD + "contract W { address owner; function initWallet(address o) { owner = o; } }",
+     OLD + "contract W { address owner; modifier fresh { if (owner > 0) throw; _; } function initWallet(address o) fresh { owner = o; } }"),
+    ("unbounded-loop", OLD + "contract C { address[] who; function join() { who.push(msg.sender); } function reset() { who = new address[](0); } }",
+     OLD + "contract C { address[] who; function join() { require(who.length < 50); who.push(msg.sender); } function reset() { who = new address[](0); } }"),
+    ("strict-balance", HEAD + "contract V { IERC20 a; uint total; function put(uint v) external { a.transferFrom(msg.sender, address(this), v); total += v; } function loan() external { require(a.balanceOf(address(this)) == total); } }",
+     HEAD + """contract V { IERC20 a; uint total; function put(uint v) external { uint b = a.balanceOf(address(this)); a.transferFrom(msg.sender, address(this), v);
+       require(a.balanceOf(address(this)) - b == v + total - total); total += v; } }"""),
+    ("flash-vote", "interface IVotes { function getVotes(address a) external view returns (uint); function getPastVotes(address a, uint t) external view returns (uint); }\n"
+     "contract G { IVotes t; uint n; function propose() external { require(t.getVotes(msg.sender) > 100); n++; } }",
+     "interface IVotes { function getVotes(address a) external view returns (uint); function getPastVotes(address a, uint t) external view returns (uint); }\n"
+     "contract G { IVotes t; uint n; function propose() external { require(t.getPastVotes(msg.sender, block.timestamp - 1) > 100); n++; } }"),
+]
+
+
+@pytest.mark.parametrize("n", range(len(TWINS)), ids=[f"{k}-{i}" for i, (k, _, _) in enumerate(TWINS)])
+def test_old_and_common_patterns(n):
+    kind, bad, good = TWINS[n]
+    assert kind in {h[0] for h in hits(bad)}
+    assert kind not in {h[0] for h in hits(good)}
+
+
+CROSS = """interface IM { function xDomainMessageSender() external view returns (address); } contract R { IM m; address admin; address public to;
+  modifier onlyAdmin() { _requireAdminSender(); _; } function _requireAdminSender() internal view { if (m.xDomainMessageSender() != admin) revert(); }
+  function set(address t) external onlyAdmin { to = t; } function setAdmin(address a) external onlyAdmin { admin = a; } }"""
+FLAG = """contract R { address parent; bool inside; address public to; modifier onlyAdmin() { if (!inside) revert(); _; }
+  function relay(bytes calldata d) external { require(msg.sender == parent); inside = true; (bool ok, ) = address(this).delegatecall(d); require(ok); inside = false; }
+  function set(address t) external onlyAdmin { to = t; } function setParent(address p) external onlyAdmin { parent = p; } }"""
+TIMELOCK = """contract R { mapping(bytes => uint) executableAt; address curator; address public to;
+  function submit(bytes calldata d) external { require(msg.sender == curator); executableAt[d] = block.timestamp + 1 days; }
+  function timelocked() internal { require(executableAt[msg.data] != 0); require(block.timestamp >= executableAt[msg.data]); executableAt[msg.data] = 0; }
+  function setCurator(address c) external { timelocked(); curator = c; } function set(address t) external { timelocked(); to = t; } }"""
+REVERT = """library Fail { function with(bytes4 s) internal pure { assembly { mstore(0, s) revert(0, 4) } } }
+  contract R { address owner; address public to; error No(); constructor() { owner = msg.sender; } modifier onlyOwner() { if (msg.sender != owner) Fail.with(No.selector); _; }
+  function set(address t) external onlyOwner { to = t; } function setOwner(address o) external onlyOwner { owner = o; } }"""
+SIGNERS = """contract R { mapping(address => address) owners; uint nonce; function fail() internal pure { revert("no"); }
+  function add(address o) external { if (msg.sender != address(this)) fail(); owners[o] = o; }
+  function exec(address to, bytes calldata data, uint8 v, bytes32 r, bytes32 s) external { bytes32 h = keccak256(abi.encode(block.chainid, address(this), to, data, nonce++));
+    address who = ecrecover(h, v, r, s); if (owners[who] == address(0) || who == address(0)) fail(); (bool ok, ) = to.call(data); require(ok); } }"""
+SESSION = """library Delta { function slot(address a, address c) internal pure returns (bytes32 h) { assembly { mstore(0, a) mstore(32, c) h := keccak256(0, 64) } }
+  function add(address a, address c, int256 d) internal { bytes32 h = slot(a, c); int256 p; assembly { p := tload(h) } p = p + d; assembly { tstore(h, p) } } }
+  contract R { function take(address c, address to, uint256 v) external { Delta.add(msg.sender, c, -int256(v)); IERC20(c).transfer(to, v); } }"""
+VIRTUAL = """abstract contract ERC { uint256 public totalSupply; mapping(address => uint256) public balanceOf; function _mint(address a, uint256 v) internal { balanceOf[a] += v; totalSupply += v; } }
+  contract R is ERC { IERC20 asset; uint256 constant OFF = 1; function totalAssets() public view returns (uint256) { return asset.balanceOf(address(this)) * OFF; }
+  function deposit(uint256 v) external { uint256 s = v * (totalSupply + 1) / (totalAssets() + 1); require(asset.transferFrom(msg.sender, address(this), v)); _mint(msg.sender, s); } }"""
+VALUE_TYPE = """type Id is bytes32; struct Key { address hooks; uint24 fee; } using IdLib for Key global; library IdLib { function toId(Key memory k) internal pure returns (Id) { return Id.wrap(keccak256(abi.encode(k))); } }
+  interface IHook { function before(Key calldata k) external; } contract R { bool on; mapping(Id => uint256) pools; address owner; modifier lock() { require(!on); on = true; _; on = false; }
+  function swap(Key calldata k, uint256 v) external lock { uint256 p = pools[k.toId()]; IHook(k.hooks).before(k); pools[k.toId()] = p + v; }
+  function price(Key calldata k) external { require(msg.sender == owner); pools[k.toId()] = 0; } function bump(Key calldata k) external { require(pools[k.toId()] > 0); pools[k.toId()] += 1; } }"""
+
+
+STATES = """contract R { enum S { New, Open, Closed } S state; address owner; address public to; modifier step(S a, S b) { require(state == a); _; state = b; }
+  function init(address o) external step(S.New, S.Open) { owner = o; } function set(address t) external { require(msg.sender == owner); to = t; } function close() external step(S.Open, S.Closed) {} }"""
+CLAMP = """contract R { mapping(uint => uint) tab; function take(uint id, uint amt) external { uint t = tab[id]; uint owe = amt; if (owe > t) { owe = t; } unchecked { tab[id] = t - owe; } } }"""
+NAMED = """interface IReg { function getString(bytes32 k) external view returns (string memory); } contract R { IReg reg; uint public n; function nameOf(address a) internal view returns (string memory) { return reg.getString(keccak256(abi.encode("name", a))); }
+  modifier onlyDAOContract(string memory d) { require(keccak256(abi.encodePacked(nameOf(msg.sender))) == keccak256(abi.encodePacked(d))); _; } function add(string memory d) external onlyDAOContract(d) { n++; } }"""
+
+
+@pytest.mark.parametrize("src", [CROSS, FLAG, TIMELOCK, REVERT, SIGNERS, SESSION, VIRTUAL, VALUE_TYPE, STATES, CLAMP, NAMED],
+                         ids=["cross-domain-sender", "call-flag", "timelock-msg.data", "assembly-revert", "recovered-signer", "transient-delta", "virtual-shares", "value-type-pool-id", "state-machine", "clamped",
+                              "registered-caller"])
+def test_real_protocol_patterns_are_not_reported(src):
+    assert not [h for h in hits(HEAD + src) if h[1] in ("high", "medium")]
+
+
+def test_the_same_patterns_without_the_protection_are_reported():
+    for src, old, new in ((CROSS, "if (m.xDomainMessageSender() != admin) revert();", "m.xDomainMessageSender();"), (FLAG, "if (!inside) revert();", ""),
+                          (TIMELOCK, "{ timelocked(); curator = c; }", "{ curator = c; }"), (REVERT, "if (msg.sender != owner) Fail.with(No.selector);", ""),
+                          (SIGNERS, "owners[who] == address(0) || ", ""), (SESSION, "Delta.add(msg.sender, c, -int256(v)); ", ""), (STATES, "step(S.New, S.Open) {", "{"), (CLAMP, "if (owe > t) { owe = t; }", ""),
+                          (NAMED, "require(keccak256(abi.encodePacked(nameOf(msg.sender))) == keccak256(abi.encodePacked(d)));", ""), (VIRTUAL, "(totalSupply + 1) / (totalAssets() + 1)", "totalSupply / totalAssets()")):
+        assert old in src
+        assert any(h[1] in ("high", "medium") for h in hits(HEAD + src.replace(old, new))), old
+
+
+def test_a_bool_lock_is_not_taken_for_a_one_time_initializer():
+    src = HEAD + """contract B { bool locked; address public feed; address owner; modifier guard() { require(!locked); locked = true; _; locked = false; }
+        function setFeed(address f) external guard { feed = f; } function setOwner(address o) external { require(msg.sender == owner); owner = o; }
+        function pay() external view returns (uint256) { return IERC20(feed).totalSupply(); } }"""
+    assert ("missing-access-control", "high", "B.setFeed") in hits(src)
+
+
+def test_tables_for_old_and_modern_code():
+    r = audit(HEAD + """uint256 constant CAP = 5 * 1e18;
+        contract M { struct Market { uint128 supply; uint128 debt; uint128 shares; } mapping(bytes32 => Market) public market; mapping(bytes32 => mapping(address => uint256)) public shareOf;
+        address public guardian; address next; uint256 validAt; IERC20 token; address owner;
+        function propose(address g) external { require(msg.sender == owner); next = g; validAt = block.timestamp + 1 days; }
+        modifier afterTimelock() { require(block.timestamp >= validAt); _; }
+        function accept() external afterTimelock { guardian = next; } function halt() external { require(msg.sender == guardian); validAt = CAP; }
+        function supply(bytes32 id, uint128 v) external { uint128 s = v * market[id].shares / market[id].supply; market[id].shares += s; shareOf[id][msg.sender] += s; market[id].supply += v; }
+        function exit(bytes32 id, uint128 s) external { shareOf[id][msg.sender] -= s; market[id].shares -= s; market[id].supply -= s; require(market[id].debt <= market[id].supply); }
+        function borrow(bytes32 id, uint128 v) external { market[id].debt += v; require(market[id].debt <= market[id].supply); } }""", contracts="M", invariants=True)
+    rows = {e["function"].split("(")[0]: e for e in r.data["entry_points"]}
+    assert rows["accept"]["who"] == "anyone, within a stored time limit" and not rows["accept"]["reentrancy_guard"] and rows["propose"]["who"] == "owner"
+    role = next(x for x in r.data["roles"] if x["role"] == "guardian")
+    assert role["set_by"] == ["accept (anyone, within a stored time limit)"]
+    text = r.data["invariant_tests"]["M"]
+    assert "sum_shareOf_equals_market.shares" in text and "market.debt_at_most_market.supply" in text and "sum_shareOf_equals_market.supply" not in text
+    assert not [n for n in r.data["trust"] if n["type"] == "source not provided"]
+
+
+@pytest.mark.parametrize("pragma,body,top", [("^0.4.18", "", (0, 4)), (">=0.6.0 <0.8.0", "", (0, 7)), ("^0.8.0", "", (0, 8)), (">=0.5.0", "", (9, 0)), ("", "throw ;", (0, 4)),
+                                             ("^0.6.0 || ^0.8.0", "", (0, 8)), ("0.7.6", "", (0, 7)), ("<=0.8.20", "", (0, 8))])
+def test_newest_compiler(pragma, body, top):
+    from raven.active.web3.project import newest_compiler
+    assert newest_compiler(pragma, ["", *body.split(), ""]) == top

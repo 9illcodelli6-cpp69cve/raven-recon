@@ -804,3 +804,42 @@ def test_parameters():
     with pytest.raises(ValueError):
         coerce_params(mobile, {"file": "text"})
     assert android.link_example("a://*") == "a://raven-test"
+
+
+def test_protections_need_use_in_the_apps_own_code():
+    def build(calls):
+        def made(b):
+            b.add("okhttp3.CertificatePinner$Builder", [("add", f"({S}[{S})V", [[0x0E]])])
+            b.add("androidx.profile.Check", [("run", "()V", [b.text(1, "goldfish"), b.text(2, "ranchu"), [0x0E]])])
+            b.add("com.app.One", [("run", "()V", [b.text(1, "google_sdk"), [0x0E]])])
+            if calls:
+                b.add("com.app.Net", [("pin", "()V", [b.text(2, "api.corp.io"), b.invoke(f"okhttp3.CertificatePinner$Builder->add({S}[{S})V", 1, 2, 3), [0x0E]])])
+                b.add("com.app.Guard", [("run", "()V", [b.text(1, "goldfish"), b.text(2, "google_sdk"), b.text(3, "/system/xbin/su"), [0x0E]])])
+        return made
+    assert scan_code(build(False)).data["protections"] == {}
+    assert set(scan_code(build(True)).data["protections"]) == {"pinning", "emulator_detection", "root_detection"}
+
+
+def test_noise_seen_in_real_apps_is_dropped():
+    launcher = el("activity", {"_name": ".Main", "_exported": True},
+                  el("intent-filter", {}, el("action", {"_name": "android.intent.action.MAIN"}), el("category", {"_name": "android.intent.category.LAUNCHER"})),
+                  link("app", "open"))
+    ecb = "javax.crypto.Cipher->getInstance(" + S + ")Ljavax/crypto/Cipher;"
+
+    def build(b):
+        body = [b.text(1, "AES/ECB/PKCS5Padding"), b.invoke(ecb, 1, static=True), b.invoke(ecb, 1, static=True), b.text(2, "auth/invalid-cert-hash"),
+                b.text(3, "/auth/reset-password"), b.text(4, "http://dashif.org/guidelines/trickmode"), b.text(5, "https://api.corp.io/v1"), [0x0E]]
+        b.add("com.app.Own", [("run", "()V", body)])
+        b.add("Ka.q", [("run", "()V", body)])
+
+    r = scan_code(build, manifest(launcher))
+    assert "mobile.android.exported-activity" not in ids(r)
+    weak = {f.url.rsplit("/", 1)[1]: f.confidence for f in r.findings if f.check_id == "mobile.crypto.weak-cipher"}
+    assert weak == {"com.app.Own": "firm", "Ka.q": "tentative"} and sum(f.check_id == "mobile.crypto.weak-cipher" for f in r.findings) == 2
+    assert [p["path"] for p in r.data["paths"]] == ["/auth/reset-password"] and list(r.data["hosts"]) == ["api.corp.io"]
+
+
+def test_glued_strings_of_rust_libraries():
+    blob = elf(6, extra=b"__stack_chk_fail\0https://api.corp.comabandonabilityhttps://id.corp.io/x/home/runner/work/a.rshttps://web.corp.io/r?next=https://app.corp.io/a\0")
+    r = scan(apk(extra={"lib/arm64-v8a/libcore.so": blob}))
+    assert [e["url"] for e in r.data["endpoints"]] == ["https://api.corp.com", "https://id.corp.io/x", "https://web.corp.io/r?next=https://app.corp.io/a"]

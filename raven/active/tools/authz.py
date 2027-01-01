@@ -18,21 +18,27 @@ When something is a finding
     * a collection in the same capture (``/orders``) that lists the object for A and not for
       the other identity (or refuses an anonymous caller).
 
-    ``confirmed`` also needs private content (personal or financial fields); without it the
-    answer is ``firm`` with low/medium severity, or only a "review" line. Public answers, soft
-    denials, login pages, empty lists, ``/me`` pages and reduced profiles are not findings.
+    * a captured route that refuses the same object to the same identity.
+
+    ``confirmed`` also needs private content (personal or financial fields). Without it, or when
+    something suggests that sharing is intended (one workspace, a list that names both accounts),
+    the answer is ``firm`` or ``tentative``, or only a "review" line. Public answers, soft denials,
+    login pages, empty lists, ``/me`` pages, reduced profiles, objects that name both accounts and
+    objects that merely mention A (a comment in somebody's post) are not findings.
 
 Traffic
     Only ids you supplied or that occur in the capture are requested, plus one random,
     non-existing id per control; nothing is enumerated. Per endpoint family (at most three
     captured examples until A gets an answer): A twice, anonymous once, each identity once, then two
     requests per suspect. ``other_ids`` adds at most 10 requests (6 look-ups as their owner, then 4),
-    ``variants`` at most 7. With one identity the usual cost is 4-6 requests per family, the worst
-    case 10, or 27 with both options.
+    ``variants`` at most 11. With one identity the usual cost is 4-6 requests per family, the worst
+    case 10, or 31 with both options. One extra request per account checks at the end that its
+    session is still alive, if its last answers were refusals.
 
-Writes (POST, PUT, PATCH) need ``include_writes`` and the state_changing permission, and are
-replayed only when they address an object of A or an admin path. DELETE, logout, login and
-token-refresh requests are never replayed. GraphQL queries count as reads.
+Writes (POST, PUT, PATCH, and GETs whose name or ``action`` parameter says so) need
+``include_writes`` and the state_changing permission, and are replayed only when they address an
+object of A or an admin path. DELETE, destructive actions, payments, messages to people, logout,
+login and token-refresh requests are never replayed. GraphQL queries count as reads.
 
 Limits: two accounts in one workspace may legitimately share objects (confidence is capped when
 that is visible); a token inside a URL path cannot be removed; response headers are not compared; a shared
@@ -82,12 +88,18 @@ _SKIP_STATIC = re.compile(r"\.(?:js|mjs|css|map|png|jpe?g|gif|svg|ico|webp|avif|
 _SESSION_PATH = re.compile(r"/(?:log-?_?out|sign-?_?out|log-?_?in|sign-?_?in|refresh(?:[-_]?token)?|revoke|"
                            r"oauth2?/(?:token|authorize))(?:/|\.|$)", re.I)
 _WRITE_PATH = re.compile(r"/(?:delete|remove|destroy|deactivate|disable|unsubscribe|cancel|reset|purge)(?:[-_/.]|$)", re.I)
+# Replaying these would destroy A's data, move money or reach other people, whoever sends it.
+_NEVER_PATH = re.compile(r"/(?:delete|remove|destroy|deactivate|purge|wipe|pay|payments?|charge|refund|transfers?|withdraw(?:al)?s?|"
+                         r"payouts?|checkout|purchase|send|invite|invitations?|notify)(?:[-_/.]|$)", re.I)
+_ACTION_PARAMS = frozenset({"action", "act", "do", "op", "operation", "cmd", "command", "method", "task"})
+_ACTION_VALUE = re.compile(r"(?:^|[-_ ])(?:delete|del|remove|destroy|deactivate|disable|unsubscribe|cancel|reset|purge|update|save|"
+                           r"add|create|edit|set|pay|send|approve|put|patch|post)", re.I)
 _ADMIN_PATH = re.compile(r"/(?:(?:super|sys)?admins?|administrat(?:or|ion)|back-?office|superusers?|"
                          r"admin[-_][\w-]{1,40}|[\w-]{1,40}[-_]admin)(?:/|$)", re.I)
 _SELF_PATH = re.compile(r"/(?:me|self|whoami|userinfo|profile|account|session|user|current[-_]?user)/?$", re.I)
 _DENY = re.compile(r"\b(?:access (?:is )?denied|not authori[sz]ed|unauthori[sz]ed|unauthenticated|forbidden|"
                    r"permission denied|no permission|not permitted|not allowed|insufficient \w{1,20}|login required|"
-                   r"must be logged in|please (?:log|sign) ?in|not found|does(?: not|n't) exist|no such|"
+                   r"must be logged in|please (?:log|sign) ?in|request access|ask (?:\w{1,12} ){0,3}for access|not found|does(?: not|n't) exist|no such|"
                    r"invalid (?:token|session)|(?:session|token) (?:has |is )?expired)\b", re.I)
 _MESSAGE_KEYS = frozenset({"message", "msg", "error", "errors", "errorcode", "errormessage", "errordescription", "detail",
                            "details", "reason", "code", "status", "statuscode", "title", "type", "instance", "path",
@@ -103,6 +115,11 @@ _OWNER_WORDS = frozenset({"user", "users", "owner", "account", "accounts", "cust
                           "client", "patient", "sub", "uid", "person", "profile", "profiles"})
 _AUTHOR_WORDS = frozenset({"author", "authors", "seller", "creator", "vendor", "publisher", "reviewer", "commenter",
                            "assignee", "poster", "host", "merchant", "contributor"})
+# People and things a profile page refers to: their ids differ per account without being the account.
+_OTHER_WORDS = _AUTHOR_WORDS | {"manager", "agent", "representative", "rep", "support", "advisor", "referrer", "sponsor"}
+_WRAPPER_WORDS = frozenset({"data", "result", "response", "payload", "me", "viewer", "current", "self", "identity", "attributes",
+                            "login", "session"})
+_PUBLIC_VALUES = frozenset({"public", "everyone", "anyone", "world", "unlisted"})
 _TENANT_WORDS = frozenset({"org", "organization", "organisation", "tenant", "workspace", "team", "company"})
 _PRIVATE_WORDS = frozenset({"email", "mail", "phone", "mobile", "address", "street", "zip", "zipcode", "postcode", "dob",
                             "birth", "birthdate", "birthday", "ssn", "passport", "iban", "card", "balance", "amount",
@@ -134,6 +151,20 @@ _FIX = {
                   "answer 404 otherwise. Unguessable ids are not access control.",
     "authz.bfla": "Check the caller's role on the server for every administrative function, denying by default.",
     "authz.unauthenticated": "Require a valid session before the handler runs, then check that the object belongs to it.",
+}
+
+
+_LEGEND = {
+    "content": "normal answer that was not compared (the run ended first)",
+    "exposed": "received account A's data: reported as a finding",
+    "own-data": "answered with something else than A's data (normally its own)",
+    "same-content": "same answer as A, not shown to be A's",
+    "reduced-view": "a shorter answer about A's object",
+    "shared": "the object is in this account's own list too",
+    "names-both": "the object names this account as well",
+    "not-specific": "a random id gets the same answer",
+    "no-control": "a random id was accepted too, so the real one was not sent",
+    "unstable": "the repeat gave another answer",
 }
 
 
@@ -197,7 +228,8 @@ def strip_credentials(req: Req, declared: Iterable[str] = ()) -> Req:
             pass
     elif req.content_type == "application/x-www-form-urlencoded":
         body = _strip_pairs(body)
-    return req.with_(url=urlunsplit((u.scheme, u.netloc, path, _strip_pairs(u.query), "")), headers=tuple(headers), body=body)
+    return req.with_(url=urlunsplit((u.scheme, u.netloc.rpartition("@")[2], path, _strip_pairs(u.query), "")),
+                     headers=tuple(headers), body=body)
 
 
 def _claims(headers: Iterable) -> set:
@@ -317,6 +349,12 @@ def object_ids(req: Req, known: Iterable[str] = ()) -> list:
     return out
 
 
+def _thing(name: str) -> str:
+    """``orders``, ``order`` and ``orderId`` name one kind of object."""
+    norm = _norm_param(name)
+    return (norm.removesuffix("id") or norm).removesuffix("s")
+
+
 def substitute(req: Req, mapping: dict) -> Req:
     """``req`` with each id in ``mapping`` replaced wherever that value stands."""
     where = {(s.kind, s.name, s.value) for s in object_ids(req, mapping)}
@@ -382,7 +420,7 @@ class View:
 
     ``kind``: content | empty | denied | soft-denied | login | redirect | error.
     ``leaves``: value -> the last two key names it stood under; ``paths``: value per JSON path
-    outside lists; ``listed``: ids of objects in lists."""
+    outside lists; ``listed``: ids of objects in lists; ``public``: the object says it is public."""
 
     resp: Resp
     kind: str = "content"
@@ -391,6 +429,7 @@ class View:
     leaves: dict = field(default_factory=dict)
     paths: dict = field(default_factory=dict)
     listed: set = field(default_factory=set)
+    public: bool = False
 
     @property
     def text(self) -> str:
@@ -408,6 +447,11 @@ def _walk(view: View) -> None:
         seen += 1
         if isinstance(node, dict):
             stack.extend((v, path + (str(k),), in_list) for k, v in node.items())
+            if not in_list:
+                view.public |= any(
+                    v is True and _norm_param(str(k)) in ("public", "ispublic", "published", "ispublished") or isinstance(v, str)
+                    and v.lower() in _PUBLIC_VALUES and _norm_param(str(k)) in ("visibility", "privacy", "access", "sharing", "audience")
+                    for k, v in node.items())
         elif isinstance(node, list):
             for item in node:
                 if isinstance(item, dict):
@@ -501,7 +545,7 @@ def alike(a: View, b: View) -> float:
 def _common(a: View, b: View) -> View:
     """``a`` reduced to what ``b`` has too (two answers to the same request)."""
     return View(a.resp, a.kind, a.doc, a.is_json, {v: k for v, k in a.leaves.items() if v in b.leaves},
-                {p: v for p, v in a.paths.items() if b.paths.get(p) == v}, a.listed & b.listed)
+                {p: v for p, v in a.paths.items() if b.paths.get(p) == v}, a.listed & b.listed, a.public)
 
 
 # ── the run ──────────────────────────────────────────────────────────────────
@@ -540,9 +584,13 @@ class Row:
 
 
 def is_read(req: Req) -> bool:
-    """GET, and POSTs that are GraphQL queries (no mutation in the document)."""
+    """GET, and POSTs that are GraphQL queries (no mutation in the document). A GET whose
+    parameters name a change (``?action=delete``, a GraphQL mutation) is not a read."""
     if req.method == "GET":
-        return True
+        pairs = [(_norm_param(unquote_plus(n)), unquote_plus(v)) for n, _, v in
+                 (p.partition("=") for p in urlsplit(req.url).query.split("&"))]
+        return not any(n in _ACTION_PARAMS and _ACTION_VALUE.search(v) or n == "query" and re.match(r"\s*mutation\b", v)
+                       for n, v in pairs)
     if req.method != "POST" or req.body.lstrip()[:1] != "{":
         return False
     try:
@@ -580,7 +628,9 @@ class Matrix:
                  variants=False, max_requests=500):
         self.s, self.client = session, session.client
         self.limit = min(int(max_requests), self.client.remaining)
-        self.used = 0
+        self.used = self.busy = 0
+        self.alive: dict = {}                # label -> the last request it got a normal answer to
+        self.refused: dict = {}              # label -> the first request refused since then
         self.people = dict(list(session.identities.items())[:MAX_IDENTITIES])
         if OWNER in self.people or ANON in self.people:
             raise ValueError(f"identity labels {OWNER!r} and {ANON!r} are reserved")
@@ -617,8 +667,10 @@ class Matrix:
                 why = "out of scope"
             elif _SESSION_PATH.search(path):
                 why = "login, logout or token request"
-            elif r.method == "DELETE":
+            elif r.method == "DELETE" or write and self._overridden(r):
                 why = "DELETE is never replayed"
+            elif (write or _WRITE_PATH.search(path)) and _NEVER_PATH.search(path) and self.writes:
+                why = "destroys data, moves money or contacts people (test it by hand)"
             elif (write or _WRITE_PATH.search(path)) and not self.writes:
                 why = "may change data (include_writes plus the state_changing permission)"
             elif not self.has_session and not self._carries_session(r):
@@ -628,6 +680,15 @@ class Matrix:
             else:
                 out.setdefault(endpoint_key(r), []).append(r)
         return out
+
+    @staticmethod
+    def _overridden(req: Req) -> bool:
+        """A method override or an action parameter that turns the request into a DELETE."""
+        text = " ".join([*(req.header(h) for h in ("x-http-method-override", "x-http-method", "x-method-override")),
+                         *(unquote_plus(v) for n, _, v in (p.partition("=") for p in
+                           [*urlsplit(req.url).query.split("&"), *req.body[:20_000].split("&")])
+                           if _norm_param(unquote_plus(n)) in _ACTION_PARAMS)])
+        return bool(re.search(r"\b(?:delete|remove|destroy|purge)", text, re.I))
 
     @staticmethod
     def _carries_session(req: Req) -> bool:
@@ -667,7 +728,16 @@ class Matrix:
         if self.used >= self.limit:
             raise _Spent()
         self.used += 1
-        return look(self.client.send(self.as_identity(req, label), identity=False))
+        view = look(self.client.send(self.as_identity(req, label), identity=False))
+        if label == ANON or not view.resp.ok:
+            pass
+        elif view.resp.status < 300 and view.ok:
+            self.alive[label] = req
+            self.refused.pop(label, None)
+        elif view.kind in ("denied", "soft-denied", "login") and view.resp.status != 404:
+            self.refused.setdefault(label, req)
+        self.busy += view.resp.status == 429
+        return view
 
     # -- step 1: the matrix ---------------------------------------------------
 
@@ -723,6 +793,8 @@ class Matrix:
                         continue
                     if mine != theirs:
                         differs = True
+                        if not self._names_account(row, path):
+                            continue
                         self.markers[OWNER].add(mine)
                         self.markers[p].add(theirs)
                         self.derived |= {mine, theirs}
@@ -754,6 +826,18 @@ class Matrix:
             if usable and not any(k in ("content", "empty") for k in usable):
                 self.warnings.append(f"identity {p!r} never got a normal answer: its session may be expired, "
                                      "so its 'denied' cells prove nothing")
+
+    @staticmethod
+    def _names_account(row: Row, path: tuple) -> bool:
+        """Is the value at ``path`` the account itself, not its favourite store or its account manager?"""
+        last, parent = _norm_param(path[-1]), _words(path[-2]) if len(path) > 1 else set()
+        if (parent | _words(path[-1])) & _OTHER_WORDS:
+            return False
+        if last not in ("id", "uuid", "guid"):
+            return last in _IDENT_KEYS or bool(_words(path[-1]) & _OWNER_WORDS)
+        if parent & _OWNER_WORDS or any(p[:-1] == path[:-1] and _norm_param(p[-1]) in _IDENT_KEYS for p in row.ref.paths):
+            return True
+        return bool(_SELF_PATH.search(_path(row.req))) and (not parent or parent <= _WRAPPER_WORDS)
 
     def _drop(self, label: str, why: str) -> None:
         if label in self.people:
@@ -788,8 +872,8 @@ class Matrix:
             groups = {"": sorted(values)}
         else:
             groups = {}
-            for v in values:
-                for k in view.leaves[v]:
+            for v in sorted(values):
+                for k in sorted(view.leaves[v]):
                     words = _words(k)
                     if not words & _AUTHOR_WORDS:
                         groups.setdefault(k.split(".")[-1], []).append(v)
@@ -835,6 +919,28 @@ class Matrix:
                 return True
         return False
 
+    def _refused_elsewhere(self, req: Req, attacker: str) -> bool:
+        """A captured route for the very object of ``req`` (/orders/1001 for /orders/1001/invoice)
+        refuses the attacker. A refused sibling (/teams/9/billing) proves nothing: roles differ."""
+        mine = {(_thing(s.name), s.value) for s in object_ids(req, self.markers[OWNER])}
+        for row in self.rows if mine and attacker != ANON else ():
+            got = row.views.get(attacker)
+            if got is None or row.req == req or not row.ref or row.ref.kind != "content" \
+                    or got.kind not in ("denied", "soft-denied") or got.resp.status == 401:
+                continue
+            slots = object_ids(row.req, self.markers[OWNER])
+            if mine <= {(_thing(s.name), s.value) for s in slots} and (
+                    slots[-1].kind != "path" or unquote(_path(row.req)).endswith("/" + slots[-1].value)):
+                return True
+        return False
+
+    def _ambiguous(self, slot: Slot) -> bool:
+        """A short number that stands for different kinds of object: order 1001 and product 1001."""
+        if not slot.value.isdigit() or len(slot.value) >= 6:
+            return False
+        return len({_thing(s.name) for group in self.requests.values() for r in group for s in object_ids(r)
+                    if s.value == slot.value}) > 1
+
     def judge(self, req: Req, truth: View, got: View, victim: str, attacker: str, minus: set = frozenset(),
               admin: bool = False) -> Evidence:
         """Does ``attacker``'s answer carry content that belongs to ``victim``?"""
@@ -853,19 +959,38 @@ class Matrix:
         ev.fields = sorted({k.split(".")[-1] for v in shared for k in truth.leaves[v] if k})[:8]
         marks = self._marks(got, victim, sent, minus)
         if marks:
-            ev.links.add("author" if all(_words(k) & _AUTHOR_WORDS for k in marks) else "marker")
+            inside = set(got.paths.values())
+            mention = object_ids(req) and not any(m in inside for m in self.markers[victim]) \
+                and any(_norm_param(p[-1]) in ("id", "uuid", "guid") for p in got.paths if p)
+            # A comment by A does not make the post around it A's.
+            ev.links.add("author" if all(_words(k) & _AUTHOR_WORDS for k in marks) else "mentioned" if mention else "marker")
         for slot in object_ids(req, self.markers[victim]):
             # The user id 101 in /places/101 is a coincidence; in /users/101 it is not.
             if slot.value in self.markers[victim] and (len(slot.value) >= 6 or slot.value not in self.derived
-                                                       or _words(slot.name) & _OWNER_WORDS):
+                                                       or _words(slot.name) & _OWNER_WORDS) and not self._ambiguous(slot):
                 ev.links.add("request id")
         if victim == OWNER and self._collection(req, attacker):
             ev.links.add("collection")
+        if victim == OWNER and self._refused_elsewhere(req, attacker):
+            ev.links.add("refused elsewhere")
 
         if self._entitled(req, attacker):
             ev.verdict = "shared"
             return ev
-        linked = ev.links - {"author"}
+        if attacker != ANON and object_ids(req) and self._marks(truth, attacker, sent, set()):
+            ev.verdict = "names-both"
+            return ev
+        if attacker != ANON and not object_ids(req) and not ev.full and self._marks(got, attacker, sent, set()):
+            return ev                            # its own list, which overlaps with A's (a chat they share)
+        if shared and not ev.strong and not admin and (truth.public or re.search(r"/(?:public|published)/", path, re.I)):
+            ev.verdict = "public"
+            return ev
+        if not ev.full and got.is_json and any(
+                v not in truth.leaves and _DENY.search(v) and {_norm_param(k.split(".")[-1]) for k in keys} & _MESSAGE_KEYS
+                for v, keys in got.leaves.items()):
+            ev.verdict = "reduced-view"          # "ask the owner (a@b.c) for access"
+            return ev
+        linked = ev.links - {"author", "mentioned"}
         if attacker == ANON:
             secret_url = any(s.kind in ("path", "query") and _opaque(s.value) and s.value not in self.supplied
                              and not re.fullmatch(r"[0-9a-fA-F]+", s.value) for s in object_ids(req))
@@ -876,29 +1001,40 @@ class Matrix:
                 ev.verdict = "public"
         elif shared and linked and ev.private and (truth.is_json or ev.full or linked != {"request id"}):
             ev.verdict, ev.confidence = "exposed", "confirmed"
-        elif shared and ev.full and linked & {"marker", "collection"}:
+        elif shared and ev.full and linked & {"marker", "collection", "refused elsewhere"} and object_ids(req):
             ev.verdict = "exposed"
-        elif shared and ev.full and admin:
+            if linked == {"marker"}:
+                ev.confidence = "tentative"
+                ev.notes.append("nothing private was recognised; posts, comments and profiles are often meant for every user, "
+                                "so check that this object is not")
+        elif shared and ev.full and admin and (truth.is_json or ev.private):
             ev.verdict, ev.confidence = "exposed", "confirmed" if ev.private else "firm"
         elif ev.full:
             ev.verdict = "same-content"
         elif linked:
             ev.verdict = "reduced-view"
+        if ev.verdict == "exposed" and ev.confidence == "confirmed" and not admin \
+                and set(ev.private) <= {"email address", "phone number"} \
+                and any(_words(s.name) & _OWNER_WORDS for s in object_ids(req, self.markers[victim])[-1:]):
+            ev.confidence = "firm"
+            ev.notes.append("only contact data on a profile: check that the site does not show it to every user on purpose")
         if ev.verdict == "exposed" and attacker != ANON:
             self._doubt(ev, req, got, victim, attacker, admin)
         return ev
 
     def _doubt(self, ev: Evidence, req: Req, got: View, victim: str, attacker: str, admin: bool) -> None:
         """Reasons why sharing may be intended lower the confidence and are written down."""
-        other = attacker if attacker != OWNER else victim
+        other, before = attacker if attacker != OWNER else victim, len(ev.notes)
         if other in self.same_tenant:
             ev.notes.append("both accounts belong to the same organisation/workspace, so sharing may be intended")
+        if not admin and not object_ids(req) and self._marks(got, attacker, "", set()):
+            ev.notes.append("the list names both accounts: check that it is not a shared directory")
+        if not admin and ev.notes[before:]:
+            ev.confidence = "tentative"
         if other not in self.distinct:
             ev.notes.append(f"no answer in this capture differs between {attacker!r} and {victim!r}: "
                             "make sure they are two accounts")
-        if not admin and not object_ids(req) and self._marks(got, attacker, "", set()):
-            ev.notes.append("the list names both accounts: check that it is not a shared directory")
-        if ev.notes:
+        if ev.notes and ev.confidence == "confirmed":
             ev.confidence = "firm"
 
     # -- step 3: proof ----------------------------------------------------------
@@ -974,9 +1110,16 @@ class Matrix:
                         break
                 elif ev.verdict == "capability-url":
                     self.note(row, label, "the long random value in the URL may be the permission itself (share link)")
+                elif ev.verdict == "names-both":
+                    self.note(row, label, "the object names both accounts (member, buyer, shared with ...), so access looks intended")
+                elif ev.verdict == "public":
+                    self.note(row, label, "the object or its path says that it is public")
+                elif ev.verdict == "same-content" and row.admin:
+                    self.note(row, label, "the admin page itself opens, but no data was seen in it: look at the requests it makes")
                 elif ev.verdict == "same-content" and (ev.links or object_ids(row.req)):
-                    self.note(row, label, "same answer as account A, but nothing shows that the object is A's; "
-                                          "add its id to owner_ids if it is private")
+                    self.note(row, label, ("account A only appears inside it (a comment, a member list)" if "mentioned" in ev.links else
+                                           "same answer as account A, but nothing shows that the object is A's")
+                              + "; if it is private, add its id to owner_ids and run again")
             if self.variants and not row.finding:
                 self._try_variants(row)
 
@@ -1047,7 +1190,7 @@ class Matrix:
         m = re.search(r"/v(\d{1,2})(?=/)", u.path)
         if m:
             n = int(m.group(1))
-            paths.append(u.path[:m.start()] + f"/v{n - 1 if n > 1 else n + 1}" + u.path[m.end():])
+            paths += [u.path[:m.start()] + f"/v{v}" + u.path[m.end():] for v in (dict.fromkeys((n - 1, 1)) if n > 1 else (2,))]
         for path in paths:
             req = row.req.with_(url=urlunsplit((u.scheme, u.netloc, path, u.query, "")))
             if not self.client.allows(req.url):
@@ -1063,8 +1206,11 @@ class Matrix:
                                             "similarity": ev.similarity}
                     return
         head = self.send(row.req.with_(method="HEAD"), label)
-        if row.views[label].resp.status >= 400 and head.resp.ok and 200 <= head.resp.status < 300:
-            self.note(row, label, f"GET is refused ({row.views[label].resp.status}) but HEAD answers {head.resp.status}")
+        open_ = lambda v: v.resp.ok and 200 <= v.resp.status < 300
+        if row.views[label].resp.status >= 400 and open_(head) \
+                and not open_(self.send(self.control(row.req, OWNER).with_(method="HEAD"), label)):
+            self.note(row, label, f"GET is refused ({row.views[label].resp.status}) but HEAD answers {head.resp.status} "
+                                  "(not for a random id): its headers may reveal the object (size, name, dates)")
 
     # -- writes -------------------------------------------------------------------
 
@@ -1144,6 +1290,8 @@ class Matrix:
             evidence += f" Anonymous: status {anon.resp.status}, {anon.kind}."
         guess = "" if any(s.value.isdigit() for s in object_ids(req, self.markers[victim])) or not ids else \
             " The id is not guessable, so explain in the report how another user learns it."
+        if kind == "authz.bfla" and attacker != ANON:
+            ev.notes.append(f"make sure that {attacker!r} has no administrator role of its own")
         control = self.control(req, victim)
         self.findings.append(Finding(
             check_id=kind, title=title, severity=self.severity(kind, ev, row.write), confidence=ev.confidence,
@@ -1159,6 +1307,17 @@ class Matrix:
                     "steps": [f"the request as {attacker}", f"control as {attacker}", f"reference as {victim}"],
                     "notes": ev.notes}))
 
+    def check_sessions(self) -> None:
+        """A session that ended half-way turns every later cell into a false "denied"."""
+        for label, first in list(self.refused.items()):
+            if label not in self.alive or self.used >= self.limit or label != OWNER and label not in self.people:
+                continue
+            again = self.send(self.alive[label], label)
+            if again.resp.ok and not again.ok:
+                who = "account A" if label == OWNER else f"identity {label!r}"
+                self.warnings.append(f"the session of {who} ended during the run: everything from {first.method} {_path(first)} on "
+                                     "was refused for that reason and is NOT tested. Sign in again and repeat")
+
     def run(self) -> ToolResult:
         stopped = ""
         self.s.partial = self.result
@@ -1172,8 +1331,11 @@ class Matrix:
             self.swap()
             if self.writes:
                 self.write()
+            self.check_sessions()
         except _Spent:
             stopped = stopped or "request limit reached: some suspects were not verified"
+        if self.busy:
+            self.warnings.append(f"{self.busy} answer(s) were 429 (rate limit): cells marked 'error' are not tested, lower --rate and repeat")
         if stopped:
             self.warnings.append(f"{stopped} (max_requests {self.limit})")
         dead = [r for r in self.rows if r.cells and r.ref is None]
@@ -1209,10 +1371,22 @@ class Matrix:
             grid.append([name if len(name) <= 60 else name[:57] + "...", *(text(r.cells.get(x)) for x in labels)])
         width = [max(len(line[i]) for line in grid) for i in range(len(grid[0]))]
         out = ["  ".join(c.ljust(w) for c, w in zip(line, width)).rstrip() for line in grid]
+        seen = {c["verdict"] for row in rows for label, c in row.cells.items() if label != OWNER}
+        out += [f"  {k}: {v}" for k, v in _LEGEND.items() if k in seen]
         out += [f"! {w}" for w in self.warnings]
-        out += [f"review: {n['identity']} {n['endpoint'][:120]}: {n['why']}" for n in self.review[:20]]
-        if self.skipped:
-            out.append(f"left out {len(self.skipped)} request(s), for example: {self.skipped[0]}")
+        out += [f"check by hand: as {n['identity']}, {n['endpoint'].split(' ')[0]} {n['url'][:160]}: {n['why']}" for n in self.review[:20]]
+        if len(self.review) > 20:
+            out.append(f"... and {len(self.review) - 20} more to check by hand, see 'review' in the JSON")
+        for f in self.findings[:10]:
+            who = {OWNER: "account A", ANON: "anonymous"}.get(f.detail["attacker"], f.detail["attacker"])
+            out.append(f"reproduce {f.check_id} as {who}: {f.request.to_curl()}")
+            out.append(f"  control, same caller, no such object (must not give the same answer): {f.steps[0].to_curl()}")
+            out += [f"  before you report it: {n}" for n in f.detail["notes"]]
+        reasons: dict = {}
+        for text_ in self.skipped:
+            why, _, what = text_.partition(": ")
+            reasons.setdefault(why, []).append(what)
+        out += [f"not tested, {why}: {len(what)} request(s), e.g. {what[0][:120]}" for why, what in reasons.items()]
         out.append(f"{len(self.findings)} finding(s), {len(rows)} endpoint(s), {self.used} request(s)")
         return out
 

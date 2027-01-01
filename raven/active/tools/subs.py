@@ -9,7 +9,7 @@ CNAMEs whose target no longer exists are reported as ``takeover.dangling_cname``
 Claiming such a resource is never done here; whether that is allowed is the operator's decision
 under the program's rules.
 
-Cost: 1-2 DNS queries per name (``max_names``), 3-13 per zone for wildcards, about 10 per dangling
+Cost: 1-2 DNS queries per name (``max_names``), 3-32 per zone for wildcards, about 10 per dangling
 target, all to the configured resolver. No HTTP request to the target unless ``probe=true``: then
 one GET per live host, and one more only for a host that shows an unclaimed-service page.
 """
@@ -22,7 +22,7 @@ from itertools import islice, product
 from typing import Iterable, Iterator
 
 from ...analysis import priority
-from ...analyzers.takeover import KNOWN, SAFE, match_takeover
+from ...analyzers.takeover import FINGERPRINTS, KNOWN, SAFE, match_takeover
 from ...scope import hostname
 from ..dns import Resolved, Resolver
 from ..http import Req, StopScan
@@ -219,6 +219,7 @@ def _dangling_finding(row: dict) -> Finding:
 
 # ── HTTP probe ───────────────────────────────────────────────────────────────
 
+_ERROR_STATUS = frozenset(f.service for f in FINGERPRINTS if f.status_codes)     # the error page's status is known
 _TITLE = re.compile(r"<title[^>]{0,200}>([^<]{0,300})", re.I)
 
 
@@ -244,10 +245,14 @@ def probe_host(session, host: dict) -> list:
     host |= {"url": url, "status": resp.status, "title": " ".join(unescape(title[1]).split())[:120] if title else "",
              "tech": [t.name for t in fingerprint(resp.headers, resp.body, url=url)][:15]}
 
+    def quoted(r, c):       # a live page may quote the error text; the provider's own error page is an error
+        return r.status < 400 and not {"status", "header"} & set(c.indicators)
+
     def unclaimed(r):
         return next((c for c in match_takeover(host["name"], cnames=host["cname"], status=r.status, headers=r.headers,
                                                body=r.body, nxdomain=False)
-                     if c.matched_cname and c.fingerprint_status != SAFE and {"body", "header"} & set(c.indicators)), None)
+                     if c.matched_cname and c.fingerprint_status != SAFE and {"body", "header"} & set(c.indicators)
+                     and not (quoted(r, c) and c.service in _ERROR_STATUS)), None)
 
     if not host["cname"] or not unclaimed(resp):
         return []
@@ -257,7 +262,7 @@ def probe_host(session, host: dict) -> list:
         return []
     return [Finding(
         check_id="takeover.unclaimed_service", url=url, severity=hit.severity, request=Req(url), response=again,
-        confidence="firm" if hit.fingerprint_status == KNOWN else "tentative",
+        confidence="firm" if hit.fingerprint_status == KNOWN and not quoted(again, hit) else "tentative",
         title=f"Host points to an unclaimed {hit.service} resource", cwe="CWE-672", references=REFERENCES,
         remediation=REMEDIATION,
         evidence=f"{host['name']}: CNAME {' -> '.join(host['cname'])}; twice answered HTTP {again.status} with the "

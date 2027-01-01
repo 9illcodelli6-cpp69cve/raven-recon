@@ -120,7 +120,12 @@ def test_connection_is_pinned_to_the_checked_address(monkeypatch):
     b"GET http://other.test/ HTTP/1.1\r\nHost: {a}\r\n\r\n",
     b"GET / HTTP/1.1\r\n\r\n",
     b"CONNECT other.test:443 HTTP/1.1\r\nHost: {a}\r\n\r\n",
-    b"GET / HTTP/1.1\r\nHost: {a}\r\n\r\n" + b"a" * 70_000])
+    b"GET / HTTP/1.1\r\nHost: {a}\r\n\r\n" + b"a" * 70_000,
+    b"GET / HTTP/1.1\r\nHost: {a}\r\n\r\nGET /x HTTP/1.1\r\nHost: other.test\r\n\r\n",         # a second request
+    b"POST / HTTP/1.1\r\nHost: {a}\r\nContent-Length: 1\r\n\r\naDELETE /x HTTP/1.1\r\nHost: {a}\r\n\r\n",
+    b"GET / HTTP/1.1\nHost: {a}\n\nGET /x HTTP/1.1\nX: 1\r\n\r\n",
+    b"GET / HTTP/1.1\r\nHost: {a}\r\nX: 1\rHost: other.test\r\n\r\n",                             # bare CR
+    b"GET / HTTP/1.1\r\nHost: {a}\0\r\n\r\n"])
 def test_hand_built_bytes_cannot_address_another_host(data):
     with server(reply(OK)) as (port, conns):
         s = sender(port)
@@ -327,3 +332,77 @@ def test_ipv4_mapped_private_address_is_refused(monkeypatch):
     s = sender(80, private=False)
     monkeypatch.setattr(raw_mod.socket, "getaddrinfo", lambda *a, **k: [(10, 1, 6, "", ("::ffff:10.0.0.1", 80, 0, 0))])
     assert get(s, 80).blocked
+
+
+def test_line_breaks_and_foreign_headers_never_reach_the_wire():
+    seen = []
+
+    def handler(conn):
+        seen.append(head(conn))
+        conn.sendall(OK)
+    with server(handler) as (port, conns):
+        s = sender(port, headers={"Cookie": "a=1"})
+        base = f"http://127.0.0.1:{port}"
+        for url in (base + "/a\r\nHost: other.test", base + "/a b", base + "\\@other.test/", "http://127.0.0.1:%d@other.test/" % port):
+            assert s.race([Req(url)], warmup=False)[0].blocked and s.ws_handshake(url).blocked
+        assert not conns and s.client.sent == 0
+        bad = [("X-A", "1\r\nHost: other.test"), ("Host", "other.test"), ("X\r\nHost", "other.test"), ("Upgrade", "h2c")]
+        s.race([Req(base + "/%0d%0aHost:%20other.test", headers=bad)], warmup=False)
+        s.ws_handshake(base + "/ws", bad)
+        for data in seen:
+            hosts = [ln for ln in data.split(b"\r\n") if ln.lower().startswith(b"host")]
+            assert hosts == [b"Host: 127.0.0.1:%d" % port]
+        assert b"h2c" not in seen[1] and b"Cookie" not in seen[1]
+
+
+def test_race_and_handshake_respect_budget_stop_and_port():
+    with server(reply(OK)) as (port, conns):
+        s = sender(port, max_requests=2)
+        url = f"http://127.0.0.1:{port}/"
+        assert s.race([Req(url), Req("http://127.0.0.1:1/")])[1].blocked and not conns        # one bad target refuses the group
+        assert s.ws_handshake("ws://127.0.0.1:1/").blocked and s.client.sent == 0
+        s.ws_handshake(url), s.ws_handshake(url)
+        with pytest.raises(StopScan):
+            s.ws_handshake(url)
+        stopped = sender(port)
+        stopped.client.stop.set()
+        for call in (lambda: stopped.ws_handshake(url), lambda: stopped.race([Req(url)], warmup=False)):
+            with pytest.raises(StopScan):
+                call()
+        assert len(conns) == 2
+
+
+def test_race_caps_every_answer():
+    with server(reply(b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.2/\r\n\r\n" + b"a" * (MAX_BODY + 5000))) as (port, conns):
+        out = sender(port).race([Req(f"http://127.0.0.1:{port}/")] * 2, warmup=False)
+        assert all(r.truncated and len(r.body) == MAX_BODY and r.status == 302 for r in out) and len(conns) == 2
+
+
+def test_ipv6_target():
+    try:
+        ls = socket.create_server(("::1", 0), family=socket.AF_INET6)
+    except OSError:
+        pytest.skip("no IPv6 loopback")
+    port, seen = ls.getsockname()[1], []
+
+    def serve():
+        conn, _ = ls.accept()
+        seen.append(head(conn))
+        conn.sendall(OK)
+        conn.close()
+    threading.Thread(target=serve, daemon=True).start()
+    scope = Scope(include=["::1"], exclude=[], ports=[port])
+    client = Client(lambda d: {}, allows_url=scope.allows_url, rate=1e6)
+    url = f"http://[::1]:{port}/"
+    strict, s = make_raw_sender(scope, False, 5, client), make_raw_sender(scope, True, 5, client)
+    assert strict.exchange(url, s.build(Req(url))).blocked and not seen
+    assert s.exchange(url, s.build(Req(url))).status == 200 and b"Host: [::1]:%d" % port in seen[0]
+    ls.close()
+
+
+@pytest.mark.parametrize("address", ["224.0.0.251", "240.0.0.1", "64:ff9b::a00:1", "::"])
+def test_special_addresses_are_refused_like_in_the_other_sender(monkeypatch, address):
+    s = sender(80, private=False)
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: [(family, socket.SOCK_STREAM, 6, "", (address, 80))])
+    assert "non-public" in get(s, 80).error

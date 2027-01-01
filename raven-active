@@ -4,4 +4,5 @@ HERE="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
 PY="$HERE/.venv/bin/python"
 [[ -x "$PY" ]] || PY="$(command -v python3)"
-exec "$PY" -m raven.active "$@"
+# -P: the folder you run this in may be a target's source tree and must not provide modules.
+exec "$PY" -P -m raven.active "$@"

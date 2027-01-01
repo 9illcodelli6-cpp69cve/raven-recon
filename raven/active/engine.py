@@ -24,6 +24,8 @@ from .session import Session
 
 MAX_PASSIVE_EXCHANGES = 400
 MAX_PASSIVE_BODY = 400_000
+BATCH = 50                      # requests whose responses are held at the same time
+MAX_QUEUED = 2000               # checks waiting for a worker
 
 
 @dataclass
@@ -173,6 +175,8 @@ class Scanner:
         pool = ThreadPoolExecutor(max_workers=max(1, min(opt.workers, 16)), thread_name_prefix="raven-active")
 
         def submit(fn, *args):
+            if len(jobs) >= MAX_QUEUED:          # a big import times all checks is millions of entries
+                drain()
             jobs.append(pool.submit(contextvars.copy_context().run, fn, *args))
 
         def drain():
@@ -185,7 +189,7 @@ class Scanner:
                 for check in by["host"]:
                     submit(self._guard, check, check.run_host, base)
             drain()
-            live = []
+            live: list = []
 
             def prepare(req):
                 if self._stopped:
@@ -195,29 +199,40 @@ class Scanner:
                 except StopScan as exc:
                     self._stopped = str(exc) or "stopped"
                     return
+                except Exception as exc:         # one odd request must not end the scan
+                    with self._lock:
+                        self._errors.append(f"baseline {req.method} {req.url[:150]}: {type(exc).__name__}: {exc}"[:300])
+                    return
                 with self._lock:
                     if base is None:
                         report.skipped.append(f"no response: {req.method} {req.url}"[:300])
                     else:
                         live.append((req, base.samples[0]))
 
+            ready = []
             for req in targets:
                 if req.state_changing and not ses.allows_risk("state_changing"):
                     report.skipped.append(f"may change data (allow state_changing to test): {req.method} {req.url}"[:300])
                     continue
-                submit(prepare, req)
-            drain()
-            order = {id(t): i for i, t in enumerate(targets)}
-            live.sort(key=lambda t: order[id(t[0])])
-            for req, resp in live:
-                for check in by["request"]:
-                    submit(self._guard, check, check.run_request, req, resp)
-                points = insertion_points(req, headers=opt.header_points, limit=opt.max_points)
-                report.points += len(points)
-                for point in points:
-                    for check in by["point"]:
-                        submit(self._guard, check, check.run_point, point, resp)
-            drain()
+                ready.append(req)
+            order = {id(t): i for i, t in enumerate(ready)}
+            for start in range(0, len(ready), BATCH):
+                if self._stopped:
+                    break
+                live.clear()
+                for req in ready[start:start + BATCH]:
+                    submit(prepare, req)
+                drain()
+                live.sort(key=lambda t: order[id(t[0])])
+                for req, resp in live:
+                    for check in by["request"]:
+                        submit(self._guard, check, check.run_request, req, resp)
+                    points = insertion_points(req, headers=opt.header_points, limit=opt.max_points)
+                    report.points += len(points)
+                    for point in points:
+                        for check in by["point"]:
+                            submit(self._guard, check, check.run_point, point, resp)
+                drain()
             self._collect_oob()
         except KeyboardInterrupt:
             ses.client.stop.set()
@@ -229,6 +244,7 @@ class Scanner:
         report.findings = merge_findings(self._findings)
         report.signals = observer.signals() if observer else []
         report.errors += self._errors
+        report.skipped = [n for n in [ses.client.withheld_note()] if n] + report.skipped
         report.requests_sent, report.stopped = ses.client.sent, self._stopped
         report.elapsed_s = time.monotonic() - started
         return report

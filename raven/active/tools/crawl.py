@@ -8,8 +8,11 @@ against the scope before it is queued, and only GET is ever sent.
   and each path is fetched a few times only, repeated path segments are refused, and a page whose HTML was
   already seen (catch-all route, soft 404) is not read twice.
 * **Nothing is clicked that looks destructive.** URLs whose words say logout, delete, unsubscribe, revoke ...
-  are never requested and never returned as requests; they are listed in ``skipped_dangerous``. A link can
-  still have a side effect its URL does not reveal.
+  are never requested and never returned as requests; they are listed in ``skipped_dangerous``. So are links
+  labelled "log out" in about twenty languages (text, title, aria-label, image alt). A link can still have a
+  side effect that neither its URL nor its label reveals.
+* **Session ids in URLs** (``PHPSESSID=``, ``;jsessionid=``, ``/(S(..))/``) are cut off: they only multiply pages
+  and would put a session in the report.
 * **Forms.** Fields get harmless typed values (example.com addresses). POST forms and non-GET calls seen in
   JavaScript or OpenAPI are returned as requests but never sent. GET forms are sent only with ``submit_forms``.
 * **Placeholders.** ``/users/${id}`` becomes ``/users/1``; such URLs are listed in ``sampled``.
@@ -68,13 +71,36 @@ _STATIC = re.compile(
 # ── links that must not be followed ──────────────────────────────────────────
 
 _BAD_PARTS = ("logout", "logoff", "signout", "signoff", "unsubscribe", "delete", "deactivate", "destroy",
-              "endsession", "abmelden", "deconnexion", "déconnexion")
+              "endsession", "abmelden", "ausloggen", "deconnexion", "déconnexion", "uitloggen", "wyloguj", "cerrarsesion",
+              "çıkış", "odhlasit", "odjava")
 _BAD_WORDS = frozenset((
     "del", "remove", "erase", "purge", "wipe", "drop", "truncate", "disable", "cancel", "revoke", "revocation",
     "terminate", "uninstall", "reset", "unlink", "disconnect", "unregister", "deregister", "ban", "kill", "shutdown",
-    "restart", "reboot", "flush", "rollback", "clear", "optout", "loeschen", "löschen"))
+    "restart", "reboot", "flush", "rollback", "clear", "optout", "loeschen", "löschen", "salir", "sair", "esci", "cikis",
+    "خروج", "الخروج", "حذف", "התנתק", "התנתקות", "יציאה", "מחק", "מחיקה", "выход", "выйти"))
 _BAD_PAIRS = frozenset((("log", "out"), ("log", "off"), ("sign", "out"), ("sign", "off"), ("opt", "out"),
-                        ("end", "session")))
+                        ("end", "session"), ("cerrar", "sesion"), ("cerrar", "sesión"), ("cerrar", "sessao"), ("logga", "ut"),
+                        ("log", "ud"), ("logg", "ut")))
+# Link labels that end a session or delete something. The URL behind them often says nothing ("/x?u=1").
+_BAD_LABEL = re.compile(
+    r"تسجيل (?:ال)?خروج|^(?:ال)?خروج$|^حذف|^مسح|(?:إلغاء|الغاء) (?:ال)?(?:اشتراك|حساب)|"                     # Arabic
+    r"התנתק|ניתוק|^יציאה(?: מה\S{1,10})?$|^צא$|^מחק|^מחיקה|^הסר|ביטול (?:מנוי|חשבון)|"                                        # Hebrew
+    r"cerrar sesi[oó]n|^salir$|^eliminar|^borrar|^sair$|terminar sess[aã]o|^excluir|"                       # Spanish, Portuguese
+    r"d[eé]connexion|se d[eé]connecter|^supprimer|^esci$|disconnetti|^logout|"                              # French, Italian
+    r"abmelden|ausloggen|^l[oö]schen|uitloggen|afmelden|^verwijder|\blogga ut|\blogg? u[dt]$|kirjaudu ulos|" # German, Dutch, Nordic
+    r"wyloguj|odhl[aá]sit|odjav|deconectare|kijelentkez|αποσύνδεση|^выход$|^выйти|^удалить|^вийти|" # Slavic, Greek ...
+    r"çıkış|oturumu kapat|خروج از|लॉग ?आउट|ออกจากระบบ|đăng xuất|^keluar$|"                                    # Turkish, Persian, Hindi, Thai ...
+    r"ログアウト|サインアウト|退出|登出|注销|로그아웃|^exit$|^quit$", re.I)
+_SESSION_ARG = re.compile(r"(?:PHPSESSID|JSESSIONID|ASPSESSIONID\w{0,20}|CFID|CFTOKEN|osCsid|zenid)", re.I)
+
+
+def drop_session_id(url: str) -> str:
+    """``url`` without a session id that the server wrote into it."""
+    u = urlsplit(url)
+    path = re.sub(r"/\((?:[A-Z]\([\w-]{8,80}\)){1,3}\)(?=/)", "", re.sub(r";(?:jsessionid|phpsessid|sid)=[^/?;]*", "", u.path, flags=re.I))
+    query = "&".join(p for p in u.query.split("&") if not (
+        _SESSION_ARG.fullmatch(p.partition("=")[0]) or re.fullmatch(r"sid=[0-9a-f]{32}", p, re.I)))     # a short sid is an object
+    return urlunsplit((u.scheme, u.netloc, path, query, ""))
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 
 
@@ -199,13 +225,16 @@ class _Markup(HTMLParser):
         if tag == "link" and (a.get("as") == "script" or a.get("rel", "").lower() == "modulepreload"):
             self.scripts.append(a.get("href", ""))
             return
+        if tag == "img" and self._anchor is not None and a.get("alt"):
+            self._anchor[1] += a["alt"][:200]
         for name, value in a.items():
             value = value.strip()
             call = _HX.fullmatch(name)
             if not value or len(self.links) >= MAX_LINKS:
                 continue
             if name in ("href", "xlink:href") and tag == "a":
-                self._anchor = [value, ""]
+                # An icon link says what it does in an attribute only; "\0" keeps it apart from the text.
+                self._anchor = [value, (a.get("aria-label") or a.get("title", ""))[:200] + "\0"]
                 self.links.append(self._anchor)
             elif name in _URL_ATTRS and tag != "form" or (tag, name) == ("object", "data"):
                 self.links.append([value, ""])
@@ -411,8 +440,8 @@ class _Crawler:
             if len(self.external) < 1000:
                 self.external.add(u.hostname or "")
             return ""
-        url = re.sub(r";jsessionid=[^/?;]*", "", url, flags=re.I)
-        self.note_params(k for k, _ in parse_qsl(u.query, keep_blank_values=True))
+        url = drop_session_id(url)
+        self.note_params(k for k, _ in parse_qsl(urlsplit(url).query, keep_blank_values=True))
         return url
 
     def note_params(self, names) -> None:
@@ -579,8 +608,9 @@ class _Crawler:
         base = surface.effective_base or url
         self.res.comments += len(surface.comments)
         for raw, text in page.links:        # first, so that the same URL without a label is refused too
-            words = _words(text)
-            if len(words) <= 4 and (_bad_words(words, strict=False) or "remove" in words):
+            labels = [(" ".join(label.split()), _words(label)) for label in text.split("\0")]
+            if any(len(words) <= 4 and (_bad_words(words, strict=False) or "remove" in words)
+                   or len(label) <= 40 and _BAD_LABEL.search(label) for label, words in labels):
                 target = self.resolve(raw, base) if not raw.lower().startswith("javascript:") else ""
                 if target:
                     self.refuse(target)
@@ -786,7 +816,8 @@ def summary(res: CrawlResult) -> list:
         if items:
             lines.append(f"{label}: " + ", ".join(items[:20]) + (f" ... ({len(items)})" if len(items) > 20 else ""))
     if res.stopped:
-        lines.append(f"stopped early: {res.stopped}")
+        unread = len({*res.urls} - {p["url"] for p in res.pages} - {*res.js_files})
+        lines.append(f"stopped early: {res.stopped}; {unread} URLs were found but not read")
     return lines
 
 

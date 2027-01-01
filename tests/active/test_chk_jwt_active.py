@@ -247,3 +247,20 @@ def test_parallel_checks_share_one_gate():
             out = list(pool.map(lambda c: list(c().run_request(s, req, base)), CHECKS))
     assert [f.check_id for fs in out for f in fs] == ["jwt.signature_not_verified"]
     assert len(lab.hits) == 2 + 4 + 2
+
+
+@pytest.mark.parametrize("gone", [
+    '{"ok":false,"code":4011,"data":null}', '{"error":{"code":17}}', '{"message":"Your session has ended"}', '{"code":4011,"data":null}'])
+def test_expired_token_refused_with_status_200(gone):
+    """Each kind of refusal has its own body, so the expired token looks "different from no token"."""
+    def me(r):
+        token = r.headers.get("authorization", "").removeprefix("Bearer ")
+        if not token:
+            return 200, JSON, '{"code":4010,"data":null}'
+        try:
+            h, p, s = token.split(".")
+            good = hmac.compare_digest(b64(hmac.new(STRONG, f"{h}.{p}".encode(), hashlib.sha256).digest()), s)
+        except ValueError:
+            good = False
+        return 200, JSON, gone if good else '{"code":4012,"data":null}'
+    assert scan(Lab({"/me": me}), issue(exp=int(time.time()) - 7200)) == []

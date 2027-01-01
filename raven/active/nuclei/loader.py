@@ -341,13 +341,18 @@ class Matcher:
     all: bool = False                # condition: and
     negative: bool = False
     fold: bool = False               # case-insensitive
-    internal: bool = False
+    internal: bool = False           # a condition for later steps, never a result of its own
     name: str = ""
 
     @property
     def status_only(self) -> bool:
-        return self.kind == "status" or (self.kind == "dsl" and set().union(*(e.names for e in self.values))
-                                         <= {"status_code"})
+        return self.kind == "status" or self.kind == "dsl" and all(
+            re.fullmatch(r"status_code(_\d+)?", n) for e in self.values for n in e.names)
+
+    @property
+    def version_only(self) -> bool:
+        """Compares a version number: a distribution may have fixed the flaw without changing it."""
+        return self.kind == "dsl" and any("compare_versions" in e.functions for e in self.values)
 
 
 @dataclass
@@ -374,8 +379,15 @@ class Block:
     redirects: int = 0
     same_host: bool = False
     cookies: bool = True
-    together: bool = False           # matchers look at several responses: evaluate after the last one
+    together: bool = False           # matchers look at several responses (body_1, status_code_2 ...)
     oob: bool = False                # matchers look at out-of-band interactions
+    first_only: bool = False         # stop-at-first-match
+
+    @property
+    def visible(self) -> bool:
+        """Can this block report something, or is it only a condition for the next ones?"""
+        return any(not m.internal for m in self.matchers) if self.matchers else any(
+            not e.internal for e in self.extractors)
 
     def combinations(self):
         """Payload assignments, at most :data:`MAX_COMBINATIONS`."""
@@ -407,13 +419,14 @@ class Template:
     intrusive: str = ""              # why it needs the "intrusive" opt-in, if it does
     state_changing: str = ""         # same for "state_changing"
     uses_oob: bool = False
+    flow: Any = None                 # parse_flow() result; None: every block runs, independent of the others
 
 
 OTHER_PROTOCOLS = ("network", "tcp", "dns", "file", "headless", "code", "javascript", "ssl", "websocket", "whois")
 INTRUSIVE_TAGS = frozenset({"fuzz", "fuzzing", "intrusive", "default-login", "time-based", "time-based-sqli", "smuggling"})
 NEVER_TAGS = frozenset({"dos", "brute-force", "bruteforce", "token-spray", "credential-stuffing", "creds-stuffing"})
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PROPFIND"})
-_TOP_KEYS = frozenset({"id", "info", "http", "requests", "variables", "constants"})
+_TOP_KEYS = frozenset({"id", "info", "http", "requests", "variables", "constants", "flow"})
 _BLOCK_KEYS = frozenset({
     "method", "path", "raw", "headers", "body", "payloads", "attack", "matchers", "matchers-condition", "extractors",
     "redirects", "max-redirects", "host-redirects", "cookie-reuse", "disable-cookie", "req-condition",
@@ -522,7 +535,12 @@ def _extractor(raw: Any) -> Optional[Extractor]:
     elif kind == "kval":
         values = [v.lower().replace("-", "_") for v in _items(raw.get("kval"))]
     elif kind == "json":
-        values = [_json_path(v.strip()) for v in _items(raw.get("json"))]
+        try:
+            values = [_json_path(v.strip()) for v in _items(raw.get("json"))]
+        except Skip:
+            if internal:
+                raise
+            return None
     elif kind == "dsl":
         values = [compile_expr(v) for v in _items(raw.get("dsl"))]
     elif internal:
@@ -599,6 +617,8 @@ def _block(raw: Any, file_dir, root) -> Block:
             parts_of(text)
     matchers = [_matcher(m) for m in raw.get("matchers") or []]
     extractors = [e for e in map(_extractor, raw.get("extractors") or []) if e]
+    if not matchers and raw.get("extractors") and not extractors:
+        raise Skip("json or xpath extractor is not supported")
     hops = 0
     if _flag(raw.get("redirects")) or _flag(raw.get("host-redirects")):
         hops = min(max((_ints(raw.get("max-redirects")) or [MAX_REDIRECTS])[0], 0), MAX_REDIRECTS)
@@ -609,7 +629,7 @@ def _block(raw: Any, file_dir, root) -> Block:
                  not _flag(raw.get("disable-cookie")) and str(raw.get("cookie-reuse", "true")).lower() != "false",
                  len(specs) > 1 and (_flag(raw.get("req-condition")) or any(
                      _INDEXED.fullmatch(n) and n not in own for n in used)),
-                 any(n.startswith("interactsh_") for n in used))
+                 any(n.startswith("interactsh_") for n in used), _flag(raw.get("stop-at-first-match")))
 
 
 def _all_expressions(t: Template):
@@ -625,6 +645,49 @@ def _all_expressions(t: Template):
                 yield from (e for v in op.values for e in parts_of(v))
     for v in t.variables.values():
         yield from parts_of(v)
+
+
+_FLOW = re.compile(r"\s*(?:http\(\s*(\d{1,3})\s*\)|(&&|\|\||[()]))")
+
+
+def parse_flow(text: str, blocks: int) -> Any:
+    """``http(1) && (http(2) || http(3))`` as a nested tuple: a block number, or ("&&" | "||", left, right).
+
+    That chain is the only part of the JavaScript ``flow`` language that is understood; no script is run."""
+    text, tokens, pos = re.sub(r"[\s;]+$", "", text), [], 0
+    while pos < len(text):
+        m = _FLOW.match(text, pos)
+        if not m or len(tokens) > 200:
+            raise Skip("flow needs JavaScript")
+        tokens.append(int(m.group(1)) if m.group(1) else m.group(2))
+        pos = m.end()
+    tokens.append(None)
+
+    def operand():
+        token = tokens.pop(0)
+        if token == "(":
+            inner = chain("||")
+            if tokens.pop(0) != ")":
+                raise Skip("flow needs JavaScript")
+            return inner
+        if not isinstance(token, int):
+            raise Skip("flow needs JavaScript")
+        if not 1 <= token <= blocks:
+            raise Skip("flow names a request that does not exist")
+        return token
+
+    def chain(op):                       # && binds tighter than ||
+        part = operand if op == "&&" else lambda: chain("&&")
+        left = part()
+        while tokens[:1] == [op]:
+            tokens.pop(0)
+            left = (op, left, part())
+        return left
+
+    tree = chain("||")
+    if tokens != [None]:
+        raise Skip("flow needs JavaScript")
+    return tree
 
 
 def _classify_risk(t: Template) -> None:
@@ -650,10 +713,10 @@ def load_template(text: str, path: str = "", root: Optional[Path] = None) -> Tem
         raise Skip("file is too large" if "large" in str(exc) else "invalid YAML") from None
     if not isinstance(doc, dict) or not isinstance(doc.get("info"), dict) or not doc.get("id"):
         raise Skip("not a nuclei template")
-    for key in ("flow", "workflows", "self-contained", *OTHER_PROTOCOLS):
+    for key in ("workflows", "self-contained", *OTHER_PROTOCOLS):
         if doc.get(key) and str(doc[key]).lower() != "false":
             raise Skip(f"{key} protocol" if key in OTHER_PROTOCOLS else f"{key} is not supported")
-    odd = sorted(k for k in set(map(str, doc)) - _TOP_KEYS if k not in ("flow", "workflows", "self-contained"))
+    odd = sorted(k for k in set(map(str, doc)) - _TOP_KEYS if k not in ("workflows", "self-contained"))
     if odd:
         raise Skip(f"option '{odd[0][:30]}' is not supported")
     info = doc["info"]
@@ -679,11 +742,13 @@ def load_template(text: str, path: str = "", root: Optional[Path] = None) -> Tem
                      [_block(b, here, root) for b in blocks], variables, str(info.get("description") or "")[:2000],
                      str(info.get("remediation") or "")[:2000],
                      tuple(r.strip()[:500] for r in _items(info.get("reference")) if r.strip())[:20], cwe, cve, path)
+        if doc.get("flow"):
+            t.flow = parse_flow(str(doc["flow"]), len(t.blocks))
         _classify_risk(t)
     except DslError as exc:
         text = str(exc)
         raise Skip(text if "helper" in text or "regex" in text else f"expression not supported: {text}"[:120]) from None
-    if not any(b.matchers or any(not e.internal for e in b.extractors) for b in t.blocks):
+    if not any(b.visible for b in t.blocks):
         raise Skip("no matcher")
     return t
 

@@ -98,4 +98,6 @@ def test_find_endpoints_same_host_only():
       d='wss://'+window.location.hostname+"/four"; new WebSocket("/five"); e="wss://app.test/${id}"; <script src="/socket.io.js">"""
     got = [re.sub("^https://app.test", "", u) for u in find_endpoints(text, "https://app.test/page")]
     assert got == ["/one", "/three", "/four", "/five", "/socket.io/?EIO=4&transport=websocket"]
+    assert find_endpoints("new WebSocket('ws://app.test/dev')", "https://app.test/") == []       # would send the cookie in clear
+    assert find_endpoints("new WebSocket('ws://app.test/dev')", "http://app.test/") == ["http://app.test/dev"]
     assert find_endpoints("wss://[bad/x " + "wss://" * 50_000, "https://app.test/") == []

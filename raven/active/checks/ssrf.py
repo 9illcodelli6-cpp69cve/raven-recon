@@ -16,8 +16,13 @@ Only the operator's server, the target's own origin and ``.invalid`` are ever na
 addresses and cloud metadata services are deliberately not probed: what the server can reach is
 impact, and testing that is the operator's decision under the programme's rules.
 
+On a page whose content changes by itself (rotating teasers), one match can be chance, so the content
+test is then repeated until chance is ruled out.
+
 Requests per point (only points that look like a URL or host by name or value): oob 2, inband at
-most 6, plus 2 per origin to learn the reference content. oob_headers: 1 per request.
+most 8 (18 to prove a hit on a page that changes by itself), plus 2 per origin to learn the reference
+content. oob_headers: 2 per request; its probe is not sent when a cache ignores the query string,
+because the answer could then be stored for other visitors.
 """
 from __future__ import annotations
 
@@ -29,13 +34,15 @@ from ...analyzers.ssrf_surface import URL_NAME_KEYWORDS
 from ..http import Req
 from ..model import Check, CheckInfo
 from ..registry import register
-from .redirect import cache_busted, name_words, token
+from .redirect import cache_busted, from_cache, name_words, token
 
 _REMEDIATION = ("Fetch only from an allowlist of hosts; resolve the name once, refuse private, loopback and link-local "
                 "addresses, connect to the checked address, and do not follow redirects without checking again.")
 _REFERENCES = (
     "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html",
     "https://portswigger.net/web-security/ssrf")
+
+MIN_MATCHES = 6          # matching texts times repeats wanted on a page that changes by itself
 
 _HOST_WORDS = {"host", "hostname", "domain", "server", "upstream"}
 _URL_VALUE = re.compile(r"(?:https?:)?//[^\s/]", re.I)
@@ -115,8 +122,7 @@ class SsrfInband(Check):
         bad_req = dead()
         bad = ctx.send(bad_req)
         error = fetch_error(bad.body) if bad.ok else ()
-        if error and fetch_error(baseline.body):
-            error = ()
+        failed_before = bool(error and fetch_error(baseline.body))    # a dummy value in the request fails too
         seen = _plain(baseline.body) + " " + _plain(bad.body)
         controls = []
 
@@ -129,9 +135,9 @@ class SsrfInband(Check):
             resp = ctx.send(req)
             controls.append(resp)
             text = _plain(resp.body)
-            needle = next((n for n in needles if n in text), "")
-            if needle:
-                content = (path, needle, req, resp)
+            matched = [n for n in needles if n in text]
+            if matched:
+                content = (path, matched, req, resp)
                 break
 
         # The error must depend on the host: our own URL has to get past that stage.
@@ -143,12 +149,24 @@ class SsrfInband(Check):
             again = ctx.send(dead())
             second = fetch_error(again.body) if again.ok else ()
             error = error if second and second[0] == error[0] else ()
+        if error and failed_before:          # nothing but our own URL ever worked: ask for that twice more
+            tries = [ctx.send(own("")) for _ in range(2)]
+            if not all(r.ok and not fetch_error(r.body) for r in tries):
+                error = ()
 
         if content:
-            path, needle, req, resp = content
-            control = own(token())
-            missing = ctx.send(control)
-            if missing.ok and needle not in _plain(missing.body) and needle in _plain(ctx.send(own(path)).body):
+            path, matched, req, resp = content
+            control, needle = own(token()), matched[0]
+            learned = ctx.baseline(point.request)
+            rounds = -(-MIN_MATCHES // len(matched)) if learned and learned.noisy else 1
+
+            def holds():
+                missing = ctx.send(own(token()))
+                if not missing.ok or any(n in _plain(missing.body) for n in matched):
+                    return False
+                again = _plain(ctx.send(own(path)).body)
+                return all(n in again for n in matched)
+            if all(holds() for _ in range(rounds)):
                 proof = (f"Set to the site's own {'/' + path}, the response contains that resource's text {needle[:100]!r}; "
                          "a random path and the original request do not. Repeated.")
                 proof += (f" A nonexistent host gives {error[1]!r}, so other hosts are not refused." if error else
@@ -161,7 +179,7 @@ class SsrfInband(Check):
         if error:
             yield self.finding(
                 url=point.request.url, point=point, request=bad_req, response=bad, steps=[own("")],
-                severity="medium", confidence="confirmed", title="Server connects to a host taken from the request",
+                severity="medium", confidence="confirmed", title="Server looks up or connects to a host taken from the request",
                 evidence=f"A random .invalid host gives the {error[0]} error {error[1]!r}; the site's own URL does not. "
                          "Repeated with a second host.",
                 detail={"proof": "error", "family": error[0]})
@@ -221,6 +239,8 @@ class SsrfOobHeaders(Check):
     def run_request(self, ctx, req, baseline):
         if req.method not in ("GET", "HEAD"):
             return ()
+        if from_cache(ctx.send(cache_busted(req))):
+            return ()                    # the query is not in the cache key: the answer could reach others
         probe, handles = cache_busted(req), []
         for name, form in FETCHED_HEADERS:
             handle = ctx.oob.new(label=f"{self.info.id} {name}")

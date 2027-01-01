@@ -110,14 +110,14 @@ def test_cl_te_is_confirmed_and_te_cl_probe_is_never_sent(monkeypatch):
     chain = Chain(never, lenient)
     (f,), sent, _ = scan(chain, monkeypatch)
     assert f.confidence == "confirmed" and f.detail["type"] == "CL.TE" and "CL.TE" in f.title
-    assert sent <= 8 and not chain.poisoned
+    assert sent <= 12 and not chain.poisoned
     assert not any(r.endswith(b"0\r\n\r\nX") for r in chain.requests)
 
 
 def test_te_cl_is_confirmed_after_all_cl_te_probes(monkeypatch):
     chain = Chain(lenient, never)
     (f,), sent, _ = scan(chain, monkeypatch)
-    assert f.confidence == "confirmed" and f.detail["type"] == "TE.CL" and sent <= 13 and not chain.poisoned
+    assert f.confidence == "confirmed" and f.detail["type"] == "TE.CL" and sent <= 17 and not chain.poisoned
     kinds = [b"Q" if b"\r\nQ\r\n" in r else b"X" if r.endswith(b"X") else b"" for r in chain.requests]
     assert kinds.count(b"Q") == 6 and max(i for i, k in enumerate(kinds) if k == b"Q") < kinds.index(b"X")
 
@@ -126,7 +126,7 @@ def test_disagreement_on_an_odd_spelling_only(monkeypatch):
     chain = Chain(strict, lenient)                  # front end falls back to Content-Length for odd headers
     (f,), sent, _ = scan(chain, monkeypatch)
     assert f.detail["type"] == "CL.TE" and f.detail["te_header"] != ["Transfer-Encoding: chunked"]
-    assert sent <= 9 and not chain.poisoned
+    assert sent <= 13 and not chain.poisoned
     assert not any(r.endswith(b"0\r\n\r\nX") for r in chain.requests)
 
 

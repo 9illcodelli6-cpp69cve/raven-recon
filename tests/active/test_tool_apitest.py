@@ -85,7 +85,7 @@ def test_auth_not_enforced_confirmed_and_real_ids_used():
     rep = test(users_lab(False), spec({**LIST, **ONE}))
     assert ids(rep) == ["api.auth_not_enforced"] * 2
     f = next(f for f in rep.findings if "{id}" in f.param)
-    assert f.confidence == "confirmed" and f.severity == "medium" and f.url.endswith("/users/41")
+    assert f.confidence == "confirmed" and f.severity == "low" and f.url.endswith("/users/41")
     assert f.detail["credential_ignored"] and "good-token" not in json.dumps(f.to_dict())
     assert {r.url.rsplit("/", 1)[1] for r in rep.seeds} == {"41", "users?limit=1"}
     assert all(not r.header("authorization") for r in rep.seeds)
@@ -96,7 +96,7 @@ def test_personal_data_raises_severity():
     schema = {"type": "object", "properties": {"id": {"type": "integer"}, "name": {"type": "string"}, "email": {"type": "string"}}}
     doc = spec({"/me": {"get": {"responses": ok(schema)}}})
     rep = test(Lab({"/me": lambda r: js(200, who)}), doc)
-    assert [(f.check_id, f.severity) for f in rep.findings] == [("api.auth_not_enforced", "high")]
+    assert [(f.check_id, f.severity) for f in rep.findings] == [("api.auth_not_enforced", "medium")]      # contact data; bank or identity data is high
     assert "alice@" not in rep.findings[0].evidence
 
 

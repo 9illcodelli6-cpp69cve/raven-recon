@@ -8,6 +8,7 @@ comparing only those (the approach used by sqlmap, x8 and Burp's scanner).
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Iterable, Optional
@@ -15,6 +16,7 @@ from typing import Iterable, Optional
 from .http import Resp
 
 MAX_COMPARE = 200_000
+MAX_PAIRS = 20_000              # equal pairs up to which SequenceMatcher stays fast
 _VOLATILE = re.compile(
     r"\b[0-9a-f]{16,}\b|\b[0-9a-f]{8}-[0-9a-f-]{27}\b|\b\d{10,13}\b|"
     r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?(?:\.\d+)?Z?|\b\d\d:\d\d:\d\d\b", re.I)
@@ -39,11 +41,24 @@ def similarity(a: str, b: str) -> float:
         return 1.0
     if not a or not b:
         return 0.0
-    la, lb = lines(a), lines(b)
+    la, lb = lines(a[:MAX_COMPARE]), lines(b[:MAX_COMPARE])
     if len(la) + len(lb) > 8:
-        return SequenceMatcher(None, la[:3000], lb[:3000], autojunk=False).ratio() if len(la) * len(lb) < 400_000 \
+        return _ratio(la, lb) if len(la) * len(lb) < 400_000 \
             else len(set(la) & set(lb)) / max(len(set(la) | set(lb)), 1)
-    return SequenceMatcher(None, a[:4000], b[:4000], autojunk=False).ratio()
+    if len(a) + len(b) <= 800:
+        return _ratio(a, b)
+    return _ratio(*(re.findall(r"\w{1,8}|[^\w\s]", t[:8000]) for t in (a, b)))
+
+
+def _ratio(x, y) -> float:
+    """``SequenceMatcher.ratio``. Its time grows with the cube of repeated items (minutes, with the
+    GIL held, for two pages of plain words), so heavily repeated input is compared by the share
+    of three-item sequences both sides have."""
+    cx, cy = Counter(x), Counter(y)
+    if sum(n * cy[k] for k, n in cx.items()) <= MAX_PAIRS:
+        return SequenceMatcher(None, x, y, autojunk=False).ratio()
+    cx, cy = (Counter(zip(t, t[1:], t[2:])) for t in (x, y))
+    return 2 * (cx & cy).total() / max(cx.total() + cy.total(), 1)
 
 
 @dataclass(frozen=True)

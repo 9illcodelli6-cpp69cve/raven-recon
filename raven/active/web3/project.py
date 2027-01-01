@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from ...analyzers.base import clip
-from ...analyzers.solidity_lint import SolFile, parse_solidity
+from ...analyzers.solidity_lint import SolContract, SolFile, SolStateVar, parse_solidity
 from .syntax import call_args, parse_body
 
 MAX_FILES = 1500
@@ -16,9 +16,9 @@ MAX_FILE_CHARS = 1_500_000
 MAX_TOTAL_CHARS = 24_000_000
 
 _MARKER = re.compile(r"^[ \t]*//+[ \t]*(?:File|Source)[ \t]*:?[ \t]+([^\s,]{1,300}\.sol)\b[^\n]*$", re.M | re.I)
-_SKIP_DIR = re.compile(r"(?:^|/)(?:tests?[-_]?\w*|mocks?|scripts?|out|artifacts|cache|coverage|broadcast|\.[^/]+)/", re.I)
+_SKIP_DIR = re.compile(r"(?:^|/)(?:tests?[-_]?\w*|mocks?|scripts?|certora|echidna|medusa|halmos|kontrol|harness(?:es)?|out|artifacts|cache|coverage|broadcast|\.[^/]+)/", re.I)
 _SKIP_FILE = re.compile(r"(?:\.[ts]\.sol|(?:^|/)Mock[A-Z0-9_]\w*\.sol|(?:Mock|Test|Tester|Harness)\.sol)$")
-_VENDOR = re.compile(r"(?:^|/)node_modules/|^lib/|(?:^|/)(?:@openzeppelin|openzeppelin-\w|@chainlink|@rari-capital|solmate|"
+_VENDOR = re.compile(r"(?:^|/)node_modules/|^lib/|(?:^|/)(?:@openzeppelin|openzeppelin-\w|openzeppelin/|@chainlink|@rari-capital|solmate|"
                      r"solady|forge-std|ds-test|hardhat|@prb|prb-math)", re.I)
 
 
@@ -136,7 +136,7 @@ def read_path(path: str, everything: bool = False) -> tuple:
     missing = set()
     while queue:
         name = queue.pop()
-        for target in re.findall(r"\bimport\b[^;\"']{0,3000}[\"']([^\"'\n]{1,300})[\"']", files[name]):
+        for target in re.findall(r"\bimport\b[^;\"']{0,3000}[\"']([^\"'\n]{1,300}\.sol)[\"']", files[name]):
             cands = [posixpath.normpath(posixpath.join(posixpath.dirname(name), target))] if target[0] == "." else [
                 *(b + target[len(a):] for a, b in maps if target.startswith(a)), target, "node_modules/" + target]
             if target[0] != ".":
@@ -160,23 +160,60 @@ def read_path(path: str, everything: bool = False) -> tuple:
 
 # ── linked project ───────────────────────────────────────────────────────────
 
+_BOUND = re.compile(r"(\^|~|>=|<=|>|<|=)?\s{0,4}v?(\d{1,4})\.(\d{1,4})(?:\.(\d{1,4}))?")
+_OLD = re.compile(r" throw ; | (?:sha3|suicide) \( | block \. blockhash | call \. value \( ")
+
+
+def newest_compiler(pragma: str, tokens: list) -> tuple:
+    """Newest ``(major, minor)`` the pragma admits. Without an upper bound it is a current one, unless the code uses
+    constructs that no current compiler accepts."""
+    tops = []
+    for part in pragma[:300].split("||"):
+        caps = []
+        for op, major, minor, patch in _BOUND.findall(part):
+            v = int(major), int(minor)
+            if op == "<" and not int(patch or 0):
+                v = v[0], v[1] - 1
+            if op not in (">", ">="):
+                caps.append(v)
+        tops.append(min(caps, default=(9, 0)))
+    top = max(tops, default=(9, 0))
+    return (0, 4) if top > (0, 8) and _OLD.search(" ".join(tokens)) else top
+
+
 class Unit:
     """One source file."""
 
     def __init__(self, name: str, sf: SolFile, vendor: bool, skip: bool):
         self.name, self.sf, self.lex, self.vendor, self.skip = name, sf, sf._lex, vendor, skip
+        newest = newest_compiler(sf.solidity_pragma, self.lex.texts)
+        self.wraps, self.legacy = newest < (0, 8), newest < (0, 5)       # arithmetic wraps; 0.4 language rules
         self.imports: list = []
         self.contracts: list = []
         self.structs: dict = {}
-        self.enums: set = set()
+        self.enums: dict = {}                   # name -> first member (value zero)
+        self.borrowed: set = set()             # functions this file runs by delegatecall: x.delegatecall(abi.encodeCall(I.f, ...))
+        self.value_types: dict = {}            # type Id is bytes32
         self.data_types: set = set()           # type names used with a data location: structs, not contracts
         x, m, kinds = self.lex.texts, self.lex.match, self.lex.kinds
+        loose = []                             # file-level constants
+        i = 0
+        while i < self.lex.count:
+            if x[i] == "constant" and kinds[i + 1] == "i" and x[i + 2] == "=":
+                line, col = self.lex.line_col(i + 1)
+                loose.append(SolStateVar(name=x[i + 1], type=x[i - 1], visibility="internal", mutability="constant", has_initializer=True, line=line, col=col, token=i + 1))
+            i = m[i] + 1 if m[i] > i else i + 1
+        self.constants = Contract(SolContract(name="", kind="library", state_vars=loose), self)
         for i, t in enumerate(x[:self.lex.count]):
             if t in ("memory", "calldata", "storage") and kinds[i - 1] == "i":
                 self.data_types.add(x[i - 1])
+            if t == "delegatecall" and x[i + 1] == "(":
+                self.borrowed |= {x[j + 2] for j in range(i + 2, min(m[i + 1], i + 40)) if x[j + 1] == "." and (x[j - 2:j] == ["encodeCall", "("] or x[j + 3:j + 5] == [".", "selector"])}
+            if t == "type" and x[i + 2] == "is" and x[i + 4] == ";":
+                self.value_types[x[i + 1]] = x[i + 3]
             if t in ("struct", "enum") and kinds[i + 1] == "i" and x[i + 2] == "{" and m[i + 2] > i:
                 if t == "enum":
-                    self.enums.add(x[i + 1])
+                    self.enums[x[i + 1]] = x[i + 3]
                 else:
                     self.structs.setdefault(x[i + 1], self._fields(i + 3, m[i + 2]))
 
@@ -252,6 +289,8 @@ class Project:
         for c in self.contracts():
             c.linear = self._linearise(c, done, 0)
         self.children = {id(b) for c in self.contracts() for b in c.linear[1:]}
+        self.value_types = {k: v for u in self.units.values() for k, v in u.value_types.items()}
+        self.borrowed = {name for u in self.units.values() for name in u.borrowed}
         self.free = {f.name: (u, f) for u in self.units.values() for f in u.sf.free_functions}
 
     def contracts(self) -> list:
@@ -296,6 +335,14 @@ class Project:
             return rows[0]
         order = self._scope(unit)
         return min(rows, key=lambda c: order.get(c.unit.name, 10 ** 6))
+
+    def constant(self, name: str, unit: Unit):
+        """``(variable, holder)`` of a file-level constant as seen from ``unit``."""
+        hits = [(v, u.constants) for u in self.units.values() for v in u.constants.sol.state_vars if v.name == name]
+        if len(hits) > 1:
+            order = self._scope(unit)
+            return min(hits, key=lambda h: order.get(h[1].unit.name, 10 ** 6))
+        return hits[0] if hits else None
 
     def struct(self, name: str, unit: Unit) -> dict:
         name = name.rpartition(".")[2]

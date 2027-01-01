@@ -56,7 +56,8 @@ def find_endpoints(text: str, page_url: str) -> list:
     out = []
     for url in dict.fromkeys(found):
         try:
-            same = urlsplit(url).hostname == page.hostname
+            # ws:// on an https page is mixed content: browsers refuse it, and it would send the cookie in clear.
+            same = urlsplit(url).hostname == page.hostname and not (page.scheme == "https" and url.startswith("http:"))
         except ValueError:
             continue
         if same and "${" not in url:

@@ -15,14 +15,17 @@ How it decides
   like the results, those results are dropped; after three such rounds the directory is left.
 * Every result (the first 80) gets one control request: the same name plus random letters. If that
   looks the same, either every name does by now and the result is dropped, or it is kept and marked
-  ``prefix_rule``: the server matches the start of the name.
+  ``prefix_rule``: the server matches the start of the name. A 403 gets a second control, the same
+  name inside a directory that does not exist: refused there too, it is a firewall rule on the name
+  (``name_rule``), not a sign of a file.
+* Names that differ only in upper/lower case and get the same page are listed once.
 * API mode also reads "method not allowed", "sign in first", "bad input" and a *different* 404 as
   signs of a route, then sends OPTIONS to names that GET did not find. Only GET, HEAD and OPTIONS
   are ever sent. Names that suggest an action (logout, delete ...) are skipped and listed.
 * Archives and database dumps are checked with HEAD, so their content is never downloaded.
 
 Cost: at most ``max_requests`` (default 1500) and never more than the session budget; typically one
-request per name, 2-3 per learned kind of name, 1 per result, one request at a time.
+request per name, 2-3 per learned kind of name, 1 or 2 per result, one request at a time.
 Results are data, not findings. A page that is byte-for-byte the "not found" page is not seen.
 """
 from __future__ import annotations
@@ -377,6 +380,8 @@ class Discovery:
         self.extra_paths: list = []                  # absolute paths named in robots.txt
         self.patterns: dict = {}                     # (method, directory, shape) -> [Pattern]
         self.found: dict = {}
+        self.by_case: dict = {}                      # lower-case path -> Page of the first result
+        self.ignores_case = False
         self.wildcards: list = []
         self.asked: set = set()
         self.queue: deque = deque()
@@ -481,7 +486,7 @@ class Discovery:
                "content_type": resp.content_type, "size": page.size, "words": len(text.split()),
                "lines": text.count("\n") + bool(text), "title": title_of(resp),
                "redirect": clean(redact(resp.header("location")), 300), "allow": clean(resp.header("allow"), 120),
-               "reason": self.reason(resp, method), "prefix_rule": False, "directory": False}
+               "reason": self.reason(resp, method), "prefix_rule": False, "name_rule": False, "directory": False}
         if self.home.ok and method == "GET" and resp.status == self.home.status and text and text == self.home.body:
             hit["reason"] = "same page as the start URL"
         if self.controls < MAX_CONTROLS:
@@ -492,9 +497,19 @@ class Discovery:
             # The name does not matter: does *any* name get this answer by now?
             if hit["prefix_rule"] and self.looks_random_now(page):
                 return
+            if resp.status in (403, 406) and not hit["prefix_rule"]:
+                parent, _, name = path.rstrip("/").rpartition("/")
+                other = f"{parent}/{_rand(9)}/{name}"
+                reply = self.ask(other, method)
+                # The same name without the directory: some gateways refuse everything below an unknown one.
+                if reply.ok and Pattern(page).matches(Page(reply, other, method)):
+                    other = f"{parent}/{_rand(9)}/{_rand(7)}"
+                    hit["name_rule"] = not Pattern(page).matches(Page(self.ask(other, method), other, method))
+                    if hit["name_rule"]:
+                        hit["reason"] = "refused by its name everywhere: a firewall rule, no proof that it exists"
         to_self = 300 <= resp.status < 400 and _target(
             hit["url"], resp.header("location")) == (self.origin, path.lower() + "/")
-        hit["directory"] = not hit["prefix_rule"] and (
+        hit["directory"] = not hit["prefix_rule"] and not hit["name_rule"] and (
             to_self or path.endswith("/") or (shape_of(path) == "word" and resp.status in (200, 204, 401, 403, 405)))
         self.found[path] = hit
         d.hits.append(hit)
@@ -530,12 +545,32 @@ class Discovery:
         ext = shape_of(path)[4:]
         page = self.fetch(path, "HEAD" if ext in HEAD_ONLY else "GET")
         if page.resp.ok and (self.api or page.resp.status not in NOT_FOUND) and not self.is_noise(page):
+            if self.same_but_case(d, page):
+                return
             self.record(d, page)
             self.learn_page(page.resp, self.origin + path)
         elif page.resp.ok and self.api and page.method == "GET" and self.options_useful(d):
             page = self.fetch(path, "OPTIONS")
             if page.resp.ok and page.resp.status not in NOT_FOUND and not self.is_noise(page):
                 self.record(d, page)
+
+    def same_but_case(self, d: Directory, page: Page) -> bool:
+        """/Admin after /admin with the same answer, or a redirect that only changes the case."""
+        low = page.path.lower()
+        if 300 <= page.resp.status < 400:
+            try:
+                to = urlsplit(urljoin(self.origin + page.path, page.resp.header("location")))
+            except ValueError:
+                return False
+            if f"{to.scheme}://{to.netloc}".lower() != self.origin or to.path == page.path or to.path.lower() != low:
+                return False
+            self.ignores_case = True
+            self.probe(d, to.path)
+            return True
+        first = self.by_case.setdefault(low, page)
+        same = first.path != page.path and first.kind == page.kind and first.lines == page.lines
+        self.ignores_case |= same
+        return same
 
     def fetch(self, path: str, method: str) -> Page:
         return Page(self.ask(path, method), path, method)
@@ -692,6 +727,8 @@ def _line(hit: dict) -> str:
         parts.append("allow: " + hit["allow"])
     if hit["reason"].startswith(("same page", "different")):
         parts.append("(" + hit["reason"] + ")")
+    if hit["name_rule"]:
+        parts.append("(" + hit["reason"] + ")")
     if hit["prefix_rule"]:
         parts.append("(any name starting like this)")
     return " ".join(parts)
@@ -714,6 +751,8 @@ def summarise(run: Discovery) -> ToolResult:
            if method == "GET" and parent == run.base for p in ps if p.status not in NOT_FOUND}
     if odd:
         lines.append("names that do not exist are answered here with: " + ", ".join(sorted(odd)[:5]))
+    if run.ignores_case:
+        lines.append("upper and lower case are the same to this server: each page is listed once")
     lines += [f"left out {w['directory']}: {w['reason']}" for w in run.wildcards]
     if run.stopped:
         waiting = max(len(run.queue) - 1, 0)
@@ -745,4 +784,5 @@ def run(session, params: dict) -> ToolResult:
     job = Discovery(session, params["url"], words, extensions=parse_extensions(params.get("extensions") or ""),
                     depth=params.get("depth") or 1, api=api, use_page_words=params.get("use_page_words") is not False,
                     max_requests=params.get("max_requests") or 1500)
+    session.partial = lambda: summarise(job)
     return summarise(job.run())

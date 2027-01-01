@@ -24,7 +24,7 @@ from ...analyzers.redirects import parse_location
 from ..http import Resp
 from ..model import Check, CheckInfo
 from ..registry import register
-from .redirect import MAX_HTML, REDIRECT_STATUSES, cache_busted, parse_page, refresh_url, token
+from .redirect import MAX_HTML, REDIRECT_STATUSES, cache_busted, from_cache, parse_page, refresh_url, token
 
 # (label, for InsertionPoint.build, already encoded for a URL path)
 BREAKS = (("CR LF", "\r\n", "%0d%0a"), ("LF", "\n", "%0a"), ("U+560D U+560A", "\u560d\u560a", "%E5%98%8D%E5%98%8A"),
@@ -117,11 +117,6 @@ def host_uses(url: str, resp: Resp, host: str) -> list:
     return [(where, v) for where, v in found if v and host in v.lower() and parse_location(url, v).host == host]
 
 
-def _from_cache(resp: Resp) -> bool:
-    marks = " ".join(resp.header(h) for h in ("x-cache", "cf-cache-status", "x-cache-status", "x-proxy-cache", "x-varnish-cache"))
-    return bool(re.search(r"(?<![a-z])hit(?![a-z])", marks, re.I)) or resp.header("age").strip().strip("0").isdigit()
-
-
 @register
 class HostReflection(Check):
     info = CheckInfo(
@@ -137,7 +132,7 @@ class HostReflection(Check):
         if req.method != "GET":
             return
         first = ctx.send(cache_busted(req))
-        if not first.ok or _from_cache(first):
+        if not first.ok or from_cache(first):
             return                                   # a never-seen URL served from cache: the query is not in the key
         # All headers at once, each with its own host: the host that comes back names the header.
         probe, resp, hits = self._send(ctx, req, OVERRIDES)

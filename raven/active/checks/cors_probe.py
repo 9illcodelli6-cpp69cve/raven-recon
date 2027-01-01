@@ -8,15 +8,18 @@ Severity follows impact, not the header alone:
 
 * credentials allowed and the page shows the session something an anonymous visitor does not see: high
 * credentials allowed, no session supplied, so sensitivity is unknown: medium
-* credentials allowed but the page is public, or the session is a token the browser never
-  attaches by itself (bearer, API key): low
-* no credentials: info. ``Access-Control-Allow-Origin: *`` is never reported.
+* credentials allowed but the page is public (also a static file, or a redirect or error page), or the
+  session is a token the browser never attaches by itself (bearer, API key): low
+* no credentials: not reported. Like ``Access-Control-Allow-Origin: *`` it only opens what anyone
+  can fetch directly.
 
 Every GET probe carries a throw-away query parameter, so neither a cached answer misleads us
-nor does our origin end up in a cache entry that real visitors use. For a request that may
-change data only its ``OPTIONS`` preflight is sent, never the request itself.
+nor does our origin end up in a cache entry that real visitors use; when a cache visibly ignores
+the query string the check stops. For a request that may change data only its ``OPTIONS`` preflight
+is sent, never the request itself.
 
-Cost: 1 request on a ``*`` or unreachable endpoint, 7 without a finding, 9 worst case.
+Cost: 1 request on a ``*`` or unreachable endpoint, 7 without a finding, 9 worst case (1 more when
+the page comes from a cache).
 Not reported: trust in any subdomain of the target (usually intended).
 """
 from __future__ import annotations
@@ -29,6 +32,7 @@ from ..compare import Baseline, lines as _lines, normalise
 from ..http import CREDENTIAL_HEADERS, Req, Resp
 from ..model import Check, CheckInfo
 from ..registry import register
+from .redirect import from_cache
 
 SESSION_HEADERS = CREDENTIAL_HEADERS - {"x-csrf-token", "x-xsrf-token"}
 
@@ -79,6 +83,7 @@ _WHAT = {
     "unescaped-dot": "an unescaped dot in the allowlist pattern matches any character",
     "http-downgrade": "the plaintext http origin of an https site is trusted",
 }
+_PUBLIC_TYPE = ("text/css", "application/javascript", "text/javascript", "application/wasm", "image/", "font/", "video/", "audio/")
 _LOWER = {"high": "medium", "medium": "low", "low": "info"}
 
 
@@ -111,9 +116,10 @@ class CorsMisconfig(Check):
             resp = ctx.send(probe)
         return (probe, resp, *_policy(resp))
 
-    def _impact(self, ctx, req: Req, creds: bool) -> tuple:
-        if not creds:
-            return "info", "credentials are not allowed, so only content that is public anyway can be read"
+    def _impact(self, ctx, req: Req, seen: Resp) -> tuple:
+        if not req.state_changing and (seen.content_type.startswith(_PUBLIC_TYPE)
+                                       or not (200 <= seen.status < 300 or seen.status in (401, 403))):
+            return "low", "credentials are allowed but this answer holds no visitor data (static file, redirect or error)"
         session = session_headers(ctx, req)
         if not session or req.state_changing:
             return "medium", "credentials are allowed; whether the response is sensitive was not tested"
@@ -127,6 +133,9 @@ class CorsMisconfig(Check):
         return "low", "credentials are allowed, but the session is a token that browsers do not attach by themselves"
 
     def run_request(self, ctx, req, baseline):
+        learned = None if req.state_changing else ctx.baseline(req)
+        if learned and any(map(from_cache, learned.samples)) and from_cache(ctx.send(add_query(req, f"rvncb={tag()}"))):
+            return                                     # the query is not in the cache key
         control = f"https://{tag()}.attacker.example"
         probes = [("arbitrary-origin", control)]
         probes += [(p["id"], p["origin"]) for p in plan_cors_probes(req.url)
@@ -138,22 +147,18 @@ class CorsMisconfig(Check):
                 unrelated = (allow, creds)
                 if allow == "*" or not resp.ok:
                     return
-            if allow.lower() != origin.lower():
-                continue
-            if creds == "true":                        # the specification wants exactly this spelling
-                best = (kind, origin, True)
+            if allow.lower() == origin.lower() and creds == "true":     # exactly this spelling counts
+                best = (kind, origin)
                 break
-            if best is None and kind != "http-downgrade":
-                best = (kind, origin, False)
         if best is None:
             return
-        kind, origin, creds = best
+        kind, origin = best
         if kind == "arbitrary-origin":                 # a second unrelated name rules out a fixed value
             origin = f"https://{tag()}.attacker.example"
         sent, resp, allow, again = self._ask(ctx, req, origin)
-        if allow.lower() != origin.lower() or (again == "true") != creds:
+        if allow.lower() != origin.lower() or again != "true":
             return
-        severity, why = self._impact(ctx, req, creds)
+        severity, why = self._impact(ctx, req, resp)
         if kind == "http-downgrade":
             severity = _LOWER[severity]
         against = "a second random origin is echoed as well" if kind == "arbitrary-origin" else \
@@ -162,8 +167,8 @@ class CorsMisconfig(Check):
             url=req.url, severity=severity, confidence="confirmed", request=sent, response=resp,
             title=f"CORS: {_WHAT[kind]}", param="Origin", point_kind="header",
             evidence=f"Origin: {origin} -> Access-Control-Allow-Origin: {allow}, "
-                     f"Access-Control-Allow-Credentials: {again[:20] or '(none)'}; repeated; {against}; {why}",
+                     f"Access-Control-Allow-Credentials: true; repeated; {against}; {why}",
             description="A page on such an origin can read this response in a visitor's browser. With cookies this "
                         "also depends on their SameSite attribute, which is not visible here."
                         + (" Measured on the OPTIONS preflight; the request itself was not sent." if req.state_changing else ""),
-            detail={"bypass": kind, "origin": origin, "credentials": creds})
+            detail={"bypass": kind, "origin": origin, "credentials": True})

@@ -1,8 +1,8 @@
 """Scoped raw HTTP/1.1 sender for what an HTTP library cannot express.
 
-Three callers need control over bytes or timing: request-framing probes, last-byte
-synchronised races and WebSocket handshakes. This is the only module of the active engine
-that opens its own sockets to a target, so it repeats every guarantee of the normal path
+Request-framing probes, last-byte synchronised races, WebSocket handshakes and the ``ports`` and
+``tls`` tools need control over bytes or timing. This is the only module of the active engine
+that connects to a target itself (the two tools use its connections), so it repeats every guarantee of the normal path
 (``raven.sec_ai.cli.make_sender`` behind ``raven.active.http.Client``):
 
 * canonical URL, checked against the scope *and* the client's own scope test,
@@ -16,7 +16,8 @@ that opens its own sockets to a target, so it repeats every guarantee of the nor
 
 ``build`` drops headers that contain CR, LF or NUL. ``exchange`` accepts hand-built bytes,
 but only with an origin-form target and a single ``Host`` that names the URL's own
-authority, so it cannot address another virtual host behind the same address.
+authority, and nothing after the head that looks like a second request, so it can neither address
+another virtual host behind the same address nor slip requests past the budget.
 """
 from __future__ import annotations
 
@@ -34,6 +35,7 @@ from typing import Iterable, Optional
 from urllib.parse import urlsplit
 
 from ..scope import canonical_url
+from ..sec_ai.cli import _public
 from .http import Client, Req, Resp, StopScan
 
 MAX_RACE = 30
@@ -226,7 +228,7 @@ class RawSender:
             ips.append(getattr(ip, "ipv4_mapped", None) or ip)
         if not ips:
             raise _Refused("DNS: no address", blocked=False)
-        if not self._private and any(not ip.is_global for ip in ips):
+        if not self._private and not all(_public(ip) for ip in ips):
             raise _Refused("resolves to a non-public address (use --allow-private for a local lab)")
         return _Target(url, u.scheme, u.hostname, port, u.netloc, (u.path or "/") + (f"?{u.query}" if u.query else ""),
                        str(ips[0]))
@@ -415,11 +417,16 @@ def _check_head(data: bytes, authority: str) -> str:
     """Method of hand-built bytes, after checking that they address ``authority`` only."""
     if len(data) > MAX_REQUEST:
         raise _Refused("request too large")
-    lines = re.split(rb"\r?\n", data.partition(b"\r\n\r\n")[0])
+    top, _, rest = bytes(data).partition(b"\r\n\r\n")
+    lines = re.split(rb"\r?\n", top)
     start = re.fullmatch(rb"([A-Z]{3,20}) /[^\s]* HTTP/1\.[01]", lines[0])
     hosts = [v.strip().lower() for n, _, v in (ln.partition(b":") for ln in lines[1:]) if n.strip().lower() == b"host"]
     if not start or hosts != [authority.lower().encode()]:
         raise _Refused("raw request must use an origin-form target and one Host header for the URL's own authority")
+    if b"" in lines or re.search(rb"\r(?!\n)|\0", top):
+        raise _Refused("raw request has an empty line, a bare CR or a NUL in its head")
+    if re.search(rb"[ \t]HTTP/\d", rest):
+        raise _Refused("raw request contains a second request")
     return start.group(1).decode()
 
 

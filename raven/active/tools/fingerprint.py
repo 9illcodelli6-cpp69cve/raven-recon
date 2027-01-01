@@ -35,6 +35,7 @@ from ...scope import canonical_url
 from .. import registry
 from ..compare import normalise
 from ..http import Req, Resp
+from ..nuclei.dsl import mmh3
 from ..session import Param, ToolResult
 
 NAME = "fingerprint"
@@ -46,29 +47,9 @@ MAX_URLS = 500
 # ── favicon hash ─────────────────────────────────────────────────────────────
 
 
-def murmur3_32(data: bytes, seed: int = 0) -> int:
-    """MurmurHash3 x86 32-bit (public domain algorithm by Austin Appleby), unsigned."""
-    mask = 0xFFFFFFFF
-
-    def mix(k):
-        k = k * 0xCC9E2D51 & mask
-        return ((k << 15 | k >> 17) & mask) * 0x1B873593 & mask
-    h, whole = seed & mask, len(data) & ~3
-    for i in range(0, whole, 4):
-        h ^= mix(int.from_bytes(data[i:i + 4], "little"))
-        h = ((h << 13 | h >> 19) & mask) * 5 + 0xE6546B64 & mask
-    if whole < len(data):
-        h ^= mix(int.from_bytes(data[whole:], "little"))
-    h ^= len(data)
-    h = (h ^ h >> 16) * 0x85EBCA6B & mask
-    h = (h ^ h >> 13) * 0xC2B2AE35 & mask
-    return h ^ h >> 16
-
-
 def favicon_hash(icon: bytes) -> int:
     """Shodan's favicon number: signed murmur3 of the icon's base64 text, line breaks included."""
-    h = murmur3_32(base64.encodebytes(icon))
-    return h - (1 << 32) if h >> 31 else h
+    return mmh3(base64.encodebytes(icon))
 
 
 class _Icons(HTMLParser):
@@ -147,7 +128,7 @@ HINTS = (
      ("exposure", "access.bypass_403"), ("discover",), ("cms",)),
     (("PHP",),
      "file inclusion, left-over files and debug pages",
-     ("lfi", "file", "exposure", "sqli"), ("params",), ("php",)),
+     ("file", "exposure", "sqli"), ("params",), ("php",)),
     (("Laravel", "Laravel Ignition", "Symfony", "Symfony Profiler", "Whoops", "Yii", "CodeIgniter"),
      "debug mode, .env and profiler",
      ("exposure",), ("discover",), ("debug", "config")),
@@ -156,10 +137,10 @@ HINTS = (
      ("exposure", "ssti", "access.bypass_403"), ("discover",), ("springboot", "actuator")),
     (("Java", "Apache Tomcat", "JavaServer Faces", "Oracle WebLogic", "WildFly", "Jetty"),
      "path normalisation between proxy and application, consoles, XML input",
-     ("access.bypass_403", "lfi.normalisation", "xxe"), ("discover",), ("java", "tomcat")),
+     ("access.bypass_403", "lfi.normalisation", "xml"), ("discover",), ("java", "tomcat")),
     (("ASP.NET", "ASP.NET MVC", "Microsoft IIS", "Telerik UI for ASP.NET AJAX"),
      "trace and error pages, backup files, XML input",
-     ("exposure", "xxe", "sqli"), ("discover",), ("iis", "aspnet")),
+     ("exposure", "xml", "sqli"), ("discover",), ("iis", "aspnet")),
     (("Node.js", "Express"),
      "operator injection and prototype pollution in JSON input",
      ("nosqli", "sspp.json"), ("params", "apitest"), ("nodejs",)),

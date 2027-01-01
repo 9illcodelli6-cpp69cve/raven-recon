@@ -8,6 +8,10 @@ stay harmless if the value lands in an INSERT, UPDATE or DELETE:
   too, because MySQL reads it as OR.
 * **No comment.** ``-- `` or ``#`` can cut off the rest of a WHERE clause (``UPDATE t SET a='x'-- WHERE
   id=3`` hits the whole table). Payloads close with the application's own quote instead.
+* **No wildcard in front of a write.** ``alice%`` in ``DELETE ... WHERE name LIKE 'alice'`` matches more rows, so
+  the LIKE contexts are used only on requests that read (``may_widen``).
+* **The value stays in front** (``7-0``, never ``18-11``): MySQL, PHP and parseInt read the leading number, and
+  another number there would address another record.
 * **Sleeps sit in an uncorrelated sub-query**, so they run once and not once per row.
 * The only stacked statement (SQL Server has no sleep *expression*) is preceded by a hint that
   only T-SQL parses, and T-SQL rejects a whole batch when the remainder does not parse.
@@ -15,24 +19,26 @@ stay harmless if the value lands in an INSERT, UPDATE or DELETE:
 Uppercase ``AND`` is deliberate: XPath, which shares the quoting, accepts only lowercase.
 
 Requests per insertion point without a finding (baselines are shared by all points of a request):
-error 1, boolean usually 1-6 and at most 11, time at most 11. A hit adds at most 6, 17 and 6.
+error 1, boolean usually 1-9 and at most 16, time at most 11. A hit adds at most 6, 18 and 6. A page that answers
+at random can cost the boolean check up to 27.
 SQLite has no sleep, so only the error and boolean checks cover it. Not covered: second-order
 injection, and blind injection where the page looks the same for every condition.
 """
 from __future__ import annotations
 
 import html
+import itertools
 import json
 import re
 import secrets
 import statistics
 from dataclasses import replace
 from typing import NamedTuple, Optional
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, urlsplit
 
 from ...analyzers.error_leak import scan_errors
-from ..compare import Baseline, lines as _lines, normalise
-from ..http import Resp
+from ..compare import MAX_COMPARE, Baseline, lines as _lines, normalise
+from ..http import Req, Resp
 from ..model import Check, CheckInfo
 from ..registry import register
 
@@ -43,13 +49,23 @@ REFERENCES = (
 )
 REMEDIATION = ("Pass the value as a bound parameter of a prepared statement. Identifiers and sort directions "
                "cannot be bound: map them through an allow-list.")
-_INT = re.compile(r"-?\d{1,15}")
+_NUMBER = re.compile(r"-?\d{1,15}(?:\.\d{1,6})?")
+_NUMBERS = re.compile(r"\d{1,15}(?:,\d{1,15}){1,50}")
+_READS = re.compile(r"log-?in|sign-?in|auth|session|search|query|find|filter|lookup", re.I)
+_WRITES = re.compile(r"delete|remove|destroy|reset|forgot|update|\bedit|regist|sign-?up|unsubscribe", re.I)
 _IDENT = re.compile(r"[A-Za-z_]\w{0,63}(?:\.\w{1,64})?")
 
 
 def rnd() -> int:
     """Four random digits: short, and unlikely to occur in the page or its data."""
     return secrets.randbelow(9000) + 1000
+
+
+def may_widen(req: Req) -> bool:
+    """Whether a payload may match more records than the original value: only where the request just reads."""
+    path = urlsplit(req.url).path
+    return not _WRITES.search(path) and (
+        not req.state_changing or (req.method == "POST" and bool(_READS.search(path))))
 
 
 # ── comparing pages (also used by nosqli) ────────────────────────────────────
@@ -63,7 +79,12 @@ _ENCODINGS = (
 
 def unreflect(text: str, payload: str, value: str) -> str:
     """Undo plain and encoded echoes of ``payload``, so an echoing page reads as with ``value``."""
-    pairs = {enc(payload): enc(value) for enc in _ENCODINGS}
+    pairs: dict = {}
+    for enc in _ENCODINGS:
+        pairs.setdefault(enc(payload), enc(value))
+    for case, enc in itertools.product((str.lower, str.upper), _ENCODINGS):
+        pairs.setdefault(case(enc(payload)), case(enc(value)))
+        pairs.setdefault(enc(case(payload)), enc(case(value)))
     for sent in sorted(pairs, key=len, reverse=True):
         text = text.replace(sent, pairs[sent])
     return text
@@ -92,11 +113,14 @@ class Differ:
         return self.clean(self.ctx.send(self.point.build(payload)), payload)
 
     def same(self, resp: Resp, ordered: bool = False) -> bool:
-        # Stricter than the Baseline default: one missing row in a long list must count.
-        if not self.base.same(resp, threshold=0.99):
+        # Stricter than the Baseline ratio: on a long page a single line (a row, a counter) must count.
+        if not self.base.same(resp, threshold=0.9):
             return False
-        return not ordered or self.base.order == [
-            ln for ln in _lines(normalise(resp.body)) if ln in self.base.stable]
+        got, stable = _lines(normalise(resp.body)), self.base.stable
+        changed = stable.difference(got) | (set() if self.base.noisy else set(got) - stable)
+        if changed and len(resp.body) > MAX_COMPARE:
+            changed -= {*got[-1:], *self.base.order[-1:]}             # cut in the middle of a line
+        return not changed and (not ordered or self.base.order == [ln for ln in got if ln in stable])
 
 
 class Proof(NamedTuple):
@@ -106,8 +130,12 @@ class Proof(NamedTuple):
     why: str
 
 
+class Unstable(Exception):
+    """The page followed the condition for a while and then did not: it changes by itself."""
+
+
 def prove(differ: Differ, render, *, ordered: bool = False, cond: str = "{}={}") -> Optional[Proof]:
-    """Six true/false pairs with fresh numbers; None as soon as one disagrees.
+    """Six true/false pairs with fresh numbers; None when the first ones disagree, ``Unstable`` later on.
 
     True must give the original page and false must not. The order is not periodic, so a load
     balancer alternating between two slightly different servers cannot imitate it.
@@ -119,11 +147,13 @@ def prove(differ: Differ, render, *, ordered: bool = False, cond: str = "{}={}")
         payload = render(cond.format(a, b))
         resp = differ.get(payload)
         if not resp.ok or resp.status == 429 or differ.same(resp, ordered) is not want:
+            if len(shown) == 2:
+                raise Unstable
             return None
         shown.setdefault(want, (payload, resp))
     if not differ.same(differ.ctx.send(differ.point.request), ordered):
-        return None                                   # the page itself moved meanwhile
-    diff = differ.base.differs(shown[False][1], threshold=0.99)
+        raise Unstable
+    diff = differ.base.differs(shown[False][1], threshold=1)
     return Proof(shown[True][0], shown[False][0], shown[False][1],
                  f"{diff.reason} {diff.detail}" if diff else "order of the rows")
 
@@ -142,16 +172,24 @@ class Context(NamedTuple):
 
 
 NUMERIC = Context("numeric", "{v} AND {c}")
-NUMERIC_PAREN = Context("numeric in parentheses", "{v}) AND ({c}")
+NUMERIC_CASE = Context("numeric expression", "(CASE WHEN {c} THEN {v} END)")     # in a list, a function, brackets
+NUMERIC_LIST = Context("numeric list", "{v}) AND ({c}")
 SINGLE = Context("single-quoted string", "{v}' AND {c} AND '5'='5")
 LIKE = Context("LIKE pattern", "{v}%' AND {c} AND '5' LIKE '5")
+LIKE_PAREN = Context("LIKE pattern in parentheses", "{v}%') AND {c} AND ('5' LIKE '5")
 SINGLE_PAREN = Context("single-quoted string in parentheses", "{v}') AND {c} AND ('5'='5")
 DOUBLE = Context("double-quoted string", '{v}" AND {c} AND "5"="5')
 ORDER_BY = Context("ORDER BY expression", "(CASE WHEN {c} THEN {v} END)", ordered=True)
 
 
-def sql_contexts(value: str) -> list:
-    return [SINGLE, LIKE, SINGLE_PAREN, DOUBLE] + ([ORDER_BY] if _IDENT.fullmatch(value) else [])
+def numeric_contexts(value: str) -> list:
+    return [NUMERIC, NUMERIC_CASE] if _NUMBER.fullmatch(value) else [NUMERIC_LIST] if _NUMBERS.fullmatch(value) else []
+
+
+def sql_contexts(value: str, widen: bool = True) -> list:
+    """Contexts to try; ``widen=False`` leaves out those that add a wildcard."""
+    return [c for c in (SINGLE, LIKE, SINGLE_PAREN, LIKE_PAREN, DOUBLE) if widen or "%" not in c.template] + (
+        [ORDER_BY] if _IDENT.fullmatch(value) else [])
 
 
 # ── sqli.error ───────────────────────────────────────────────────────────────
@@ -165,7 +203,8 @@ _SYNTAX = tuple((name, re.compile(rx, re.I)) for name, rx in (
     ("Microsoft SQL Server", r"Unclosed quotation mark (?:after|before) the character string|Incorrect syntax near"),
     ("Oracle", r"ORA-(?:00907|00911|00921|00923|00933|00936|01740|01756)\b|quoted string not properly terminated"
                r"|SQL command not properly ended"),
-    ("SQLite", r'near "[^"\n]{1,80}": syntax error|unrecognized token: "|incomplete input\b'),
+    ("SQLite", r'near "[^"\n]{1,80}": syntax error|unrecognized token: "'
+               r'|(?:sqlite\w*|OperationalError|SQL logic error|General error: 1)\W[^\n]{0,40}?incomplete input\b'),
 ))
 _SQL_TECH = {"MySQL", "PostgreSQL", "Microsoft SQL Server", "Oracle", "SQLite", "SQL"}
 # Query languages inside a bound value (full-text search, JSON path), and data errors.
@@ -181,7 +220,7 @@ class DbError(NamedTuple):
 
 def db_error(resp: Resp) -> Optional[DbError]:
     """SQL error text in a response; a parse error is preferred over a general driver/ORM error."""
-    body = html.unescape(resp.body[:200_000])
+    body = html.unescape(resp.body[:200_000]).replace("\\u0022", '"').replace("\\u0027", "'").replace('\\"', '"')
     for dbms, rx in _SYNTAX:
         m = rx.search(body)
         if m:
@@ -213,8 +252,10 @@ class SqlError(Check):
         if err is None or db_error(baseline):
             return
 
-        def fails(req) -> bool:
-            e = db_error(ctx.send(req))
+        def fails(ending) -> bool:
+            # The random digits matter: a search page that lists articles about SQL errors matches a bare
+            # quote too, but finds nothing for a number nobody wrote.
+            e = db_error(ctx.send(point.append(f"{rnd()}{ending}")))
             return e is not None and (e.syntax or not err.syntax)
 
         def clean(req) -> bool:
@@ -225,7 +266,7 @@ class SqlError(Check):
         # (context, balanced ending, broken endings to repeat with). Outside a string the repeat uses
         # no quote, so a page that merely dislikes quotes does not count.
         plans = [("quoted string", "''\"\"", ("'", '"'))]
-        if _INT.fullmatch(value):
+        if numeric_contexts(value):
             plans.append(("number", "-0", ("-0)",)))
         elif _IDENT.fullmatch(value):
             plans.append(("identifier", ",1", (",1)",)))
@@ -233,7 +274,7 @@ class SqlError(Check):
         if plan is None:
             return
         context, suffix, endings = plan
-        mark = next((e for e in endings if fails(point.append(e))), "")
+        mark = next((e for e in endings if fails(e)), "")
         if not mark:
             return
         if context == "quoted string":
@@ -242,7 +283,9 @@ class SqlError(Check):
         if not clean(control):
             return
         yield self.finding(
-            url=broken.url, point=point, request=broken, response=resp, confidence="confirmed",
+            url=broken.url, point=point, request=broken, response=resp,
+            # A general driver error can also come from a query language inside a bound value.
+            confidence="confirmed" if err.syntax else "firm",
             title=f"SQL injection in {point.name} (database error)", steps=[control],
             evidence=f"{err.dbms}: appending '\" and appending {mark} each cause a database error, appending the balanced "
                      f"{suffix} does not. Error: {err.text}",
@@ -277,14 +320,17 @@ class SqlBoolean(Check):
         junk = differ.get(f"{value}'\"{rnd()}")
         if not junk.ok or differ.same(junk, ordered=True):
             return
-        contexts = sql_contexts(value)
-        if _INT.fullmatch(value):
-            k = secrets.randbelow(80) + 11
-            # 7 and 18-11 give the same page only when something does the subtraction.
-            if differ.same(differ.get(f"{int(value) + k}-{k}")):
-                contexts = [NUMERIC, NUMERIC_PAREN]
+        contexts = sql_contexts(value, may_widen(point.request))
+        # 7-0 gives the page of 7 when something subtracts. MySQL also reads the *string* '7-0' as 7, so
+        # the quoted contexts stay.
+        numeric = numeric_contexts(value)
+        if numeric and differ.same(differ.get(f"{value}-0")):
+            contexts = numeric + contexts
         for context in contexts:
-            proof = prove(differ, lambda c, x=context: x.render(value, c), ordered=context.ordered)
+            try:
+                proof = prove(differ, lambda c, x=context: x.render(value, c), ordered=context.ordered)
+            except Unstable:
+                return
             if proof is None:
                 continue
             dbms = next((name for name, cond in _FINGERPRINTS if differ.same(
@@ -329,10 +375,10 @@ def delay_payloads(value: str) -> list:
             out.append(("Microsoft SQL Server", context.name, lambda d, c=context: _STACKED[c].replace(
                 "{d}", f"{d:g}").replace("{v}", value)))
 
-    if _INT.fullmatch(value):
+    if _NUMBER.fullmatch(value):
         add(NUMERIC, *_SLEEPS)
         add(SINGLE, *_SLEEPS)
-        add(NUMERIC_PAREN, *_SLEEPS)
+        add(NUMERIC_CASE, *_SLEEPS)
     else:
         add(SINGLE, *_SLEEPS)
         add(SINGLE_PAREN, *_SLEEPS)

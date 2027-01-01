@@ -13,8 +13,9 @@ front of an update or delete would hit every document, the same problem as ``OR 
 * JavaScript conditions are joined with ``&&``, never ``||``.
 
 Requests per insertion point without a finding: operator 2, error 2 (1 for path, cookie and header
-points), where usually 1-4 and at most 7. A hit adds at most 11, 4 and 15. An API may offer
-these operators on purpose (Feathers does): then the question is whether they bypass a restriction.
+points), where usually 1-4 and at most 7 (18 when the page answers at random). A hit adds at most 11, 4
+and 15. An API may offer these operators on purpose (Feathers does): then the question is whether they
+bypass a restriction.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from ..compare import Baseline
 from ..http import Req, Resp
 from ..model import Check, CheckInfo, _json_paths, encode_pairs, json_path_label, json_set
 from ..registry import register
-from .sqli import Context, Differ, prove, rnd, unreflect
+from .sqli import Context, Differ, Unstable, may_widen, prove, rnd, unreflect
 
 REFERENCES = (
     "https://portswigger.net/web-security/nosql-injection",
@@ -41,8 +42,6 @@ REFERENCES = (
 REMEDIATION = ("Accept only the expected scalar type (reject objects and arrays, or cast to string) before the value "
                "reaches a query, and do not build $where or other server-side JavaScript from input.")
 _INT = re.compile(r"-?\d{1,15}")
-_READS = re.compile(r"log-?in|sign-?in|auth|session|search|query|find|filter|lookup", re.I)
-_WRITES = re.compile(r"delete|remove|destroy|reset|forgot|update|\bedit|regist|sign-?up|unsubscribe", re.I)
 
 
 def token() -> str:
@@ -123,7 +122,12 @@ class NoSqlOperator(Check):
 
         def same(value) -> Optional[bool]:
             resp = get(value)
-            return differ.same(resp) if resp.ok and resp.status != 429 else None
+            if not resp.ok or resp.status == 429:
+                return None
+            # A server that fails is no answer to a valid operator. An invented one may well end in a 500.
+            if resp.status >= 500 and not (isinstance(value, dict) and next(iter(value)) not in ("$eq", "$in")):
+                return None
+            return differ.same(resp)
 
         value, other = operand.original, operand.other
         matters = same(other())
@@ -143,7 +147,7 @@ class NoSqlOperator(Check):
                    "invented operator, they do not")
             resp = None
         else:
-            if not self._may_widen(point.request):
+            if not may_widen(point.request):
                 return
             shown = {"$ne": other()}
             resp = get(shown)
@@ -168,12 +172,6 @@ class NoSqlOperator(Check):
             description="An object sent in place of a plain value reaches the query as an operator, so a filter "
                         "such as a password comparison can be turned into one that always matches.",
             detail={"dbms": "MongoDB-compatible", "operator": next(iter(shown)), "widened": matters})
-
-    @staticmethod
-    def _may_widen(req: Req) -> bool:
-        path = urlsplit(req.url).path
-        return not _WRITES.search(path) and (
-            not req.state_changing or (req.method == "POST" and bool(_READS.search(path))))
 
 
 # ── nosqli.error ─────────────────────────────────────────────────────────────
@@ -247,7 +245,7 @@ class NoSqlError(Check):
             calm = ctx.send(control)
             if not calm.ok or mongo_js_error(calm):
                 continue
-            if not mongo_js_error(ctx.send(point.append("\"'"))) or mongo_js_error(ctx.send(control)):
+            if not mongo_js_error(ctx.send(point.append(f"{rnd()}\"'"))) or mongo_js_error(ctx.send(control)):
                 return None
             return self.finding(
                 url=broken.url, point=point, request=broken, response=resp, steps=[control], confidence="confirmed",
@@ -286,7 +284,10 @@ class NoSqlWhere(Check):
             def holds(cond, c=context):
                 return differ.same(differ.get(c.render(value, cond)))
 
-            proof = prove(differ, lambda cond, c=context: c.render(value, cond), cond="{}=={}")
+            try:
+                proof = prove(differ, lambda cond, c=context: c.render(value, cond), cond="{}=={}")
+            except Unstable:
+                return
             if proof is None:
                 continue
             # Other languages know && and == too; typeof on an undeclared name is JavaScript only.

@@ -3,7 +3,8 @@
 Reads a folder, a file, a ``// File:`` concatenation or an Etherscan / standard-json source. It
 sends no request, compiles nothing and contacts no chain. Every entry point is walked with its
 modifiers and internal calls expanded across files and inheritance; findings come from those traces and
-are at most ``firm``. What it cannot see: behaviour of external contracts, economic design,
+are at most ``firm``. The pragma decides which rules apply: before 0.8 arithmetic wraps, before 0.5 the old call,
+constructor and storage defaults hold. What it cannot see: behaviour of external contracts, economic design,
 exact arithmetic, loops beyond one pass, and most of inline assembly.
 """
 from __future__ import annotations

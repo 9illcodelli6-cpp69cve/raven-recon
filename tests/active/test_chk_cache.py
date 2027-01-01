@@ -262,3 +262,22 @@ def shell(r):
 ])
 def test_deception_safe(front, headers):
     assert scan(CacheDeception(), front(), path="/account", headers=headers, cap=2 + 10)[0] == []
+
+
+@pytest.mark.parametrize("bad", [(0, 2), (0, 2, 4), (0, 1, 3)])
+def test_cached_errors_of_an_unstable_origin_are_not_poisoning(bad):
+    """The origin fails for some requests, whoever sends them, and the cache keeps the error pages."""
+    seen = itertools.count()
+
+    def origin(r):
+        if "x-original-url" in r.headers or probing:
+            probing.append(1)
+            return (502, HTML, "bad gateway") if next(seen) in bad else (200, HTML, "<p>home</p>")
+        return 200, HTML, "<p>home</p>"
+    probing = []
+    assert scan(UnkeyedHeader(), Front(origin), cap=30)[0] == []
+
+
+def test_header_that_always_breaks_the_page_is_still_found():
+    found, lab = scan(UnkeyedHeader(), Front(lambda r: (500, HTML, "boom") if "x-original-url" in r.headers else (200, HTML, "<p>home</p>")), cap=29)
+    assert found[0].param == "X-Original-URL" and found[0].detail["stored_status"] == 500

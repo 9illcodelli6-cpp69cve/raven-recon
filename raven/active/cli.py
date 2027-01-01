@@ -11,20 +11,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import signal
 import sys
 import threading
 from pathlib import Path
 
+from ..analysis import clean
 from . import registry
 from .engine import ScanOptions, Scanner, ScanReport, merge_findings
 from .http import Client
-from .session import Session, coerce_params
+from .session import BoundRawSender, Session, coerce_params, named_targets
 
 DEFAULT_RATE = 5.0
 DEFAULT_BUDGET = 2000
 MAX_BODY = 5_000_000                    # JavaScript bundles and source maps are large
 RISK_FLAGS = {"intrusive": "intrusive", "state-changing": "state_changing"}
+# Terminal controls (C0, DEL, C1), direction overrides and lone surrogates in text a target wrote.
+_UNSAFE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069\ud800-\udfff]")
 
 
 def _header(text: str) -> tuple:
@@ -49,7 +53,10 @@ def _common(p: argparse.ArgumentParser, target: bool = True) -> None:
         g.add_argument("--exclude", action="append", default=[], metavar="HOST", help="host to leave out of scope")
         g.add_argument("--allow-private", action="store_true", help="allow private/loopback targets (your own lab only)")
         g.add_argument("-H", "--header", action="append", type=_header, default=[], metavar="'Name: value'",
-                       help="header sent with every request (session, program-required header)")
+                       help="header sent with every request; a session or key goes only to the hosts you name "
+                            "(targets and --scope entries without a wildcard)")
+        g.add_argument("--session-all-hosts", action="store_true",
+                       help="send session headers to every in-scope host, also those a wildcard or a crawl adds")
         g.add_argument("--identity", action="append", type=_identity, default=[], metavar="LABEL='Name: value'",
                        help="second test account for access-control checks; repeat a label to add headers")
         g.add_argument("--rate", type=float, default=DEFAULT_RATE, help=f"requests per second per host (default {DEFAULT_RATE:g})")
@@ -134,9 +141,8 @@ def _scope(args):
 def build_session(args, log) -> Session:
     from ..sec_ai.cli import make_sender
     from .dns import Resolver
-    from .raw import make_raw_sender
     from ..security.redaction import register_secret
-    from .http import CREDENTIAL_HEADERS
+    from .http import is_credential
     scope = _scope(args)
     stop = threading.Event()
     client = Client(make_sender(scope, args.allow_private, args.timeout, MAX_BODY), allows_url=scope.allows_url,
@@ -145,10 +151,10 @@ def build_session(args, log) -> Session:
     for label, (name, value) in args.identity:
         identities.setdefault(label, {})[name] = value
     for name, value in [*args.header, *(h for hs in identities.values() for h in hs.items())]:
-        if name.lower() in CREDENTIAL_HEADERS:
+        if is_credential(name):
             register_secret(value)
     kw = {}
-    kw["raw_send"] = make_raw_sender(scope, args.allow_private, args.timeout, client)
+    kw["raw_send"] = BoundRawSender(scope, args.allow_private, args.timeout, client)
     kw["dns"] = Resolver(servers=args.resolver or None)
     if args.oob_server:
         from .interactsh import InteractshOob
@@ -157,7 +163,14 @@ def build_session(args, log) -> Session:
                    allow_private=args.allow_private, log=log, **kw)
 
 
+def _bind(args, session: Session, urls, hosts=()) -> None:
+    """Session headers go to the hosts the operator named, unless told otherwise."""
+    if not args.session_all_hosts:
+        session.client.bind_credentials(urls, [*hosts, *(r for r in session.scope.include if not r.startswith("*."))])
+
+
 def _write(path: Path, text: str) -> None:
+    text = _UNSAFE.sub(lambda m: f"\\u{ord(m[0]):04x}", text)      # also the JSON escape of the same character
     if str(path) == "-":
         print(text)
     else:
@@ -166,16 +179,17 @@ def _write(path: Path, text: str) -> None:
 
 def _emit(args, report: ScanReport, data: dict) -> None:
     from .report import to_markdown, to_sarif
-    if args.json:
-        _write(args.json, json.dumps(data, indent=2, ensure_ascii=False, default=str))
-    if args.md:
-        _write(args.md, to_markdown(report))
-    if args.sarif:
-        _write(args.sarif, json.dumps(to_sarif(report), indent=2, ensure_ascii=False))
+    for path, render in ((args.json, lambda: json.dumps(data, indent=2, ensure_ascii=False, default=str)),
+                         (args.md, lambda: to_markdown(report)),
+                         (args.sarif, lambda: json.dumps(to_sarif(report), indent=2, ensure_ascii=False))):
+        try:
+            if path:
+                _write(path, render())
+        except OSError as exc:               # the other outputs of a long scan must survive
+            print(f"ERROR: {path} was not written: {exc.strerror}", file=sys.stderr)
 
 
 def _print_findings(findings) -> None:
-    from ..analysis import clean
     for f in findings:
         where = f" [{f.point}:{f.param}]" if f.param else ""
         print(f"{f.severity.upper():8} {f.confidence:9} {clean(f.title, 160)}{clean(where, 80)}\n"
@@ -211,9 +225,11 @@ def run_parsed(args) -> int:
 
     def log(text):
         if not args.quiet:
-            from ..analysis import clean
             print(clean(text, 500), file=sys.stderr, flush=True)
 
+    for stream in (sys.stdout, sys.stderr):      # a legacy console must not lose the results to one character
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     session = None
     old = None
     try:
@@ -228,27 +244,30 @@ def run_parsed(args) -> int:
             if str(args.json) != "-":
                 _print_findings(report.findings)
                 print(f"{len(report.findings)} findings, {len(report.signals)} passive signals, {report.requests_sent} requests"
-                      + (f" (stopped: {report.stopped})" if report.stopped else ""))
+                      + (f" (stopped: {clean(report.stopped, 200)})" if report.stopped else ""))
                 for note in (report.skipped + report.errors)[:10]:
-                    print("not tested: " + note[:200])
+                    print("not tested: " + clean(note, 400))
             found = report.findings
         else:
             from .http import StopScan
+            params = _read_params(module, args)
+            if session:
+                _bind(args, session, *named_targets(module, params))
             try:
-                result = module.run(session, _read_params(module, args))
+                result = module.run(session, params)
             except StopScan as exc:
                 result = session.stopped_result(exc)
+            if session and session.client.withheld:
+                result.lines = [*result.lines, session.client.withheld_note()]
             found = result.findings = merge_findings(result.findings)
             report = ScanReport(findings=found, requests_sent=session.client.sent if session else 0)
             _emit(args, report, result.to_dict())
             if str(args.json) != "-":
-                from ..analysis import clean
                 for line in result.lines:
                     print(clean(line, 2000))
                 _print_findings(found)
         return 1 if any(f.severity in ("medium", "high", "critical") for f in found) else 0
     except (ValueError, OSError) as exc:
-        from ..analysis import clean
         print("ERROR: " + clean(exc), file=sys.stderr)
         return 2
     finally:
@@ -265,6 +284,7 @@ def _scan(args, session, log) -> ScanReport:
         seeds += parse(path.expanduser().read_text(encoding="utf-8", errors="replace"), base_url=args.base_url)
     if not seeds:
         raise ValueError("give at least one URL or --import FILE")
+    _bind(args, session, [s if isinstance(s, str) else s.url for s in seeds])
     if args.crawl:
         from .tools.crawl import crawl
         seeds += crawl(session, [s if isinstance(s, str) else s.url for s in seeds]).requests

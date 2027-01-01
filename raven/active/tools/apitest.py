@@ -70,6 +70,8 @@ _PUBLIC = frozenset("login signin signup register oauth health healthz ping open
 _WRAPPERS = frozenset("data items results result content records list rows value payload response entries".split())
 _GENERIC_KEYS = frozenset("status ok success message msg code version uptime time timestamp total count page pages limit "
                           "offset size perpage pagesize totalpages totalcount requestid traceid".split())
+_SELF = frozenset("me self whoami userinfo profile account".split())      # the caller's own data
+_USAGE = re.compile(r"\b(?:use|send|requires?|expects?|only|try)\b[^.\n]{0,40}\bPOST\b|\bmethod not\b", re.I)
 _LEAKS = frozenset({"stack-trace", "database-error", "template-error", "debug-output"})
 _FORMATS = {
     "date": r"\d{4}-\d\d-\d\d", "date-time": r"\d{4}-\d\d-\d\d[Tt ]\d\d:\d\d.{0,40}",
@@ -835,19 +837,23 @@ class _Runner:
             row["auth"] = "not conclusive: unstable or catch-all answer"
             return
         ignored = same(bogus)
-        personal = sorted({t.pii_type for t in scan_pii(anon.body).personal_types
-                           if t.category in ("contact", "identity", "financial", "credentials") and t.confidence >= 0.5})
+        types = [t for t in scan_pii(anon.body).personal_types
+                 if t.category in ("contact", "identity", "financial", "credentials") and t.confidence >= 0.5]
+        personal = sorted({t.pii_type for t in types})
+        # Anonymous is served but a wrong credential is refused: the server knows about sign-in and lets visitors in.
+        optional = not write and not personal and self.signed_in and bogus.status in (401, 403)
         cached = re.search(r"\bhit\b", " ".join(anon.header(h) for h in ("x-cache", "cf-cache-status", "x-cache-status")), re.I) \
             or anon.header("age", "0") not in ("", "0")
         row["auth"] = "not enforced"
         self.report(
             op.label, "api.auth_not_enforced", "Operation answers without the credentials its description requires",
-            "high" if personal or resp.status == 201 else "medium",
-            "confirmed" if self.signed_in and not cached else "tentative", req, anon,
+            "high" if write or any(t.category != "contact" for t in types) else "medium" if personal else "info" if optional else "low",
+            "tentative" if cached or not self.signed_in else "firm" if optional else "confirmed", req, anon,
             f"{op.label} declares security ({', '.join(op.security[0])}). Anonymous request: HTTP {anon.status}, "
             + ("same answer as with the tester's credentials" if self.signed_in else "data returned (no tester credentials to compare with)")
             + f", repeated. Invalid credential: HTTP {bogus.status}" + (" with the same answer" if ignored else "") + "."
-            + (f" Personal data types in the answer: {', '.join(personal)}." if personal else "")
+            + (f" Personal data types in the answer: {', '.join(personal)}." if personal else "" if write else
+               " Nothing personal was recognised in the answer: it may be public on purpose and the description wrong.")
             + (" The answer came from a cache, so the origin may still check." if cached else ""),
             cwe="CWE-306", references=(_REF_AUTH,), steps=[] if write else [req.with_header(*self.garbage(op)[0])],
             remediation="Enforce the documented security requirement in the API itself, or document the operation as public.",
@@ -862,7 +868,8 @@ class _Runner:
         extra = undocumented(self.api.ctx, [schema], doc)
         row["undocumented_properties"] = [path[:120] for path, _, _ in extra][:30]
         sent = req.url + req.body
-        risky = {path: sev for path, name, value in extra[:60] if (sev := sensitivity(name, value, sent))}
+        risky = {path: sev for path, name, value in extra[:60] if (sev := sensitivity(name, value, sent))
+                 and not (sev == "low" and op.words & _SELF)}
         if not risky:
             return
         repeat = _json(self.send(req))
@@ -936,7 +943,7 @@ class _Runner:
         if shadow:
             return
         first = self.send(req)
-        if not accepted(first) or not facts(first):
+        if not accepted(first) or not facts(first) or _USAGE.search(first.body[:2000]):
             return
         second, nowhere = self.send(req), self.missing_page(op)
         if not accepted(second) or not facts(first) & facts(second) or Baseline([first, second]).same(nowhere):
@@ -1012,6 +1019,12 @@ def _order(op: Op) -> tuple:
     return ({"POST": 1, "PUT": 3, "PATCH": 3, "DELETE": 4}.get(op.method, 2 if depth else 0), depth)
 
 
+def _tally(texts) -> dict:
+    """text -> how often, most frequent first, empty texts left out."""
+    texts = [t for t in texts if t]
+    return dict(sorted(((t, texts.count(t)) for t in dict.fromkeys(texts)), key=lambda t: -t[1])[:8])
+
+
 def run_api_tests(session, spec: Any, *, base_url: str = "", include_writes: bool = False, max_requests: int = 500,
                   operations=()) -> ApiReport:
     """Run the whole test. ``ApiReport.seeds`` holds the valid requests (without credentials) for the scanner.
@@ -1080,11 +1093,13 @@ def run_api_tests(session, spec: Any, *, base_url: str = "", include_writes: boo
     c = data["coverage"]
     lines = [f"{c['tested']} of {c['operations']} operations tested, {c['valid_accepted']} accepted the valid request, "
              f"{c['invalid_requests']} invalid requests, {run.used} requests in total"]
-    reasons: dict = {}
-    for r in table:
-        if r["status"] != "tested":
-            reasons[r["reason"] or r["status"]] = reasons.get(r["reason"] or r["status"], 0) + 1
-    lines += [f"skipped {n}: {why}" for why, n in sorted(reasons.items(), key=lambda t: -t[1])[:8]]
+    lines += [f"not tested, {n} operation(s): {why}" for why, n in
+              _tally(r["reason"] or r["status"] for r in table if r["status"] != "tested").items()]
+    for why, n in _tally(r["reason"] for r in tested).items():
+        lines.append(f"only partly tested, {n} operation(s): {why}")
+    if tested and all(r["valid_status"] == 404 for r in tested):
+        lines.append("every valid request got HTTP 404: check base_url, or the description does not belong to this server")
+    lines += [f"authorization, {n} operation(s): {what}" for what, n in _tally(r["auth"] for r in tested).items()]
     if include_writes and not writes:
         lines.append("include_writes was ignored: this session does not allow state_changing requests")
     if not run.signed_in and any(o.authenticated for o in chosen):
@@ -1100,6 +1115,8 @@ def run_api_tests(session, spec: Any, *, base_url: str = "", include_writes: boo
             notes.append("undocumented methods in Allow: " + ", ".join(r["allow_undocumented"]))
         if notes and len(lines) < 60:
             lines.append(f"{r['operation']}: " + "; ".join(notes))
+    lines += [f"reproduce {f.check_id} ({f.param}), " + ("without credentials" if f.check_id == "api.auth_not_enforced" or not run.signed_in
+              else "with your session added") + f": {f.request.to_curl()}" for f in run.findings[:10] if f.request]
     return ApiReport(run.findings, run.seeds, data, lines)
 
 

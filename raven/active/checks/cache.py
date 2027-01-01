@@ -19,17 +19,21 @@ store something under a URL nobody else requests:
 Proof
 -----
 Poisoning: the same busted URL *without* the input is answered from cache and still shows its
-effect, an untouched busted URL does not, and both repeat with new random values. Deception: the
+effect, an untouched busted URL does not, and both repeat with new random values (three times when
+the only effect is a 5xx status, which an unstable origin also produces). Deception: the
 anonymous request receives lines that only the session gets, while a sibling URL the session
 never opened does not show them; repeated.
 
 Cost per request (host behind a cache): poisoning shares 3 to 5 requests to establish the key;
-``unkeyed_header`` then needs 5 (21 in total in the worst case), ``unkeyed_param`` 1 (17 worst
+``unkeyed_header`` then needs 5 (21 in total in the worst case, 27 when a 5xx has to be proved), ``unkeyed_param`` 1 (17 worst
 case). Without cache headers in the response: 0. ``deception``: about 9, 16 in the worst case.
 
 Limits: caches that announce neither ``Age`` nor a hit/miss header are not poisoning-tested, and
 neither are caches that ignore the query string. Path-traversal variants of deception
-(``/static/..%2faccount``) are left out because their cache entry would not be unique.
+(``/static/..%2faccount``) are left out because their cache entry would not be unique. A cache that
+decides by extension on the raw path but cuts the key at ``;`` or a decoded ``?`` *and* drops the query
+cannot be recognised beforehand: there the deception check would store the operator's page (never
+anyone else's) under its normal address.
 """
 from __future__ import annotations
 
@@ -138,13 +142,17 @@ class _Poisoning(Check):
         return (probe, plain, stored, how, marker) if how and is_hit(stored) else None
 
     def prove(self, ctx, req, control, dirty):
-        first = self.round(ctx, req, control, dirty)
-        if first is None:
+        proof = self.round(ctx, req, control, dirty)
+        if proof is None:
             return None
-        fresh = send_anonymous(ctx, self.clean(req, tag()))
-        if not fresh.ok or self.effect(fresh, first[4], control):
-            return None
-        return self.round(ctx, req, control, dirty)
+        for _ in range(3 if proof[3] == "status" and proof[2].status >= 500 else 1):
+            fresh = send_anonymous(ctx, self.clean(req, tag()))
+            if not fresh.ok or self.effect(fresh, proof[4], control):
+                return None
+            proof = self.round(ctx, req, control, dirty)
+            if proof is None:
+                return None
+        return proof
 
     def report(self, req, control, proof, label, kind):
         probe, plain, stored, how, marker = proof

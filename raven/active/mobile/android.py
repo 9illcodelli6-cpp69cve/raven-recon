@@ -41,7 +41,7 @@ _PROTECTION_STRINGS = (
     ("emulator_detection", re.compile(r"(?:goldfish|ranchu|/dev/qemu_pipe|ro\.kernel\.qemu|google_sdk)\Z"), "emulator properties"),
 )
 _PROTECTION_CLASSES = (
-    ("pinning", "okhttp3.CertificatePinner$Builder"), ("pinning", "com.datatheorem.android.trustkit."),
+    ("pinning", "com.datatheorem.android.trustkit."),
     ("root_detection", "com.scottyab.rootbeer."), ("integrity", "com.google.android.play.core.integrity."),
     ("integrity", "com.google.android.gms.safetynet."),
 )
@@ -65,7 +65,7 @@ _BY_CLASS = {
     "android.app.PendingIntent": {"getActivity", "getBroadcast", "getService", "getForegroundService"},
     "android.content.Intent": {"<init>", "setPackage", "setClass", "setClassName", "setComponent", "putExtra"},
     "javax.crypto.Cipher": {"getInstance"}, "javax.crypto.spec.IvParameterSpec": {"<init>"},
-    "javax.crypto.spec.SecretKeySpec": {"<init>"}, "java.lang.Runtime": {"exec"}, "android.net.Uri": {"getHost"},
+    "javax.crypto.spec.SecretKeySpec": {"<init>"}, "okhttp3.CertificatePinner$Builder": {"add"}, "java.lang.Runtime": {"exec"}, "android.net.Uri": {"getHost"},
 }
 _BY_NAME = frozenset({
     "addJavascriptInterface", "loadUrl", "getSharedPreferences", "openFileOutput", "openOrCreateDatabase", "getDir",
@@ -97,8 +97,11 @@ class CodeRules:
         self.verifiers: list = []
         self.commands: dict = {}
         self.table: list = []          # strings of the DEX file being read
+        self.pins = False              # OkHttp ships CertificatePinner; only a call to add() pins anything
 
     def add(self, rule, m, evidence, **kw):
+        if re.match(r"(?:[a-zA-Z]\w?\.)+\w{1,3}(?:\$|$)", m.cls.name):
+            kw["confidence"] = "tentative"                # renamed by R8: may be a repackaged library
         self.report.add(rule, m.cls.name, evidence, param=kw.pop("param", m.name), method=m.name + m.desc,
                         exported=self.is_exported(m), **kw)
 
@@ -117,6 +120,8 @@ class CodeRules:
                 handler(m, c)
             elif c.cls == "android.webkit.WebSettings":
                 self._settings(m, c)
+            elif c.cls == "okhttp3.CertificatePinner$Builder":
+                self.pins = True
 
     # TLS
     def _tls(self, m):
@@ -287,16 +292,17 @@ def scan_dex(data: bytes, rules: CodeRules, strings: Strings, inventory: dict, b
     secret_at: dict = {}
     for index, signal in strings.secrets([(s, "") for s in dex.strings]):
         secret_at.setdefault(index, []).append(signal)
-    interesting = useful | set(secret_at)
+    guards: dict = {}                          # string index -> what its presence in the app's own code suggests
     places: dict = {}
     pairs: list = []
     short = total = 0
-    for s in dex.strings:
+    for i, s in enumerate(dex.strings):
         if s.startswith("~~") and s[2:5] in ("D8{", "R8{"):
             inventory["compiler"][s[:200]] = None
         for kind, rx, label in _PROTECTION_STRINGS:
             if rx.match(s):
-                inventory["protections"].setdefault(kind, {})[label] = None
+                guards[i] = (kind, label)
+    interesting = useful | set(secret_at) | set(guards)
     for cls in dex.classes():
         total += 1
         for kind, prefix in _PROTECTION_CLASSES:
@@ -317,6 +323,13 @@ def scan_dex(data: bytes, rules: CodeRules, strings: Strings, inventory: dict, b
                     places[i][cls.name] = None
             if len(pairs) < 100_000:
                 pairs += [(f'{n}="{v}"', cls.name) for n, v in m.pairs if v and len(n) < 80]
+    markers: dict = {}
+    for i, (kind, label) in guards.items():
+        for where in places.get(i, ()):
+            markers.setdefault((kind, label, where), set()).add(i)
+    for (kind, label, _where), found in markers.items():
+        if kind != "emulator_detection" or len(found) > 1:          # AndroidX asks for one emulator name too
+            inventory["protections"].setdefault(kind, {})[label] = None
     inventory["classes"] += total
     inventory["short_names"] += short
     for i in useful:
@@ -535,7 +548,7 @@ def scan_android(archive: Archive, scope=None) -> tuple:
 
     cleartext, xml_pins = False, False
     if manifest.package:
-        report.signals(mm.analyze_android_manifest(manifest), is_library)
+        report.signals(mm.analyze_android_manifest(manifest), is_library, {c.name for c in manifest.components if c.is_launcher})
         try:
             cleartext, xml_pins = _network_config(main, resources, manifest, report)
         except mm.MobileConfigError as exc:
@@ -569,6 +582,8 @@ def scan_android(archive: Archive, scope=None) -> tuple:
             except DexError as exc:
                 report.notes.append(f"{name}: {exc}")
     rules.finish()
+    if rules.pins:
+        inventory["protections"].setdefault("pinning", {})["okhttp3.CertificatePinner"] = None
     if budget[0] <= 0:
         report.notes.append("code scan stopped at the size limit")
     native, abis, libs = _native(archives, report, strings)

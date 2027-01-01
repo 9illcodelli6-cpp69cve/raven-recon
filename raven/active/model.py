@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import Callable, Iterable, Optional
 from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
 
@@ -76,7 +77,7 @@ class Finding:
     def __post_init__(self):
         if self.severity not in SEVERITIES or self.confidence not in CONFIDENCES:
             raise ValueError("invalid severity or confidence")
-        self.evidence = redact(" ".join(str(self.evidence).split()))[:1200]
+        self.evidence = redact(" ".join(str(self.evidence)[:20_000].split())[:5000])[:1200]   # bounded before the regexes
         self.url = str(self.url)
 
     def key(self) -> tuple:
@@ -188,9 +189,10 @@ def json_path_label(path) -> str:
 def _json_points(req: Req) -> Iterable[InsertionPoint]:
     try:
         doc = json.loads(req.body)
+        leaves = list(islice(_json_paths(doc), 500))
     except (ValueError, RecursionError):
         return
-    for path, value in _json_paths(doc):
+    for path, value in leaves:
         if not path:
             continue
         text = value if isinstance(value, str) else json.dumps(value)

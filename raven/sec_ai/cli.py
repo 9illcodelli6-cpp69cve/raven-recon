@@ -32,6 +32,7 @@ import time
 from typing import List, Optional
 from urllib.parse import urlsplit
 
+from ..active.http import TimedResponse
 from . import paths
 
 _TTY = sys.stdout.isatty()
@@ -47,6 +48,8 @@ DIM, BOLD, RED, GREEN, YELLOW, CYAN = "2", "1", "31", "32", "33", "36"
 # ── Scoped, pinned, no-redirect HTTP for the agent's `http` tool ───────────────
 
 class _PinnedHTTP(http.client.HTTPConnection):
+    response_class = TimedResponse
+
     def __init__(self, host, ip, port, timeout):
         super().__init__(host, port, timeout=timeout)
         self._ip = ip
@@ -56,6 +59,8 @@ class _PinnedHTTP(http.client.HTTPConnection):
 
 
 class _PinnedHTTPS(http.client.HTTPSConnection):
+    response_class = TimedResponse
+
     def __init__(self, host, ip, port, timeout):
         super().__init__(host, port, timeout=timeout, context=ssl.create_default_context())
         self._ip = ip
@@ -63,6 +68,15 @@ class _PinnedHTTPS(http.client.HTTPSConnection):
     def connect(self):
         sock = socket.create_connection((self._ip, self.port), self.timeout)
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _public(ip) -> bool:
+    if ip.version == 6 and ip in _NAT64:         # an IPv4 address in IPv6 form: that one counts
+        ip = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_unspecified)
 
 
 _DROP_HEADERS = {"host", "content-length", "transfer-encoding", "connection", "proxy-authorization"}
@@ -93,9 +107,11 @@ def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_b
             if getattr(ip, "ipv4_mapped", None):
                 ip = ip.ipv4_mapped
             ips.append(ip)
-        if not allow_private and any(not ip.is_global for ip in ips):
+        if not allow_private and not all(map(_public, ips)):
             return {"blocked": True, "error": "resolves to a non-public address (use --allow-private for a local lab)"}
         method = str(req.get("method") or "GET").upper()
+        if not re.fullmatch(r"[A-Z0-9-]{1,32}", method):
+            return {"error": "invalid request method"}
         headers = {}
         for k, v in (req.get("headers") or {}).items():
             if k.lower() in _DROP_HEADERS or any(c in f"{k}{v}" for c in "\r\n"):
@@ -116,8 +132,8 @@ def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_b
                     "header_pairs": r.getheaders(), "raw": data,
                     "body": data.decode("utf-8", "replace"), "bytes": len(data),
                     "elapsed_ms": int((time.time() - t) * 1000)}
-        except (OSError, http.client.HTTPException) as exc:
-            return {"error": f"{type(exc).__name__}: {exc}"}
+        except (OSError, http.client.HTTPException, ValueError) as exc:   # ValueError: a header that cannot be sent
+            return {"error": f"{type(exc).__name__}: {exc}"[:500]}
         finally:
             conn.close()
 

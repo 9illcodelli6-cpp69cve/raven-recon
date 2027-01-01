@@ -135,6 +135,24 @@ def test_safe_twins_are_silent(name):
         assert len(hits) == 3                 # two baselines and one canary
 
 
+def test_one_exploitable_place_among_encoded_ones():
+    def route(r):
+        q, e = r.query["q"], html.escape(r.query["q"])
+        return 200, H, (f"<title>{e}</title><h1>{e}</h1><textarea>{e}</textarea><!-- {e} --><input value=\"{q.replace(chr(34), '&quot;')}\">"
+                        f"<style>{e}</style><script>var q='{q.replace('<', '')}'</script>")
+    (f,), hits = scan(route)
+    assert f.confidence == "confirmed" and "script" in f.detail["context"] and len(hits) <= 2 + 7
+
+
+@pytest.mark.parametrize("body", ["<title>%s</title><h1>%s</h1><input value=\"%s\">", "<h1>%s</h1><b>%s</b><script>q='%s'</script>"])
+def test_application_that_refuses_angle_brackets_only(body):
+    def route(r):
+        q = r.query["q"]
+        return (400, H, "bad request") if "<" in q else (200, H, body % (html.escape(q), html.escape(q), q))
+    (f,), hits = scan(route)
+    assert f.confidence == "confirmed" and len(hits) <= 2 + 6
+
+
 def test_probe_refused_by_the_application_costs_little():
     found, hits = scan(lambda r: (400, H, "bad") if re.search(r"\W", r.query["q"]) else (200, H, "<b>%s</b>" % r.query["q"]))
     assert not found and len(hits) <= 2 + 4

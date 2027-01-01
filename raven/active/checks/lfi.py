@@ -6,12 +6,16 @@
 
 The only files ever asked for are ``/etc/passwd`` (no password hashes in it) and
 ``windows/win.ini``; evidence keeps one line and the body is dropped from the finding.
-The control asks for the same path below a random directory, so a page that merely reacts to the
-words (a search result, a documentation page, a filter message) is not taken for a file.
+The controls ask for the same path below a random directory and for its parts in reverse order, and the
+repeat spells the path differently, so a page that merely reacts to the words (a search result, an
+article about the file, a filter message) is not taken for a file.
 
-Worst case requests, baseline excluded: ``lfi.read`` 13 per point (0 when neither the name nor
+A request that may write or delete the named file is left alone (``only_reads``), also when
+state-changing requests are allowed: ``file=/etc/passwd`` on a delete or save function does damage.
+
+Worst case requests, baseline excluded: ``lfi.read`` 14 per point (0 when neither the name nor
 the value suggests a file, usually 3 otherwise), ``lfi.php_filter`` 5 per point and only on PHP,
-``lfi.normalisation`` 18 per host.
+``lfi.normalisation`` 18 per host and 3 more for a hit.
 """
 from __future__ import annotations
 
@@ -24,7 +28,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 from ..compare import Baseline
 from ..http import Req, Resp
-from ..model import Check, CheckInfo
+from ..model import Check, CheckInfo, insertion_points
 from ..registry import register
 
 DEPTH = 8
@@ -61,13 +65,35 @@ def rnd() -> str:
     return "rv" + secrets.token_hex(5)
 
 
+_WRITE_WORD = re.compile(r"delete|remove|destroy|unlink|rename|overwrite|upload|purge|"
+                         r"(?<![a-z])(?:del|rm|save|move|copy|write|edit|update)(?![a-z])", re.I)
+_NEW_CONTENT = re.compile(r"(?:^|[._-])(?:data|text|body)$|contents?$", re.I)
+
+
+def only_reads(point) -> bool:
+    """False when the request looks like it writes, moves or deletes the file it names."""
+    req, names, words = point.request, *purpose(point)
+    return not any(map(_WRITE_WORD.search, words)) and (
+        not req.state_changing or (req.method == "POST" and not any(map(_NEW_CONTENT.search, names))))
+
+
+def purpose(point) -> tuple:
+    """(names of the other parameters, every word that hints at what the request does)."""
+    others = [p for p in insertion_points(point.request) if (p.kind, p.name) != (point.kind, point.name)]
+    names = [p.name for p in others]
+    return names, [urlsplit(point.request.url).path, point.name, *names, *(p.value[:40] for p in others)]
+
+
 def trimmed(resp: Resp, body: str) -> Resp:
     """Copy of ``resp`` that keeps only ``body``: findings must not carry file content."""
     return replace(resp, body=body)
 
 
-def prove(ctx, build: Callable[[str], Req], target: str, clean: str) -> Optional[dict]:
-    """Ask for ``target`` with ``build``; on a hit run the control and a repeat.
+def prove(ctx, build: Callable[[str], Req], target: str, clean: str, respell: Callable = None) -> Optional[dict]:
+    """Ask for ``target`` with ``build``; on a hit run two controls and a repeat.
+
+    ``respell`` builds another spelling of the same path for the repeat; a page that does not give the file
+    for it too looks up words, not paths.
 
     ``clean`` is baseline text that must not hold the marker. Returns the finding's
     ``evidence``, ``confidence``, ``request``, ``response`` and ``steps``; None without a hit; an
@@ -83,12 +109,15 @@ def prove(ctx, build: Callable[[str], Req], target: str, clean: str) -> Optional
         return None
     control = build(f"{rnd()}/{target}")
     other = ctx.send(control)
-    if not other.ok or marker(other.body):
+    swapped = "/".join(reversed(target.split("/")))
+    if not other.ok or marker(other.body) or marker(ctx.send(build(swapped)).body):
         return {}
-    again = ctx.send(req)
+    again = ctx.send((respell or build)(target))
+    if respell and marker(again.body) != line:
+        return {}
     return {"confidence": "confirmed" if again.ok and marker(again.body) == line else "firm",
             "evidence": f"Response contains the line {line!r} of {target}; the same path below a random "
-                        f"directory and the original request do not.",
+                        f"directory, its parts in reverse order and the original request do not.",
             "request": req, "response": trimmed(resp, line), "steps": [control]}
 
 
@@ -163,7 +192,7 @@ class FileRead(Check):
 
     def run_point(self, ctx, point, baseline):
         likely = names_a_file(point)
-        if not likely:
+        if not likely or not only_reads(point):
             return
         is_path = path_semantics(ctx, point)
         if is_path is False or (is_path is None and likely == "weak"):
@@ -177,7 +206,10 @@ class FileRead(Check):
                 elif "\\" in t:
                     path = path.replace("/", "\\")
                 return point.build(t.replace("{}", path))
-            proof = prove(ctx, build, target, baseline.body)
+            # More steps up than there are levels, or more slashes, name the same file.
+            step = next((s for s in ("....//", "%2e%2e%2f", "..\\", "../") if s * DEPTH in template), "")
+            longer = template.replace(step * DEPTH, step * (DEPTH + 3)) if step else "////" + template
+            proof = prove(ctx, build, target, baseline.body, lambda path, t=longer: build(path, t))
             if proof:
                 yield self.finding(url=point.request.url, point=point, **proof)
             if proof is not None:
@@ -202,7 +234,8 @@ class PhpFilter(Check):
         is_php = (script.lower().endswith(".php") or point.value.lower().endswith(".php")
                   or "php" in baseline.header("x-powered-by").lower()
                   or "PHPSESSID" in "".join(baseline.header_all("set-cookie")) + point.request.header("cookie"))
-        if point.kind == "path" or not is_php or not names_a_file(point) or _B64_PHP.search(baseline.body):
+        if point.kind == "path" or not is_php or not names_a_file(point) or not only_reads(point) \
+                or _B64_PHP.search(baseline.body):
             return
         if not script.lower().endswith(".php"):
             script = "index.php"
@@ -216,10 +249,13 @@ class PhpFilter(Check):
             other = ctx.send(control)
             if not other.ok or _B64_PHP.search(other.body):
                 return
-            again = ctx.send(req)
+            # PHP skips the empty filter name; an article about this trick does not.
+            again = ctx.send(point.build(f"php://filter//convert.base64-encode/resource={resource}"))
+            if not (again.ok and _B64_PHP.search(again.body)):
+                return
             yield self.finding(
                 url=point.request.url, point=point, request=req, response=trimmed(resp, ""), steps=[control],
-                confidence="confirmed" if again.ok and _B64_PHP.search(again.body) else "firm",
+                confidence="confirmed",
                 evidence=f"php://filter/convert.base64-encode on {resource!r}, a script this request already runs, "
                          "returns base64 text that decodes to '<?php ...' (rest withheld); a random name does not.")
             return
@@ -275,7 +311,8 @@ class Normalisation(Check):
                 return
         for folder in list(files)[:1]:                # the web server itself: raw and encoded dots
             for dots in ("../", "%2e%2e/"):
-                proof = prove(ctx, lambda p, d=dots: Req(f"{root}/{folder}/{d * DEPTH}{p}"), "etc/passwd", page.body)
+                proof = prove(ctx, lambda p, d=dots: Req(f"{root}/{folder}/{d * DEPTH}{p}"), "etc/passwd", page.body,
+                              lambda p, d=dots: Req(f"{root}/{folder}/{d * (DEPTH + 3)}{p}"))
                 if proof:
                     yield self.finding(url=f"{root}/{folder}/", title="Web server serves files outside its document root",
                                        **proof)

@@ -176,6 +176,10 @@ class _Parser:
                 opts: dict = {}
                 if node.k == "opts":
                     node, opts = node.x, node.opts
+                while node.k == "call" and node.f.k == "mem" and node.f.name in ("value", "gas") and len(node.args) == 1 \
+                        and node.f.x.k in ("mem", "call", "new"):        # x.call.value(v).gas(g)(data), before 0.7
+                    opts.setdefault(node.f.name, node.args[0])
+                    node = node.f.x
                 node = N("call", node.t, f=node, args=[a for a in args if a is not None], names=names, opts=opts,
                          end=self.i - 1)
             elif t in ("++", "--"):

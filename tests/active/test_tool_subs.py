@@ -10,7 +10,7 @@ from raven.active.session import Session, coerce_params
 from raven.active.tools import subs
 from raven.scope import Scope
 
-from .dnslab import DnsLab
+from .dnslab import DnsLab, question_of, reply, rr, wire
 
 D = "corp.test"
 IP = {"A": ["192.0.2.1"]}
@@ -87,6 +87,23 @@ def test_wildcards_do_not_become_hosts(passive):
         assert {w["zone"] for w in r.data["wildcards"]} == {"corp.test", "pool.corp.test"}
 
 
+def test_wildcards_that_never_repeat_or_build_their_target(passive):
+    passive += ["www.corp.test", "shop.gslb.corp.test"]
+    zone = {"corp.test": IP, "www.corp.test": {"CNAME": "www.host.example"}, "www.host.example": IP, "gslb.corp.test": IP,
+            "*.gslb.corp.test": {"A": lambda n: [f"198.{n % 250}.{n * 7 % 250}.9"]}}
+    with DnsLab(zone) as lab:
+        r = run(session(lab), max_names=300)
+        assert set(names(r)) == {"corp.test", "www.corp.test", "gslb.corp.test"}
+        assert r.data["unverified"] == ["shop.gslb.corp.test"]
+
+    def synth(packet, tcp):                 # any x.corp.test is an alias of x.cdn.example
+        name, qtype = question_of(packet)
+        return [reply(packet, [rr(name, 5, wire(name.split(".")[0] + ".cdn.example")),
+                               rr(name.split(".")[0] + ".cdn.example", 1, bytes([192, 0, 2, 1]))])]
+    with DnsLab(raw=synth) as lab:
+        assert names(run(session(lab), max_names=100, passive=False)) == {"corp.test": "given"}
+
+
 def test_exact_scope_names_are_kept_and_siblings_not_probed(passive):
     passive += ["app.corp.test", "db.corp.test"]
     with DnsLab({"*.corp.test": IP, "corp.test": IP}) as lab:
@@ -118,12 +135,13 @@ def test_dangling_wildcard_is_one_finding(passive):
 
 
 def test_probe_reads_page_and_needs_repeat(passive):
-    passive += ["pages.corp.test", "flaky.corp.test", "ok.corp.test", "self.corp.test"]
+    passive += ["pages.corp.test", "flaky.corp.test", "ok.corp.test", "self.corp.test", "howto.corp.test"]
     gone = (404, {"Content-Type": "text/html"}, "<title>Site  not &amp; found</title>There isn't a GitHub Pages site here.")
     zone = {"corp.test": IP, "org.github.io": IP, "ok.corp.test": {"CNAME": "org.github.io"},
-            "pages.corp.test": {"CNAME": "org.github.io"}, "flaky.corp.test": {"CNAME": "org.github.io"}, "self.corp.test": IP}
+            "pages.corp.test": {"CNAME": "org.github.io"}, "flaky.corp.test": {"CNAME": "org.github.io"}, "self.corp.test": IP,
+            "howto.corp.test": {"CNAME": "org.github.io"}}
     with DnsLab(zone) as lab:
-        pages = {"https://pages.corp.test/": gone, "https://self.corp.test/": gone,
+        pages = {"https://pages.corp.test/": gone, "https://self.corp.test/": gone, "https://howto.corp.test/": (200, {}, gone[2]),     # quotes the text
                  "https://ok.corp.test/": (200, {"Server": "nginx"}, "<title>Hi</title>")}
         s = session(lab, pages=pages)
         r = run(s, brute=False, permute=False, probe=True)
@@ -131,7 +149,7 @@ def test_probe_reads_page_and_needs_repeat(passive):
             ("takeover.unclaimed_service", "high", "firm", "https://pages.corp.test/")]
         host = {h["name"]: h for h in r.data["hosts"]}
         assert host["pages.corp.test"]["title"] == "Site not & found" and host["ok.corp.test"]["status"] == 200
-        assert len(s.sent) == 5 + 1 and len(r.urls) == 5
+        assert len(s.sent) == 6 + 1 and len(r.urls) == 6
         json.dumps(r.to_dict())
 
 

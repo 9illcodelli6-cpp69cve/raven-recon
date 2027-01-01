@@ -23,7 +23,7 @@ def detect(text: str) -> str:
     if head[:1] in "{[":
         try:
             doc = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):
             return "urls"
         if isinstance(doc, dict):
             if "openapi" in doc or "swagger" in doc:
@@ -43,6 +43,15 @@ def detect(text: str) -> str:
 
 def parse(text: str, fmt: str = "auto", base_url: str = "") -> list:
     """Requests found in ``text``. Raises ``ValueError`` on an unreadable file."""
+    try:
+        return _parse(text, fmt, base_url)
+    except ValueError:
+        raise
+    except Exception as exc:             # the file may be hostile: parsers raise more than ValueError
+        raise ValueError(f"the file could not be read ({type(exc).__name__})") from None
+
+
+def _parse(text: str, fmt: str, base_url: str) -> list:
     fmt = detect(text) if fmt == "auto" else fmt
     if fmt == "har":
         from ..importers.har import import_har

@@ -10,24 +10,85 @@
 On top of that it adds a second, independent scope check, a request budget, a per-host
 rate limit, a pause on HTTP 429/503 with ``Retry-After``, and observers that see every
 exchange (the engine uses one to run the passive analyzers on live traffic).
+
+``bind_credentials`` keeps the operator's session to the hosts the operator named: a wildcard
+scope also covers hosts somebody else runs (a taken-over subdomain, a user-content host).
+
+``TimedResponse`` is what both library-based senders read answers with: one overall deadline.
 """
 from __future__ import annotations
 
+import http.client
+import io
+import re
 import shlex
 import threading
 import time
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Mapping, Optional
 from urllib.parse import urlsplit
 
+from ..scope import hostname
 from ..security.redaction import redact
 
 CREDENTIAL_HEADERS = frozenset({
     "authorization", "cookie", "proxy-authorization", "x-api-key", "x-auth-token",
     "x-csrf-token", "x-xsrf-token", "x-access-token", "api-key",
 })
-STATE_CHANGING = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PROPFIND", "REPORT", "SEARCH", "QUERY"})
 MAX_RETRY_AFTER = 30.0
+MAX_CURL_BODY = 20_000
+RESPONSE_TIMEOUTS = 3           # a whole response may take this many read timeouts
+_SECRET_NAME = re.compile(r"auth|cookie|token|key|secret|session|csrf|xsrf|passw|credential", re.I)
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def is_credential(name: str) -> bool:
+    """Header names that hold a session or key, custom ones (``X-Session``) included."""
+    low = name.lower()
+    return low in CREDENTIAL_HEADERS or bool(_SECRET_NAME.search(low)) and not low.startswith(("sec-", "access-control-"))
+
+
+class _TimedReader(io.RawIOBase):
+    """Socket reads that also end when the whole response is overdue."""
+
+    def __init__(self, sock):
+        self._sock, self._raw, self._each = sock, sock.makefile("rb", buffering=0), sock.gettimeout()
+        self._end = None if self._each is None else time.monotonic() + RESPONSE_TIMEOUTS * self._each
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        if self._end is not None:
+            left = self._end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("the response took too long")
+            self._sock.settimeout(min(self._each, left))
+        return self._raw.readinto(buffer)
+
+    def close(self):
+        if not self.closed:
+            self._raw.close()
+        super().close()
+
+
+class TimedResponse(http.client.HTTPResponse):
+    """``http.client`` renews its timeout with every byte, so a server that drips (or sends
+    endless ``100 Continue`` heads) could hold a worker for hours. This one cannot."""
+
+    def __init__(self, sock, *args, **kw):
+        super().__init__(SimpleNamespace(makefile=lambda *_: io.BufferedReader(_TimedReader(sock))), *args, **kw)
+
+
+def _shell(text: str) -> str:
+    """One quoted word for bash. Control characters are written as escapes: raw ones could end a
+    terminal's bracketed paste and run the rest of the line."""
+    if not _CONTROL.search(text):
+        return shlex.quote(text)
+    text = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+    return "$'" + _CONTROL.sub(lambda m: "\\u%04x" % ord(m[0]), text) + "'"
 
 
 class StopScan(Exception):
@@ -74,10 +135,11 @@ class Req:
 
     @property
     def state_changing(self) -> bool:
-        return self.method in STATE_CHANGING
+        """True unless the method is known to be a read: an imported file can name any method."""
+        return self.method not in READ_METHODS
 
     def redacted_headers(self) -> dict:
-        return {k: ("[redacted]" if k.lower() in CREDENTIAL_HEADERS else v) for k, v in self.headers}
+        return {k: ("[redacted]" if is_credential(k) else v) for k, v in self.headers}
 
     def to_dict(self) -> dict:
         """Display form: credential headers are masked."""
@@ -88,12 +150,14 @@ class Req:
         """Copy-paste reproduction. Credentials become placeholders, never values."""
         parts = ["curl", "-sk", "-i", "-X", self.method]
         for k, v in self.headers:
-            shown = f"<your {k.lower()}>" if k.lower() in CREDENTIAL_HEADERS else v
+            shown = f"<your {k.lower()}>" if is_credential(k) else v
             parts += ["-H", f"{k}: {shown}"]
         if self.body:
-            parts += ["--data-binary", self.body]
+            # --data-raw: with --data-binary a body that starts with "@" names a local file to upload.
+            cut = len(self.body) - MAX_CURL_BODY
+            parts += ["--data-raw", self.body if cut <= 0 else f"{self.body[:MAX_CURL_BODY]}... [{cut} more characters]"]
         parts.append(self.url)
-        return " ".join(shlex.quote(p) for p in parts)
+        return " ".join(map(_shell, parts))
 
 
 @dataclass
@@ -148,7 +212,7 @@ class Resp:
         return cls(ok=bool(r.get("ok")) and not r.get("blocked"), status=int(r.get("status") or 0),
                    headers={str(k).lower(): str(v) for k, v in (r.get("headers") or {}).items()},
                    body=str(r.get("body") or ""), elapsed_ms=int(r.get("elapsed_ms") or 0),
-                   error=str(r.get("error") or ""), blocked=bool(r.get("blocked")),
+                   error=str(r.get("error") or "")[:500], blocked=bool(r.get("blocked")),
                    truncated=bool(r.get("truncated")), raw=r.get("raw") or b"",
                    header_pairs=tuple((str(k), str(v)) for k, v in r.get("header_pairs") or ()))
 
@@ -171,6 +235,8 @@ class Client:
         self.sent = 0
         self.errors = 0
         self.observers: list = []
+        self.withheld: set = set()               # hosts that did not get the session headers
+        self._bound: Optional[dict] = None       # host -> schemes named for it; None = every host
         self._clock = clock
         self._lock = threading.Lock()
         self._next: dict = {}
@@ -180,6 +246,56 @@ class Client:
             return bool(self._allows(url))
         except Exception:
             return False
+
+    def bind_credentials(self, urls: Iterable[str] = (), hosts: Iterable[str] = ()) -> None:
+        """Send the credentials among the default headers only to these hosts: the ones the
+        operator named. Over plain http only where no https URL of that host was the one named."""
+        bound: dict = {}
+        for url in urls:
+            try:
+                u = urlsplit(str(url).strip())
+                bound.setdefault(hostname(u.hostname or ""), set()).add(u.scheme.lower())
+            except ValueError:
+                continue
+        for host in hosts:
+            try:
+                bound.setdefault(hostname(str(host)), set())
+            except ValueError:
+                continue
+        self._bound = bound
+
+    def sends_credentials(self, url: str) -> bool:
+        if self._bound is None:
+            return True
+        try:
+            u = urlsplit(url)
+            schemes = self._bound.get(hostname(u.hostname or ""))
+        except ValueError:
+            return False
+        return schemes is not None and (not schemes or u.scheme.lower() == "https" or "http" in schemes)
+
+    def prepare(self, req: Req, *, identity: bool = True) -> Req:
+        """``req`` with the default headers it is sent with. A check may copy a default credential
+        into its own request; towards a host it is not meant for it is taken out there as well."""
+        own = [v for k, v in self.headers if is_credential(k)]
+        bound = bool(own) and not self.sends_credentials(req.url)
+        merged = {k.lower(): (k, v) for k, v in (self.headers if identity else ()) if not (bound and is_credential(k))}
+        dropped = bound and identity
+        for k, v in req.headers:
+            if bound and any(v == secret or len(secret) >= 8 and secret in v for secret in own):
+                dropped = True
+                continue
+            merged[k.lower()] = (k, v)
+        if dropped:
+            self.withheld.add((urlsplit(req.url).hostname or "").lower())
+        return req.with_(headers=tuple(merged.values()))
+
+    def withheld_note(self) -> str:
+        """What the operator must know about hosts that were tested without the session."""
+        hosts = sorted(self.withheld)
+        return "" if not hosts else (
+            "session headers were not sent to " + ", ".join(hosts[:10]) + (f" and {len(hosts) - 10} more" if len(hosts) > 10 else "")
+            + ": not a host (or https origin) you named. Name it as a target, or allow every in-scope host (--session-all-hosts)")
 
     @property
     def remaining(self) -> int:
@@ -221,13 +337,8 @@ class Client:
             return Resp(blocked=True, error="outside the engagement scope")
         host = (urlsplit(req.url).hostname or "").lower()
         self.admit(host)
-        headers = {}
-        for k, v in (self.headers if identity else ()):
-            headers[k.lower()] = (k, v)
-        for k, v in req.headers:
-            headers[k.lower()] = (k, v)
-        resp = Resp.from_result(self._send({"method": req.method, "url": req.url,
-                                            "headers": dict(headers.values()), "body": req.body}) or {})
+        resp = Resp.from_result(self._send({"method": req.method, "url": req.url, "body": req.body,
+                                            "headers": dict(self.prepare(req, identity=identity).headers)}) or {})
         if resp.blocked and any(w in resp.error.lower() for w in ("budget", "stopped", "emergency")):
             raise StopScan(resp.error)
         if not resp.ok:

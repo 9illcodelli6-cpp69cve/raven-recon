@@ -120,7 +120,7 @@ def test_guid_needs_an_owner_link():
         return js({"id": did, "title": DOCS[did][1], "body": "line one of it", "owner_id": DOCS[did][0]}) if did in DOCS else GONE
     path = f"/api/docs/{DOC_A}"
     res, _ = go({"/api/docs/*": authed(doc)}, ["/api/me", path])
-    assert ids(res) == [("authz.bola", "firm")] and res.findings[0].severity == "low"   # no private field recognised
+    assert ids(res) == [("authz.bola", "tentative")] and res.findings[0].severity == "low"   # no private field recognised
     assert "not guessable" in res.findings[0].description
 
     def bare(r, u, did):
@@ -219,7 +219,7 @@ def test_object_listed_for_both_accounts_is_shared_on_purpose():
     team = authed(lambda r, u, _: js({"items": [order("1001"), order("2002" if u["id"] == 202 else "1002")]}))
     res, _ = go({"/api/orders": team, "/api/orders/*": authed(vulnerable_order)}, ["/api/me", "/api/orders", "/api/orders/1001"])
     assert verdicts(res, "/orders/1001")["bob"] == "shared"
-    assert all(f.confidence == "firm" for f in res.findings)          # only the list itself is worth a look
+    assert all(f.confidence == "tentative" for f in res.findings)          # only the list itself is worth a look
 
 
 def test_personal_recommendations_and_coincidental_ids():
@@ -241,7 +241,7 @@ def test_personal_recommendations_and_coincidental_ids():
 def test_list_that_leaks_every_order():
     everything = authed(lambda r, u, _: js({"items": [order(o) for o in ORDERS]}))
     res, _ = go({"/api/export": everything}, ["/api/me", "/api/export"])
-    assert ids(res) == [("authz.bola", "firm")] and "shared directory" in res.findings[0].description
+    assert ids(res) == [("authz.bola", "tentative")] and "shared directory" in res.findings[0].description
 
 
 def test_unstable_answer_is_not_reported():
@@ -296,7 +296,7 @@ def test_same_workspace_lowers_confidence():
     def team_me(r, u, _):
         return js({**u, "org": {"id": 77, "name": "Lab Works Ltd"}})
     res, _ = go({"/api/me": authed(team_me), "/api/orders/*": authed(vulnerable_order)}, ["/api/me", "/api/orders/1001"])
-    assert ids(res) == [("authz.bola", "firm")] and "same organisation" in res.findings[0].description
+    assert ids(res) == [("authz.bola", "tentative")] and "same organisation" in res.findings[0].description
 
 
 # ── missing authentication, BFLA ─────────────────────────────────────────────

@@ -65,7 +65,7 @@ def test_read_finds(name):
     assert f.confidence == "confirmed" and f.severity == "high" and f.param == "file"
     assert ("[fonts]" if "windows" in name else "root:x:0:0:root:/root:/bin/bash") in f.evidence
     assert "daemon" not in json.dumps(f.to_dict()) and "daemon" not in f.response.body
-    assert len(lab.hits) <= 2 + 13
+    assert len(lab.hits) <= 2 + 14
 
 
 def test_read_expected_folder_prefix_and_json_body():
@@ -139,7 +139,7 @@ def test_read_costs_nothing_on_other_inputs():
     assert found == [] and len(lab.hits) == 3
 
 
-def test_read_unrepeatable_hit_is_only_firm():
+def test_read_unrepeatable_hit_is_not_reported():
     seen = []
 
     def once(r):
@@ -148,8 +148,28 @@ def test_read_unrepeatable_hit_is_only_firm():
             seen.append(v)
             return page(PASSWD if len(seen) == 1 else None)
         return page(normalises(v))
-    (f,), _ = scan(once)
-    assert f.confidence == "firm"
+    assert scan(once)[0] == [] and len(seen) == 2
+
+
+@pytest.mark.parametrize("match", [
+    lambda v: v.strip("./") and v in "read /etc/passwd or ../../../../../../../../etc/passwd",       # substring
+    lambda v: re.findall(r"\w+", v) and set(re.findall(r"\w+", v)) <= {"read", "etc", "passwd"}])      # words
+def test_read_article_about_the_file(match):
+    found, lab = scan(lambda r: page(ARTICLE if match(r.query["file"]) else "no such article"), "file=")
+    assert found == [] and len(lab.hits) <= 2 + 7
+
+
+@pytest.mark.parametrize("method,path,body", [
+    ("GET", "/file/delete", ""), ("GET", "/d", "action=remove"), ("DELETE", "/d", ""), ("PUT", "/d", ""),
+    ("POST", "/upload", ""), ("POST", "/editor", "content=hello"), ("POST", "/fs", "op=rename")])
+def test_requests_that_write_the_named_file_are_left_alone(method, path, body):
+    lab = Lab({path: lambda r: page(read(JOIN + r.query["file"]))})
+    extra = {"headers": {"Content-Type": "application/x-www-form-urlencoded"}, "body": body} if method == "POST" else {}
+    url = f"{path}?file=report.php" + ("&" + body if body and method == "GET" else "")
+    with lab.session(allow=("safe", "state_changing"), headers={"Cookie": "PHPSESSID=1"}) as s:
+        for check in (FileRead, PhpFilter):
+            assert run_check(s, check(), Req(lab.url(url), method, **extra), name="file") == []
+    assert len(lab.hits) == 2                         # the baseline
 
 
 def test_markers():
@@ -165,7 +185,7 @@ SOURCE = "<?php\n$db_password='hunter2hunter2';\necho 'home';"
 
 def php(r, *, wrappers=True, suffix="", php_header=True):
     v = r.query.get("page", "") + suffix
-    m = re.fullmatch(r"php://filter/convert\.base64-encode/resource=(.*)", v)
+    m = re.fullmatch(r"php://filter//?convert\.base64-encode/resource=(.*)", v)
     files = {"home.php": SOURCE, "index.php": SOURCE}
     if m and wrappers:
         out = base64.b64encode(files[m[1]].encode()).decode() if m[1] in files else "Warning: failed to open stream"

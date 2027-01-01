@@ -6,7 +6,7 @@ import re
 
 from ...analyzers.base import clip
 from .detect import Analysis, _names
-from .flow import norm
+from .flow import leaves, norm
 
 MAX_EDGES = 160
 
@@ -23,6 +23,9 @@ def access(a: Analysis, t) -> str:
                       ("maybe", "anyone (caller checked on some paths)")):
         if any(x.startswith(key) for x in labs):
             return text
+    if any(not c.path and c.hard and any(l[0] == "cmp" and l[1] not in ("==", "!=") and "time" in l[2].tags | l[3].tags and (l[2].has("s:") or l[3].has("s:")) for l in leaves(c.cond))
+           for c in t.of("check")):
+        return "anyone, within a stored time limit"
     return "anyone"
 
 
@@ -50,7 +53,7 @@ def entry_points(a: Analysis) -> list:
 
 def roles(a: Analysis) -> list:
     return [{"contract": a.c.name, "role": r, "protects": sorted(set(fs)),
-             "set_by": sorted({t.name + ("" if a.guarded(t, w) else " (unprotected)") for t, w in a.writers.get(r, ())})
+             "set_by": sorted({t.name + ("" if a.guarded(t, w) else f" ({access(a, t)})") for t, w in a.writers.get(r, ())})
              or (["constructor or declaration"] if r in a.m.vars else ["not visible in the source"])} for r, fs in sorted(a.roles.items())]
 
 
@@ -92,14 +95,17 @@ def call_graph(analyses: list) -> str:
 def trust(a: Analysis) -> list:
     """External code the contract relies on, and who chooses it."""
     words = {"fixed": "fixed at deployment", "admin": "changed by a privileged function", "user": "chosen by callers", "external": "returned by another contract",
-             "unknown": "origin not resolved"}
+             "unknown": "origin not resolved", "listed": "passed by callers, must match a registered or allow-listed entry (check who may register)"}
     out: dict = {}
     for t in (*a.traces, *a.views):
         for e in t.of("call"):
             if e.cls in ("self", "callback") or e.target.tags == {"sender"}:
                 continue
             name = e.target.ref or "/".join(sorted(e.target.names("p:") | e.target.names("i:") | e.target.names("s:"))) or e.ttype or "address"
-            row = out.setdefault((name, e.ttype), {"contract": a.c.name, "target": name, "type": e.ttype or "address", "methods": set(), "control": a.source(e.target, t, e)})
+            control = a.source(e.target, t, e)
+            if control == "admin" and e.target.has("p:"):
+                control = "listed"
+            row = out.setdefault((name, e.ttype), {"contract": a.c.name, "target": name, "type": e.ttype or "address", "methods": set(), "control": control})
             row["methods"].add(e.method)
     rows = [{**r, "methods": sorted(r["methods"]), "control": words[r["control"]]} for _, r in sorted(out.items())]
     missing = sorted({b for c in a.c.linear for b in c.missing})
@@ -159,6 +165,29 @@ def candidates(a: Analysis) -> list:
                     total = _getter(a, s.id)
                     out.append({"name": f"ether_covers_{s.id}", "why": f"{t.name}() adds msg.value to {s.id}",
                                 "code": [f'assertGe(address(target).balance, target.{total}(), "insolvent");'] if total else []})
+
+    def amount(w, other) -> set:                      # the value of x += y holds x itself and the numbers of casts
+        return {x for x in w.value.tags if x[:2] not in ("k:", "a:")} - {"s:" + w.id, "s:" + other.id}
+
+    for t in a.traces:
+        adds = [w for w in t.of("write") if w.op == "+=" and w.typ.startswith("uint")]
+        for m in adds:
+            for s in adds:                                           # position[id][user] against market[id]
+                if s.keys and len(m.keys) == len(s.keys) + 1 and [k.tags for k in m.keys[:-1]] == [k.tags for k in s.keys] and (m.id, s.id) not in done \
+                        and amount(m, s) == amount(s, m) and any(x.id == s.id and x.op == "-=" for x in (w for o in a.traces for w in o.of("write"))):
+                    done.add((m.id, s.id))
+                    out.append({"name": f"sum_{m.id}_equals_{s.id}", "why": f"per {len(s.keys)} leading key(s): {t.name}() adds the same amount to {m.id}[...] and {s.id}[...]", "code": []})
+        for c in t.of("check"):
+            for l in leaves(c.cond):
+                if l[0] != "cmp" or l[1] not in ("<=", ">="):
+                    continue
+                low, high = (l[2], l[3]) if l[1] == "<=" else (l[3], l[2])
+                if low.ref and high.ref and low.ref != high.ref and not low.has("p:") | high.has("p:") and low.ref in a.writers and high.ref in a.writers and low.typ[:4] == high.typ[:4] == "uint" \
+                        and ("<=", low.ref, high.ref) not in done:
+                    done.add(("<=", low.ref, high.ref))
+                    one, two = _getter(a, low.ref) if not low.keys else "", _getter(a, high.ref) if not high.keys else ""
+                    out.append({"name": f"{low.ref}_at_most_{high.ref}", "why": f"{t.name}() requires {low.ref} <= {high.ref}; it should hold after every call",
+                                "code": [f"assertLe(target.{one}(), target.{two}());"] if one and two else []})
     views = {v.name for v in a.views}
     if {"totalAssets", "totalSupply"} <= views | {v.name for v, _ in a.m.vars.values() if v.visibility == "public"}:
         out.append({"name": "share_price_never_falls", "why": "totalAssets / totalSupply exist; only a loss or a fee should lower the ratio (adjust for those)", "code": [

@@ -1,5 +1,6 @@
 import html
 import json
+import random
 import re
 import time
 import urllib.error
@@ -195,10 +196,53 @@ def test_oob_silence_and_off(monkeypatch):
     with lab.session() as s:
         for check in (SsrfOob(), SsrfOobHeaders()):
             assert not run_check(s, check, Req(lab.url("/fetch?url=http://a.test/")))
-    assert len(lab.hits) == 2
+    assert len(lab.hits) == 3
 
 
 def test_oob_headers_name_the_header(monkeypatch):
     found, lab, _ = oob_scan(monkeypatch, SsrfOobHeaders(), lambda o: lambda r: (o.contact(r.headers.get("referer", "")), "ok")[1], "/fetch")
     assert [(f.param, f.confidence, f.severity) for f in found] == [("Referer", "confirmed", "medium")]
-    assert len(lab.hits) == 3 and re.search(r"\?rvn\w+=1$", lab.hits[-1].raw_path)
+    assert len(lab.hits) == 4 and re.search(r"\?rvn\w+=1$", lab.hits[-1].raw_path)
+
+
+def test_no_fetched_header_is_sent_when_the_cache_ignores_the_query(monkeypatch):
+    found, lab, _ = oob_scan(monkeypatch, SsrfOobHeaders(), lambda o: lambda r: (200, {**H, "X-Cache": "HIT"}, "x"), "/fetch")
+    assert not found and len(lab.hits) == 3 and not any("x-forwarded-host" in h.headers for h in lab.hits)
+
+
+TEASERS = [f"<p>Customer number {n} says this shop is the best place in town</p>" for n in range(30)]
+
+
+def rotating_shop(rng, fetches):
+    """Home page and every other page show a random pick of the same teasers. Single-threaded, so seeded."""
+    def teasers(r=None):
+        return "<html><title>Acme Widgets Store</title>" + "".join(rng.sample(TEASERS, 12)) + "</html>"
+
+    def fetch(r):
+        own = fetches and urlsplit(r.query["url"]).path == "/"
+        return teasers().replace("<title>Acme Widgets Store</title>", teasers() if own else "")
+    return {"/fetch": fetch, "/": teasers}
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_rotating_content_is_not_taken_for_a_fetch(seed):
+    lab = Lab(rotating_shop(random.Random(seed), False))
+    with lab.session() as s:
+        assert not run_check(s, SsrfInband(), Req(lab.url("/fetch?url=http://cdn.test/")))
+
+
+def test_real_fetch_on_a_page_that_changes_by_itself():
+    """The rotating lines prove nothing; the robots rule that only the fetched file has does."""
+    lab = Lab({"/fetch": lambda r: "<p>" + random.choice(TEASERS) + "</p>" + (ROBOTS if "/robots.txt" in r.query["url"] else ""),
+               "/robots.txt": lambda r: (200, {"Content-Type": "text/plain"}, ROBOTS)})
+    with lab.session() as s:
+        f, = run_check(s, SsrfInband(), Req(lab.url("/fetch?url=http://cdn.test/")))
+    assert f.confidence == "confirmed" and f.detail["resource"] == "/robots.txt" and len(lab.hits) <= 2 + 2 + 16
+
+
+def test_error_is_found_when_the_scanned_value_fails_too():
+    """``url=test`` is a typical value of a parameter that was guessed, not seen."""
+    def handler(r):
+        return "ok" if "127.0.0.1" in r.query["url"] else (502, H, "curl: (6) Could not resolve host")
+    found, mine, _ = scan(handler, "/fetch?url=test")
+    assert [f.detail["proof"] for f in found] == ["error"] and len(mine) <= 2 + 8

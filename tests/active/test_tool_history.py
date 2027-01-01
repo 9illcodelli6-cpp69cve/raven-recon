@@ -46,6 +46,22 @@ def test_declutter_keeps_real_differences():
     assert _shapes(h + "/select-plan", h + "/alert-list") == 2
 
 
+@pytest.mark.parametrize("a,b", [
+    ("/a;jsessionid=AB12", "/a;jsessionid=CD34"), ("/p?PHPSESSID=abc", "/p"), ("/a//b", "/a/b"), ("/p?i[0]=1", "/p?i[1]=1"),
+    ("/x/5f3a9c1b2d4e", "/x/aabbccddeeff"), ("/x/507f1f77bcf86cd799439011", "/x/aabbccddeeffaabbccddeeff")])
+def test_session_ids_indexes_and_hex_ids_are_values(a, b):
+    assert history.shape("https://h.test" + a) == history.shape("https://h.test" + b)
+
+
+def test_crowded_folder_keeps_a_few_examples():
+    people = [f"https://h.test/user/{a}{b}" for a in "abcdefgh" for b in ("ann", "bob", "cid", "dan", "eve", "fay", "gus", "hal")]
+    routes = [u.replace("/user/", "/api/") for u in people]
+    kept, dropped = history.declutter([*people, "https://h.test/user/admin", "https://h.test/user/ann?tab=x", *routes])
+    users = [u for u in kept if "/user/" in u]
+    assert len(users) == 11 and "https://h.test/user/admin" in users and "https://h.test/user/ann?tab=x" in users
+    assert len(kept) - len(users) == 64 and dropped["same page, other values"] == 55 and sum(kept.values()) == 130
+
+
 def test_declutter_drops_noise_and_prefers_filled_https():
     kept, dropped = history.declutter([
         "http://a.test/p?id=1", "https://a.test/p?id=", "https://a.test/p?id=7", "https://a.test/a.css",

@@ -6,7 +6,8 @@ operator's own values plus the additions described here. DELETE is never replaye
 
 massassign.reflected (model: Param Miner, Arjun)
 ------------------------------------------------
-Reads the object back with GET (the ``Location`` of the write, else the same URL) and looks for
+Reads the object back with GET (the ``Location`` of the write, else ``<URL>/<id>`` when a POST answers
+201 with an ``id``, else the same URL) and looks for
 privileged-looking fields (role, owner, status, plan ...) that the write request does not offer.
 None: nothing is sent. Then, in this order:
 
@@ -141,9 +142,18 @@ class MassAssignment(Check):
         sent = doc[wrapper] if wrapper else doc
         plain = req.with_(headers=[h for h in req.headers if h[0].lower() not in ("content-type", "content-length")])
 
+        def created(written: Resp) -> str:
+            """Address of the object a POST created, or "" when the answer does not tell."""
+            if written.header("location") or req.method != "POST" or written.status != 201:
+                return written.header("location")
+            u, ident = urlsplit(req.url), matching_object(_load(written.body), {"id"}).get("id")
+            if u.query or isinstance(ident, bool) or not re.fullmatch(r"[\w-]{1,64}", str(ident)) or ident is None:
+                return ""
+            return f"{u.path.rstrip('/')}/{ident}"
+
         def read(written: Resp) -> dict:
-            url = urljoin(req.url, written.header("location"))
-            if urlsplit(url).netloc != urlsplit(req.url).netloc:
+            url = urljoin(req.url, created(written))
+            if urlsplit(url)[:2] != urlsplit(req.url)[:2]:      # another origin, or the same host without TLS
                 url = req.url
             resp = ctx.send(plain.with_(method="GET", url=url, body=""))
             return matching_object(_load(resp.body), set(sent)) if resp.status == 200 else {}
@@ -166,7 +176,7 @@ class MassAssignment(Check):
             answer = write({second: value2})
             after = read(answer)
             repeated = after.get(second) == value2
-            if req.method == "POST" and answer.header("location"):
+            if req.method == "POST" and created(answer):
                 final, left = after, list(marks)
             else:
                 final = read(ctx.send(req) if req.method == "PUT" else write(dict.fromkeys(marks)))

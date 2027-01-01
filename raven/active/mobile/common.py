@@ -128,6 +128,7 @@ class Report:
         self.base = f"{scheme}://" + (re.sub(r"[^\w.-]", "_", package, flags=re.ASCII)[:200] or "unknown") + "/"
         self.findings: list = []
         self.counts: Counter = Counter()
+        self.seen: set = set()
         self.review: list = []
         self.notes: list = []
 
@@ -138,6 +139,10 @@ class Report:
                   _masvs(*controls), fix, detail)
 
     def _add(self, rule, title, severity, confidence, where, evidence, param, cwe, references, fix, detail):
+        key = (rule, where, evidence, param)
+        if key in self.seen:
+            return
+        self.seen.add(key)
         self.counts[rule] += 1
         if self.counts[rule] <= MAX_PER_RULE:
             self.findings.append(Finding(
@@ -145,13 +150,14 @@ class Report:
                 url=self.base + quote(where[:400], safe="/$.-_"), evidence=evidence, param=param[:200],
                 remediation=fix, cwe=cwe, references=references, detail=detail))
 
-    def signals(self, signals, library=lambda name: False) -> None:
-        """Signals of the repo's manifest analyzer. Informational ones only go to the review list."""
+    def signals(self, signals, library=lambda name: False, launchers=frozenset()) -> None:
+        """Signals of the repo's manifest analyzer. Informational ones only go to the review list, and so does the launcher
+        activity, which every app has to export."""
         for s in signals:
             kind = s.kind.removeprefix("mobile_manifest.")
             severity = s.severity
             if (kind == "android.deeplink-activity" or s.detail.get("reason") == "google-api-key"
-                    or library(s.detail.get("component", ""))):
+                    or library(s.detail.get("component", "")) or kind == "android.exported-activity" and s.detail.get("component") in launchers):
                 severity = "info"
             if severity == "info":
                 if len(self.review) < 400:
@@ -173,6 +179,10 @@ class Report:
 
 # ── strings: endpoints, cloud resources, secrets ─────────────────────────────
 
+# Rust and Go strings carry no terminator: addresses, build paths and words run into each other
+_JOIN = re.compile(r"(?<=[^/?&=#])(?=https?://)")
+_GLUE = re.compile(r"/(?:home|Users|root|rustc|builds?)/[\w.-]+/")
+_GLUED_HOST = re.compile(r"(\w+://[\w.-]+?\.(?:com|net|org|io|dev|app|eu|co|ai|cloud))(?:[a-z]{6,}|[A-Z]\w*)(?=[/?#:]|$)")
 _URL = re.compile(r"(?:https?|wss?)://[A-Za-z0-9][A-Za-z0-9.-]{1,253}(?::\d{1,5})?(?:[/?#][\w.~:/?#\[\]@!$&()*+,;=%{}-]{0,600})?",
                   re.ASCII | re.I)
 _PATH = re.compile(r"/?(?:api|rest|graphql|oauth2?|v\d{1,2}|users?|accounts?|auth|admin|internal|private|payments?|"
@@ -182,7 +192,9 @@ _NOISE = re.compile(
     r"developer\.android\.com|developer\.apple\.com|apple\.com\.dtds|developers\.google\.com|issuetracker\.google\.com|"
     r"goo\.gle|goo\.gl|github\.com|github\.io|youtrack\.jetbrains\.com|kotlinlang\.org|mozilla\.org|slf4j\.org|"
     r"openjdk\.java\.net|oracle\.com|json-schema\.org|opensource\.org|creativecommons\.org|ietf\.org|cs\.android\.com|"
-    r"play\.google\.com|flutter\.dev|dart\.dev|reactjs\.org|react\.dev|reactnative\.dev|docs\.[\w.-]+|fb\.me|bit\.ly)$", re.I)
+    r"javax\.xml\.[\w.]+|dashif\.org|aomedia\.org|gnu\.org|fsf\.org|eclipse\.org|android\.googlesource\.com|domain\.com|default\.url|"
+    r"play\.google\.com|flutter\.dev|dart\.dev|reactjs\.org|react\.dev|reactnative\.dev|docs\.[\w.-]+|fb\.me|bit\.ly)$|^(?:cloud|firebase|console\.firebase)\.google\.com$", re.I)
+_ERROR_CODE = re.compile(r"(?:auth|storage|functions)/(?=[a-z-]*(?:invalid|not-|-not|failed|unsupported|too-many|already|mismatch|missing|expired|disabled))[a-z-]+\Z")          # Firebase error names, not addresses
 _CLOUD = tuple((kind, re.compile(rx, re.I | re.ASCII)) for kind, rx in (
     ("firebase-database", r"(?<![\w.-])[a-z0-9-]{3,63}\.(?:firebaseio\.com|[a-z0-9-]{4,30}\.firebasedatabase\.app)"),
     ("firebase-storage", r"firebasestorage\.googleapis\.com/v0/b/[\w.-]{3,100}|(?<![\w.-])[a-z0-9-]{3,63}\.(?:appspot\.com|firebasestorage\.app)"),
@@ -214,9 +226,13 @@ class Strings:
     def text(self, text: str, where: str = "", paths: bool = True) -> None:
         """URLs and cloud names in one string. ``where`` is the class or file it came from."""
         if "://" in text:
-            for m in _URL.finditer(text[:200_000]):
-                self.url(m.group().rstrip(".,;:)]"), where)
-        elif paths and _PATH.match(text):
+            native = where.startswith("lib/")
+            for part in _JOIN.split(text[:200_000]) if native else (text[:200_000],):
+                for m in _URL.finditer(part):
+                    url = m.group()
+                    cut = _GLUE.search(url, 8) if native else None
+                    self.url((_GLUED_HOST.sub(r"\1", url[:cut.start()] if cut else url) if native else url).rstrip(".,;:)]"), where)
+        elif paths and _PATH.match(text) and not _ERROR_CODE.match(text):
             _note(self.paths, text, where)
         if _CLOUD_HINT.search(text[:200_000]):
             for kind, rx in _CLOUD:

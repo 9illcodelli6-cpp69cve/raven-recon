@@ -1,15 +1,17 @@
 """cmdi.* against a real ``sh -c`` with a fixed harmless prefix (echo) and no PATH, on loopback only."""
+import random
 import re
 import shlex
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from raven.active.checks import cmdi
 from raven.active.checks.cmdi import CmdiEcho, CmdiOob, CmdiTime, echo_payload
 from raven.active.engine import Scanner, ScanOptions
-from raven.active.http import Req
+from raven.active.http import Req, Resp
 from raven.active.oob import Interaction, Oob
 
 from .lab import Lab, run_check
@@ -20,7 +22,8 @@ HTML = {"Content-Type": "text/html"}
 def sh(command, path="/nonexistent"):
     """Only builtins run unless ``path`` is given; empty environment, root as working directory."""
     out = subprocess.run(["/bin/sh", "-c", command], env={"PATH": path}, cwd="/", stdin=subprocess.DEVNULL,
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, text=True)
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=8, text=True,
+                         errors="replace")        # echo turns the \123 of a split host name into one byte
     return out.stdout
 
 
@@ -132,8 +135,8 @@ def test_time(quick, template):
         sh(template % r.query["ip"], path="/usr/bin:/bin")
         return "done"
     found, hits = scan(route, CmdiTime())
-    assert [f.confidence for f in found] == ["confirmed"] and len(hits) == 4
-    assert found[0].detail["technique"] == "; sleep" and len(found[0].detail["elapsed_ms"]) == 4
+    assert [f.confidence for f in found] == ["confirmed"] and len(hits) == 6
+    assert found[0].detail["technique"] == "; sleep" and len(found[0].detail["elapsed_ms"]) == 6
 
 
 def test_time_safe_pages(quick):
@@ -157,6 +160,28 @@ def test_time_safe_pages(quick):
     for route, cap in ((quoted, 3), (sometimes_slow, 4), (slow_on_input, 2), (always_slow, 3)):
         found, hits = scan(route, CmdiTime())
         assert not found and len(hits) <= cap
+
+
+def test_server_that_stalls_now_and_then(monkeypatch):
+    """Delays of exactly two or three seconds at random must not add up to a proof."""
+    rng = random.Random(4)
+    point = SimpleNamespace(request=Req("http://lab.test/p?ip=a"), kind="query", name="ip", append=lambda s: Req("http://lab.test/p?ip=a"))
+    monkeypatch.setattr("raven.active.checks.cmdi.deletes", lambda p: False)
+    answer = lambda *a: Resp(True, 200, {}, "x", elapsed_ms=rng.choice((20, 20, 20, 2020, 3020)))
+    calm = SimpleNamespace(samples=[Resp(True, 200, {}, "x", elapsed_ms=20)])
+    ctx = SimpleNamespace(send=answer, baseline=lambda r: calm)
+    found = sum(bool(list(CmdiTime().run_point(ctx, point, None))) for _ in range(3000))
+    assert found <= 30                                # about 0.4 %; with four measurements it was 3 %
+
+
+@pytest.mark.parametrize("url,method", [("/file/delete?ip=a", "GET"), ("/p?ip=a&action=remove", "GET"), ("/p?ip=a", "DELETE")])
+def test_deletions_get_no_probe(url, method):
+    """``rm -r /srv/$ip/cache`` cut off after the value would delete too much."""
+    lab = Lab({"/p": lambda r: "x", "/file/delete": lambda r: "x"})
+    with lab.session(allow=("safe", "intrusive", "state_changing")) as s:
+        for check in (CmdiEcho, CmdiTime, CmdiOob):
+            assert run_check(s, check(), Req(lab.url(url), method), name="ip") == []
+    assert len(lab.hits) == 2
 
 
 def test_risk_and_delay_limits():

@@ -3,12 +3,14 @@
 Nothing is bundled or downloaded: point ``--dir`` at a template file or folder you have. Every request obeys
 the scope, budget and rate of the session. Supported: path and raw requests, payloads, variables, helper
 functions, status/word/regex/binary/size/dsl matchers, regex/kval/json/dsl extractors, multi-request
-templates, redirects inside the scope, and out-of-band matchers when an OOB server is configured.
+templates, a ``flow`` that only chains ``http(n)`` with ``&&``, ``||`` and parentheses, redirects inside the scope, and
+out-of-band matchers when an OOB server is configured.
 Templates that need something else are skipped, with the reason.
 
 Safety: dos, brute-force, credential-stuffing and token-spray templates never run. fuzz, intrusive, default-login,
 time-delay and similar templates need the "intrusive" opt-in; POST/PUT/PATCH/DELETE and other writing methods need "state_changing".
-A match is dropped when a random path next to the matched URL matches as well.
+A match is dropped when a random path next to the matched URL matches as well. Matches without such a control (answers
+to POST and the like) and matches that rest on a status code or a version number are "tentative".
 
 Traffic per target: one request for the technology fingerprint, then what each template asks for (at most 200
 requests), plus one control request per match. Identical GET requests of different templates are sent once.

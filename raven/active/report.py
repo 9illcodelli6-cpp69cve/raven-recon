@@ -1,11 +1,21 @@
 """Scan output as Markdown or SARIF (JSON is ``ScanReport.to_dict``)."""
 from __future__ import annotations
 
+import re
+from urllib.parse import quote
+
 from .engine import ScanReport
 
 
 def _line(text) -> str:
-    return " ".join(str(text).split()).replace("|", "\\|").replace("<", "&lt;")
+    """Target text as plain Markdown text: no link, image (a tracking request in most viewers),
+    code span, table cell or HTML."""
+    return re.sub(r"([\\`*|\[\]])", r"\\\1", " ".join(str(text).split())).replace("<", "&lt;")
+
+
+def _span(text) -> str:
+    """Inside a code span nothing but the closing backtick is special."""
+    return "`" + " ".join(str(text).split()).replace("`", "%60") + "`"
 
 
 def _code(text) -> str:
@@ -28,7 +38,7 @@ def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
         d = f.to_dict()
         out += [f"## {i}. {_line(f.title)}", "",
                 f"- **Severity:** {f.severity}", f"- **Confidence:** {f.confidence}",
-                f"- **Where:** {f.method} `{_line(f.url).replace('`', '%60')}`" + (f", {f.point} `{_line(f.param)}`" if f.param else ""),
+                f"- **Where:** {_line(f.method)} {_span(f.url)}" + (f", {f.point} {_span(f.param)}" if f.param else ""),
                 f"- **Check:** `{f.check_id}`" + (f" ({f.cwe})" if f.cwe else ""), "",
                 f"**Evidence:** {_line(f.evidence)}", ""]
         if f.description:
@@ -39,7 +49,7 @@ def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
             out += [f"**Fix:** {_line(f.remediation)}", ""]
     if report.signals:
         out += ["## Passive review signals", "", "| Severity | Signal | Where | Seen |", "|---|---|---|---|"]
-        out += [f"| {g['severity']} | {_line(g['title'])} | {_line(g['url'])[:120]} | {g['count']} |" for g in report.signals[:100]]
+        out += [f"| {g['severity']} | {_line(g['title'])} | {_line(g['url'][:120])} | {g['count']} |" for g in report.signals[:100]]
         out.append("")
     if report.skipped or report.errors:
         out += ["## Not tested", ""] + [f"- {_line(x)}" for x in (report.skipped + report.errors)[:100]] + [""]
@@ -49,14 +59,20 @@ def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
 _LEVEL = {"critical": "error", "high": "error", "medium": "warning", "low": "note", "info": "note"}
 
 
+def _plain(text) -> str:
+    """SARIF viewers turn ``[text](target)`` in a message into a link."""
+    return re.sub(r"([\\\[\]])", r"\\\1", str(text))
+
+
 def to_sarif(report: ScanReport) -> dict:
     rules, results = {}, []
     for f in report.findings:
-        rules.setdefault(f.check_id, {"id": f.check_id, "shortDescription": {"text": f.title},
+        rules.setdefault(f.check_id, {"id": f.check_id, "shortDescription": {"text": _plain(f.title)},
                                       "properties": {"tags": [f.cwe] if f.cwe else []}})
         results.append({"ruleId": f.check_id, "level": _LEVEL[f.severity],
-                        "message": {"text": f"{f.title} ({f.confidence}). {f.evidence}"},
-                        "locations": [{"physicalLocation": {"artifactLocation": {"uri": f.url}}}],
+                        "message": {"text": _plain(f"{f.title} ({f.confidence}). {f.evidence}")},
+                        "locations": [{"physicalLocation": {"artifactLocation": {
+                            "uri": quote(f.url, safe="%/:?#[]@!$&'()*+,;=-._~", errors="replace")}}}],
                         "properties": {"confidence": f.confidence, "severity": f.severity, "param": f.param}})
     return {"version": "2.1.0", "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "runs": [{"tool": {"driver": {"name": "RAVEN active", "rules": list(rules.values())}}, "results": results}]}

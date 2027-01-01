@@ -198,3 +198,31 @@ def test_real_javascript_merges_are_told_apart_and_left_clean(merge, hit):
         return status, JSON, text
     found, _ = run(JsonPrototypePollution, route, method="POST")
     assert [f.confidence for f in found] == (["confirmed"] if hit else [])
+
+
+def test_created_objects_are_followed_by_id():
+    """The usual API: 201 with the new id in the body and no Location header."""
+    objects = {}
+
+    def users(r):
+        oid = len(objects) + 1
+        objects[oid] = {"id": oid, "role": "user", **r.json}
+        return reply({"data": {"id": oid}}, 201)
+    lab = Lab({"/users": users, "/users/*": lambda r: reply(objects[int(r.path.rsplit("/", 1)[1])])})
+    with lab.session(allow=ALLOW) as s:
+        f, = run_check(s, MassAssignment(), Req(lab.url("/users"), "POST", JSON, '{"name":"x"}'))
+    assert f.confidence == "firm" and len(objects) == 4 and len(f.detail["left_on_object"]) == 2
+
+
+def test_object_is_not_read_back_without_tls():
+    """A Location that drops https would send the session in clear."""
+    asked = []
+
+    def send(d):
+        asked.append((d["method"], d["url"]))
+        return {"ok": True, "status": 200, "headers": {"Location": "http://app.test/users/1"}, "body": '{"name":"x","role":"user"}'}
+    from raven.active.http import Client
+    from raven.active.session import Session
+    s = Session(Client(send, allows_url=lambda u: True, rate=1e6, headers={"Cookie": "session=abc"}), None, allow_risk=ALLOW)
+    run_check(s, MassAssignment(), Req("https://app.test/users", "POST", JSON, '{"name":"x"}'))
+    assert len(asked) > 2 and all(u.startswith("https:") for _, u in asked)

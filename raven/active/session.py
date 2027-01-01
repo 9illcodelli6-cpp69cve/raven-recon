@@ -11,13 +11,19 @@ The same declaration drives the command line, the local API and the web UI.
 """
 from __future__ import annotations
 
+import math
+import re
 import threading
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from .compare import Baseline
 from .http import Client, Req, Resp
 from .oob import NoOob, Oob
+from .raw import RawSender
+
+MAX_BASELINE_CHARS = 64_000_000         # response text kept for reuse; older baselines are learned again
 
 
 @dataclass(frozen=True)
@@ -49,8 +55,11 @@ class Param:
             if isinstance(value, bool):
                 raise ValueError(f"{self.name} must be a number")
             try:
-                return int(value) if self.kind == "int" else float(value)
-            except (TypeError, ValueError):
+                number = int(value) if self.kind == "int" else float(value)
+                if not math.isfinite(number):
+                    raise ValueError
+                return number
+            except (TypeError, ValueError, OverflowError):
                 raise ValueError(f"{self.name} must be a number") from None
         if self.kind == "list":
             items = value if isinstance(value, (list, tuple)) else str(value).splitlines()
@@ -66,6 +75,36 @@ def coerce_params(module, raw: dict) -> dict:
     if extra:
         raise ValueError("unknown parameter: " + ", ".join(extra))
     return {name: p.coerce(raw.get(name)) for name, p in known.items()}
+
+
+def named_targets(module, params: dict) -> tuple:
+    """``(urls, hosts)`` the operator named in a tool's parameters: where the session may go.
+    A file counts only when it is the tool's required input (the requests or the specification)."""
+    from .seeds import parse
+    urls, hosts = [], []
+    for p in module.PARAMS:
+        value = params.get(p.name)
+        if p.binary or not value:
+            continue
+        if p.file:
+            for block in re.split(r"(?m)^###.*$", value) if p.required else ():
+                try:
+                    urls += [r.url for r in parse(block.strip())]
+                except ValueError:
+                    pass
+                hosts += [h.partition(":")[0] for h in re.findall(r"(?im)^host:[ \t]*([^\s\[\]]+)[ \t\r]*$", block[:65536])]
+            continue
+        for item in value if isinstance(value, list) else [value]:
+            if isinstance(item, str) and len(item) < 8192:
+                (urls if "://" in item else hosts).append(item)
+    return urls, hosts
+
+
+class BoundRawSender(RawSender):
+    """The raw sender with the client's rule for where session headers go (``Client.prepare``)."""
+
+    def head_lines(self, req: Req, *, identity: bool = True) -> list:
+        return super().head_lines(self.client.prepare(req, identity=identity), identity=False)
 
 
 @dataclass
@@ -97,7 +136,7 @@ class Session:
     dns: Any = None                              # raven.active.dns.Resolver, if available
     log: Callable[[str], None] = lambda text: None
     partial: Optional[Callable[[], "ToolResult"]] = None   # what a tool has so far, read after StopScan
-    _baselines: dict = field(default_factory=dict)
+    _baselines: dict = field(default_factory=OrderedDict)
     _lock: Any = field(default_factory=threading.Lock)
 
     def allows_risk(self, risk: str) -> bool:
@@ -120,9 +159,17 @@ class Session:
         key = (req, samples)
         with self._lock:
             if key in self._baselines:
+                self._baselines.move_to_end(key)
                 return self._baselines[key]
         got = [r for r in (self.client.send(req) for _ in range(samples)) if r.ok]
+        for r in got:
+            r.raw = b""                  # the text is enough, and a big target has many of these
         value = Baseline(got, reflected) if got else None
         with self._lock:
             self._baselines[key] = value
+            kept = 0
+            for old in reversed(list(self._baselines)):
+                kept += sum(len(s.body) for s in self._baselines[old].samples) if self._baselines[old] else 0
+                if kept > MAX_BASELINE_CHARS and old != key:
+                    del self._baselines[old]
         return value

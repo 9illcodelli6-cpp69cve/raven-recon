@@ -67,8 +67,9 @@ def test_reflection_with_session_data_is_high_and_leaks_no_secret():
     (cors(lambda o: o, body=lambda r: "<p>public</p>"), COOKIE, "low"),     # same for everyone
     (echo, None, "medium"),                                                 # no session to compare with
     (echo, {"Authorization": "Bearer abc"}, "low"),                         # browsers never attach it
-    (cors(lambda o: o, creds=""), COOKIE, "info"),
-    (cors(lambda o: o, creds="True"), COOKIE, "info"),                      # wrong spelling: browsers refuse
+    (lambda r: (200, {**echo(r)[1], "Content-Type": "application/javascript"}, "var a=1"), None, "low"),   # static file
+    (lambda r: (302, {**echo(r)[1], "Location": "/login"}, ""), None, "low"),
+    (lambda r: (401, echo(r)[1], ""), None, "medium"),                      # protected: worth a look with a session
 ])
 def test_severity_follows_impact(handler, headers, severity):
     assert one(probe(handler, headers=headers)[0]).severity == severity
@@ -122,6 +123,17 @@ def test_no_false_positive(handler):
     global once
     once = itertools.count()
     assert probe(handler, host="app.example.com")[0] == []
+
+
+@pytest.mark.parametrize("creds", ["", "True", "false"])
+def test_reflection_without_credentials_is_no_more_than_a_star(creds):
+    assert probe(cors(lambda o: o, creds=creds))[0] == []
+
+
+def test_origin_is_not_sent_to_a_cache_that_ignores_the_query():
+    """The reflected origin would be stored for every visitor of the page."""
+    _, lab = probe(lambda r: (200, {**echo(r)[1], "X-Cache": "HIT"}, page(r)))
+    assert len(lab.hits) == 3 and not any("origin" in r.headers for r in lab.hits)
 
 
 def test_wildcard_costs_one_request():

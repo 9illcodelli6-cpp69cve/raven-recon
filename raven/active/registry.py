@@ -9,10 +9,11 @@ from .model import Check
 CHECK_MODULES = (
     "sqli", "nosqli", "ssti", "cmdi", "xss", "lfi", "xxe", "redirect", "ssrf", "injection_headers",
     "cors_probe", "cache", "exposure", "access_bypass", "jwt_active", "state_writes", "framing", "websocket",
+    "oauth",
 )
 TOOL_MODULES = (
     "apitest", "authz", "contract", "crawl", "discover", "fingerprint", "graphql", "history", "jsrecon",
-    "mobile", "oob_listen", "params", "race", "subs", "templates",
+    "mobile", "oob_listen", "params", "ports", "race", "stored", "subs", "templates", "tls", "upload",
 )
 
 _CHECKS: dict = {}

@@ -94,7 +94,7 @@ def test_elements_attributes_and_links_are_never_built_from_data():
 def test_labels_password_fields_and_live_regions():
     labels = {a.get("for") for t, a in DOM.elements if t == "label"}
     for tag, a in DOM.elements:
-        if tag in ("input", "select", "textarea") and a["id"] not in ("ac-intrusive", "ac-state"):   # wrapped by their label
+        if tag in ("input", "select", "textarea") and a["id"] not in ("ac-intrusive", "ac-state", "ac-allhosts"):   # wrapped by their label
             assert a["id"] in labels, a
         if tag == "button":
             assert a["type"] == "button"
@@ -190,9 +190,10 @@ SCENARIO = r"""
   assert.deepStrictEqual(calls[calls.length-1],['POST','/api/jobs/def456/cancel',{}]);
   hold({job_id:'def456',state:'CANCELLED',requests:1,progress:[],error:'cancelled',result:{findings:[],lines:[X],data:{k:X}}});await tick();
   assert.ok($('ac-msg').textContent.includes('cancelled')&&out.textContent.includes(X)&&out.textContent.includes('Full data'));
-  // refused by the API
+  // refused by the API; the wide session switch is sent only when it is on
+  assert.ok(calls.filter(c=>c[0]==='POST').every(c=>!('session_all_hosts' in c[2])));$('ac-allhosts').checked=true;
   replies=[{error:'rate: at most 3'}];$('ac-start').click();await tick();
-  assert.strictEqual($('ac-msg').textContent,'rate: at most 3');assert.strictEqual($('ac-start').disabled,false);
+  assert.strictEqual($('ac-msg').textContent,'rate: at most 3');assert.strictEqual(calls[calls.length-1][2].session_all_hosts,true);assert.strictEqual($('ac-start').disabled,false);
   let n=0;$('navActive').addEventListener('click',()=>{n++;});
   assert.ok($('navActive').fire('keydown',{key:'Enter'}).prevented&&$('navActive').fire('keydown',{key:' '}).prevented);assert.strictEqual(n,2);
   console.log('ok');

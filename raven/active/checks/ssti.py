@@ -11,7 +11,7 @@ is never part of the payload, so a page that merely echoes its input cannot matc
    an inverted section that is kept next to a normal section that is dropped.
 3. A value that looks like an identifier and is not echoed gets two "code context" probes, which close
    the surrounding expression first.
-4. A hit needs a control (same operands, no delimiters) and a repeat with other operands. At most three
+4. A hit needs a control (arithmetic in plain brackets) and a repeat with other operands. At most three
    more constant expressions (``{{3*'4'}}``) then tell the engine family apart.
 
 Payloads contain constants, operators and (for engine identification) one upper-case filter. They never
@@ -211,7 +211,7 @@ class SstiEval(Check):
                 return
 
     def _prove(self, ctx, point, syntax, prefix=""):
-        """Second product, control without delimiters, then the engine."""
+        """Second product, control without template delimiters, then the engine."""
         probe = make_probe(syntax, prefix)
         request = point.build(probe.payload)
         resp = ctx.send(request)
@@ -220,7 +220,8 @@ class SstiEval(Check):
             return
         a, b = _operands()
         left, right = _mark(), _mark()
-        control = point.build(f"{prefix}{left}{a}*{b}{right}")
+        # Brackets in place of the delimiters, so that a page that fills in sums in any text sees one here too.
+        control = point.build(f"{prefix}{left}(({a}*{b})){right}")
         if re.search(rf"{left}\W{{0,3}}{_number(a * b)}\W{{0,3}}{right}", _text(ctx.send(control)), re.I):
             return                                          # the page computes plain input by design
 
@@ -235,7 +236,7 @@ class SstiEval(Check):
             url=point.request.url, point=point, request=request, response=resp, confidence="confirmed",
             title=f"{self.info.title}{known}",
             evidence=f"{probe.payload} was rendered as {hit[0]}; a first probe with other operands was evaluated "
-                     f"too, and the same arithmetic without delimiters ({a}*{b}) was not.",
+                     f"too, and the same arithmetic in plain brackets (({a}*{b})) was not.",
             description="The value is compiled as part of a template on the server. Only constant arithmetic was "
                         "run; whether the engine gives access to code or data was not tested.",
             steps=[control], detail={"syntax": syntax, "engine": engine, "payload": probe.payload,

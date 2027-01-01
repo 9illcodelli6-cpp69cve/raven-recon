@@ -40,6 +40,7 @@ import time
 import hashlib as _hashlib
 from urllib.parse import urlsplit
 
+from raven.active.http import TimedResponse
 from raven.scope import canonical_url
 from raven.api.scheduler import (
     Cancelled as _CancelledSignal, BudgetExhausted, SchedulerStopped,
@@ -76,6 +77,8 @@ def _pick_public_ip(host):
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
+    response_class = TimedResponse
+
     def __init__(self, host, ip, port, timeout):
         super().__init__(host, port, timeout=timeout)
         self._pinned_ip = ip
@@ -85,6 +88,8 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    response_class = TimedResponse
+
     def __init__(self, host, ip, port, timeout, context):
         super().__init__(host, port, timeout=timeout, context=context)
         self._pinned_ip = ip
