@@ -31,13 +31,14 @@ import secrets
 import time
 from collections import Counter
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
+from itertools import islice
 from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional
 from urllib.parse import urljoin, urlsplit
 
 from ..active import registry
 from ..active.coverage import HOST, REQUEST, TESTED, place
-from ..active.engine import ScanOptions, Scanner, group_signal, merge_findings, origin_of, request_key
+from ..active.engine import PassiveObserver, ScanOptions, Scanner, group_signal, merge_findings, origin_of, request_key
 from ..active.http import Req, StopScan, is_credential
 from ..active.model import Finding, insertion_points
 from ..active.session import Session, coerce_params, signed_out
@@ -176,7 +177,8 @@ class Hunt:
         self._claims: list = []                     # (set, items added for work that is not finished yet)
         self._refused: set = set()                  # origins whose robots.txt the operator did not want read
         self._round_at, self._before, self._started = 1, 0.0, clock()
-        self._sent_before = guard.requests - self.client.sent if saved else 0
+        self._others = guard.requests - self.client.sent      # requests of the same guard that are not this run's
+        self._sent_before = 0                       # requests of its earlier parts
         self.signed_out = ""                        # why the session looks ended, when that was asked
         self._top = float("inf")                    # the request limit of a run whose rules were tightened meanwhile
         self._rules, self._reserve = guard.rules, 0.0
@@ -291,6 +293,7 @@ class Hunt:
             return
         self._rules = rules
         self.client.rate = min(self.client.rate, rules.rate)
+        self._keep_time = min(self._keep_time, rules.max_minutes * 60 * RESERVE)
         left = max(0, rules.max_requests - self.guard.requests)
         if self.client.sent + left < self._limit:
             self._limit = self.client.sent + left
@@ -1484,8 +1487,10 @@ class _Telling(Scanner):
     """The scanner, whose findings and finished tests are written down at once."""
 
     def __init__(self, hunt: Hunt, options: ScanOptions):
+        self._saved, self._passive, self._told = hunt.saved, None, 0
+        if self._saved:
+            options, self._passive = replace(options, passive=False), PassiveObserver()       # its own, to look into
         super().__init__(hunt.session, options)
-        self._saved = hunt.saved
         if self._saved:
             self._findings = _Noted(self._saved.finding)
 
@@ -1493,14 +1498,29 @@ class _Telling(Scanner):
         super()._guard(check, where, normal, fn, *args)
         if self._saved and not check.info.needs_oob and (mark := self._coverage.get(check.info.id, where)):    # a blind one waits for its callback
             self._saved.cell(check.info.id, where, mark)
+            self._tell_signals()
+
+    def _tell_signals(self) -> None:
+        with self._passive._lock:
+            new = [dict(row) for row in islice(self._passive._signals.values(), self._told, None)]      # in the order they came
+            self._told += len(new)
+        for row in new:
+            self._saved.signal(row)
 
     def run(self, seeds) -> object:
-        report = super().run(seeds)
-        if self._saved:
-            blind = {c.info.id for c in self._checks if c.info.needs_oob}
-            for check, where, mark in self._coverage.rows():
-                if check in blind or mark.outcome in ("no_answer", "held", "refused"):
-                    self._saved.cell(check, where, mark)
+        if not self._saved:
+            return super().run(seeds)
+        watching = self.session.client.observers
+        watching.append(self._passive)
+        try:
+            report = super().run(seeds)
+        finally:
+            watching.remove(self._passive)
+        report.signals = self._passive.signals()
+        blind = {c.info.id for c in self._checks if c.info.needs_oob}
+        for check, where, mark in self._coverage.rows():
+            if check in blind or mark.outcome in ("no_answer", "held", "refused"):
+                self._saved.cell(check, where, mark)
         return report
 
 

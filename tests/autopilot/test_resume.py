@@ -115,6 +115,28 @@ def test_a_killed_hunt_goes_on_where_it_was(tmp_path, at):
     assert verify_audit(audit, h.guard.audit.head) == "" and [r["event"] for r in log(tmp_path)].count("resumed") == 1
 
 
+def test_signals_of_a_scan_that_was_cut_are_kept(tmp_path):
+    lab, small, file = site(False), {"max_rounds": 1, "sweep": False}, tmp_path / "resume" / "signals.jsonl"
+    leak = "-----BEGIN RSA PRIVATE KEY-----\n" + "MIIEowIBAAKCAQEA7" * 20 + "\n-----END RSA PRIVATE KEY-----"
+    lab.routes["/hello"] = lambda r: page(leak)
+    with part(lab, tmp_path, options=small) as (h, run):
+        send = h.client._send
+
+        def until(wire):
+            if file.exists() and "secrets." in file.read_text():
+                raise Killed
+            return send(wire)
+        h.client._send = until
+        with pytest.raises(Killed):
+            run()
+    state = json.loads((tmp_path / "resume" / "state.json").read_text())
+    assert "MIIEow" not in file.read_text() and not [s for s in state["signals"] if s["kind"].startswith("secrets.")]
+    lab.routes["/hello"] = lambda r: page("gone")
+    out, _ = whole(lab, tmp_path, options=small)
+    lab.close()
+    assert [s for s in out["signals"] if s["kind"].startswith("secrets.")]
+
+
 def test_it_costs_no_more_than_one_run(tmp_path):
     lab = site()
     out, _, _ = hunt(lab, rules(lab))

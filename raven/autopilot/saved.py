@@ -3,6 +3,7 @@
     hunt.json        the rules, the options, which accounts were used (names, never values) and how it ended
     state.json       everything done so far, replaced before each step
     findings.jsonl   each finding as soon as it turns up (``raven-active verify --content`` reads it)
+    signals.jsonl    each passive signal of a scan the first time it is seen
     cells.jsonl      each test of the scanner as soon as it came to a result
     spent            requests and seconds of Auto that are used up, written before each request
     tighten-*.json   stricter limits from another terminal, taken and deleted by the running hunt
@@ -109,7 +110,7 @@ class Saved:
         lock = cls._take(folder)
         try:
             cls.vacant(folder)
-            for name in ("hunt.json", "state.json", "findings.jsonl", "cells.jsonl", "spent", *(p.name for p in folder.glob("tighten-*.json"))):
+            for name in ("hunt.json", "state.json", "findings.jsonl", "cells.jsonl", "signals.jsonl", "spent", *(p.name for p in folder.glob("tighten-*.json"))):
                 (folder / name).unlink(missing_ok=True)
             rules = guard.rules
             out = cls(folder, {
@@ -215,6 +216,9 @@ class Saved:
     def cell(self, check: str, where: Place, mark: Mark) -> None:
         self._append("cells.jsonl", [check, *where, *mark])
 
+    def signal(self, row: dict) -> None:
+        self._append("signals.jsonl", row)
+
     def spent(self, guard: Guard) -> None:
         def work():
             if "spent" not in self._files:
@@ -240,7 +244,7 @@ class Saved:
                 fh.close()
             self._files.clear()
         if state == "complete":
-            for name in ("state.json", "cells.jsonl", "spent"):
+            for name in ("state.json", "cells.jsonl", "signals.jsonl", "spent"):
                 (self.folder / name).unlink(missing_ok=True)
 
     def release(self) -> None:
@@ -289,19 +293,22 @@ class Saved:
         return out
 
     # ── stricter limits from another terminal ────────────────────────────────
-    def orders(self, now: float) -> Iterable[tuple]:
+    def orders(self, now: float) -> List[tuple]:
         """``(change, error)`` of each waiting file, which is then gone. Looks at most once a second."""
-        if now - self._looked < 1.0:
-            return
-        self._looked = now
-        for path in sorted(self.folder.glob("tighten-*.json")):
-            change, error = {}, ""
-            try:
-                change = tightening(json.loads(path.read_text(encoding="utf-8")))
-            except (OSError, ValueError) as exc:
-                error = str(exc)[:200]
-            path.unlink(missing_ok=True)
-            yield change, error
+        out: list = []
+        with self._lock:                                 # many workers ask, one of them gets the file
+            if now - self._looked < 1.0:
+                return out
+            self._looked = now
+            for path in sorted(self.folder.glob("tighten-*.json")):
+                change, error = {}, ""
+                try:
+                    change = tightening(json.loads(path.read_text(encoding="utf-8")))
+                except (OSError, ValueError) as exc:
+                    error = str(exc)[:200]
+                path.unlink(missing_ok=True)
+                out.append((change, error))
+        return out
 
 
 def _header(folder: Path) -> dict:
@@ -443,7 +450,7 @@ def dump(h) -> dict:
         "ids": _ids(h._ledger), "session_ids": _ids(getattr(h.session, "ledger", None)),
         "number": h._number, "round": h._round_at, "elapsed": h._elapsed(), **{name: sorted(h._kept(getattr(h, name))) for name in _SETS},
         "result": {name: getattr(h.result, name) for name in _RESULT},
-        "requests": h.guard.requests, "seconds": h.guard.auto_seconds, "paused": dict(h.guard._paused), "held": h.guard.held, "head": h.guard.audit.head}
+        "others": h._others, "requests": h.guard.requests, "seconds": h.guard.auto_seconds, "paused": dict(h.guard._paused), "held": h.guard.held, "head": h.guard.audit.head}
     return {**data, "keys": [[m, e, list(n)] for m, e, n in keys]}
 
 
@@ -462,7 +469,9 @@ def load(h, saved: Saved, seeds: Iterable[Req]) -> None:
     from ..active.engine import group_signal, request_key
     h._findings += saved.findings()
     h._engine_coverage = h._half = saved.cells()
-    data = saved._state()
+    data, rows = saved._state(), {}
+    for row in _lines(saved.folder / "signals.jsonl"):
+        group_signal(rows, row)
     if data is None:
         return
     try:
@@ -500,16 +509,20 @@ def load(h, saved: Saved, seeds: Iterable[Req]) -> None:
         for row in data["signals"]:
             group_signal(h._signals, row)
         _learned(h._ledger, data["ids"]), _learned(getattr(h.session, "ledger", None), data["session_ids"])
+        for k, row in rows.items():                      # of the scan that was cut: the state has those of the finished ones
+            h._signals.setdefault(k, row)
         h._number, h._round_at, h._before = data["number"], data["round"], data["elapsed"]
+        h._sent_before, h._others = h._others - data["others"], data["others"]
         for name in _SETS:
             getattr(h, name).update(data[name])
         for name in _RESULT:
             getattr(h.result, name).extend(data["result"][name])
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as exc:
         raise ValueError(f"the saved state of this hunt is damaged ({type(exc).__name__})") from None
+    h.result.not_tested = [n for n in h.result.not_tested if not n.endswith(_LOST)]        # of the part before this one
     if lost:
-        h.result.not_tested.append(f"{lost} request(s) of the earlier part are left out: they carried a session of their own, which is not saved. "
-                                   "Give the same --import again to test them")
+        h.result.not_tested.append(f"{lost} {_LOST}")
 
 
+_LOST = "request(s) of the earlier part are left out: they carried a session of their own, which is not saved. Give the same import again to test them"
 _HIDDEN = re.compile(re.escape("[REDACTED]") + "|" + re.escape("%5BREDACTED%5D"))

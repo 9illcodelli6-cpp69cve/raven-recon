@@ -136,7 +136,7 @@ def test_the_address(tmp_path):
         address(str(tmp_path / "missing"))
     hook = Notifier(webhook="https://app.example.com/x")
     with pytest.raises(ValueError, match="must not go to the target"):
-        hook.not_into(lambda url: "example.com" in url)
+        hook.not_into(lambda host: host == "app.example.com")
 
 
 @pytest.mark.parametrize("system,program", [("linux", "notify-send"), ("darwin", "osascript"), ("win32", "powershell")])

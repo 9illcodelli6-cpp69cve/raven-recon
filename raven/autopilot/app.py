@@ -88,7 +88,7 @@ class _Run:
                 self._answer = ""
                 self.pending = {"id": uuid.uuid4().hex[:10], "since": int(time.time() * 1000), **{
                     k: v for k, v in step.to_dict().items() if k != "id"}, "step": step.id}
-            end = time.monotonic() + ASK_TIMEOUT
+            since = time.monotonic()
             try:
                 with self.notifier.waiting():
                     while not event.wait(0.25):
@@ -100,7 +100,7 @@ class _Run:
                                     break
                                 self.alone = True
                             return "yes"              # the hunt judges the step again under Auto's own limits
-                        if time.monotonic() > end:
+                        if time.monotonic() - since > ASK_TIMEOUT:
                             return "later"
                 return self._answer
             finally:
@@ -369,7 +369,7 @@ def _notifier(payload: dict, context) -> notify.Notifier:
             or want.get("webhook") and "://" not in want["webhook"]:
         raise ValueError("notify takes desktop, webhook (an https address) and hosts")
     return notify.Notifier(active._bool(want, "desktop"), want.get("webhook", ""), context.scope.include if active._bool(want, "hosts") else ()) \
-        .not_into(context.scope.allows_url)
+        .not_into(context.scope.allows_host)
 
 
 def _resume(payload: dict, context, notifier: notify.Notifier) -> dict:

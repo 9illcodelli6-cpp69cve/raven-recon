@@ -278,7 +278,7 @@ def _run(args, log, saved, made=None) -> int:
         rules = rules_from(args)
     out = args.out.expanduser() if args.out else None
     earlier = coverage.load(args.coverage.expanduser()) if args.coverage else None     # a broken file ends it before any request
-    notifier = notify.Notifier(args.notify, args.notify_webhook or "", rules.include if args.notify_hosts else (), log=log).not_into(rules.scope.allows_url)
+    notifier = notify.Notifier(args.notify, args.notify_webhook or "", rules.include if args.notify_hosts else (), log=log).not_into(rules.scope.allows_host)
     if saved:
         guard = Guard(rules, audit=saved.audit())
     else:
@@ -371,6 +371,8 @@ def _run(args, log, saved, made=None) -> int:
     for path, content in [*files, *((p, c) for p, c in ((args.json, text), (args.md, report)) if p)]:
         try:
             _write(path, content)
+            if (path, content) in files:
+                path.chmod(0o600)                    # evidence of a target's flaws
         except OSError as exc:                       # the other outputs of a long run must survive
             print(f"ERROR: {path} was not written: {exc.strerror}", file=sys.stderr)
     if saved:
