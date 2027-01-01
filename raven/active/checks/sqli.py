@@ -393,25 +393,27 @@ class Mend(NamedTuple):
     dbms: str
     good: tuple
     bad: tuple
+    even: str           # does not parse either, and is exactly as long as ``good[0]``: not the length decides
 
 
-def _joined(dbms: str, plain: str, other: str) -> Mend:
-    return Mend("single-quoted string, any place", dbms, (plain, other), ("{a}'{n}{b}", "{a}'{n}'{b}"))
+def _joined(dbms: str, plain: str, other: str, even: str = "{a}'1'{b}") -> Mend:
+    return Mend("single-quoted string, any place", dbms, (plain, other), ("{a}'{n}{b}", "{a}'{n}'{b}"), even)
 
 
 _JOINED = (_joined("MySQL/MariaDB", "{a}' '{b}", "{a}'/*'{n}*/ '{b}"), *(
-    _joined(dbms, f"{{a}}'{op}'{{b}}", f"{{a}}'/*'*/{op}(CASE WHEN {{n}}={{n}} THEN '{{b}}' END){op}'")
+    _joined(dbms, f"{{a}}'{op}'{{b}}", f"{{a}}'/*'*/{op}(CASE WHEN {{n}}={{n}} THEN '{{b}}' END){op}'", f"{{a}}'{'1 '[:len(op)]}'{{b}}")
     for op, dbms in (("||", "SQLite, PostgreSQL or Oracle"), ("+", "Microsoft SQL Server"))))
 _NUMBER_MEND = Mend("number, any place", "unknown", ("(CASE WHEN {n}={n} THEN {v} END)", "{v}-(CASE WHEN {n}={n} THEN 0 END)"),
-                    ("(CASE WHEN {n}={n} THEN {v})", "{v}-(CASE WHEN {n}={n} THEN 0)"))
+                    ("(CASE WHEN {n}={n} THEN {v})", "{v}-(CASE WHEN {n}={n} THEN 0)"), "(CASE WHEN {n}={n} THEN {v} EDN)")
 # SQL Server refuses a constant in ORDER BY but takes a sub-query, Oracle the other way round.
-_DIRECTIONS = tuple(Mend("sort direction", "unknown", (f"{{v}},{good}", f"{{v}}/*'*/,{good}"), (f"{{v}},{bad}", "{v} {n}")) for good, bad in (
-    ("(CASE WHEN {n}={n} THEN 1 END)", "(CASE WHEN {n}={n} THEN 1)"), ("(SELECT {n})", "(SELECT {n}")))
+_DIRECTIONS = tuple(Mend("sort direction", "unknown", (f"{{v}},{good}", f"{{v}}/*'*/,{good}"), (f"{{v}},{bad}", "{v} {n}"), f"{{v}},{even}")
+                    for good, bad, even in (("(CASE WHEN {n}={n} THEN 1 END)", "(CASE WHEN {n}={n} THEN 1)", "(CASE WHEN {n}={n} THEN 1 EDN)"),
+                                            ("(SELECT {n})", "(SELECT {n}", "(SELECT {n}(")))
 # For requests that may write. The value stays whole and in front, and no operator joins anything, so no other record is reached.
 # {t} is random text. A doubled quote is one quote of the text in SQL alone: a shell and other languages take ' ' just as well,
 # and whoever counts quotes does too. Only MySQL joins two strings side by side; there the comment with the odd quote decides.
-_WRITTEN = (Mend("single-quoted string, any place", "MySQL/MariaDB", ("{v}'/*'{n}*/ '{t}", "{v}''{t}"), ("{v}'{t}", "{v}'''{t}")),
-            Mend("single-quoted string, any place", "unknown", ("{v}''{t}", "{v}''''{t}"), ("{v}'{t}", "{v}' '{t}")))
+_WRITTEN = (Mend("single-quoted string, any place", "MySQL/MariaDB", ("{v}'/*'{n}*/ '{t}", "{v}''{t}"), ("{v}'{t}", "{v}'''{t}"), "{v}'/*'{n}*/1'{t}"),
+            Mend("single-quoted string, any place", "unknown", ("{v}''{t}", "{v}''''{t}"), ("{v}'{t}", "{v}' '{t}"), "{v}'1{t}"))
 _BLOCKED = (403, 406, 429)
 
 
@@ -439,8 +441,8 @@ def mend(differ: Differ, value: str, reads: bool = True) -> Optional[tuple]:
         if differ.expect(lambda: ask(shown), True) is None:
             continue
         broken: list = []
-        for want, n in ((False, 0), (False, 1), (True, 1), (False, 0), (True, 0), (True, 1), (False, 1), (True, 0)):
-            payload = render((plan.good if want else plan.bad)[n], next(turn[want]))
+        for want, n in ((False, 0), (False, 1), (True, 1), (False, 0), (True, 0), (True, 1), (False, 1), (True, 0), (False, 2)):
+            payload = render((plan.good if want else (*plan.bad, plan.even))[n], next(turn[want], cuts[0]))
             resp = differ.expect(lambda: ask(payload), want)
             if resp is None or resp.status in _BLOCKED:
                 return None
@@ -513,7 +515,7 @@ class SqlBoolean(Check):
                 title=f"SQL injection in {point.name} (the statement breaks and mends)",
                 steps=[point.build(proof.true), point.request],
                 evidence=f"5 of 5 variants that keep the value but rewrite it in SQL, such as {proof.true!r}, return the original page; "
-                         f"4 of 4 that do not parse, such as {proof.false!r}, return one and the same other page ({proof.why}). "
+                         f"5 of 5 that do not parse, one of them as long as the first, such as {proof.false!r}, return one and the same other page ({proof.why}). "
                          f"Context: {plan.context}. DBMS: {plan.dbms}.",
                 description="The value is part of the SQL text. The page does not show the result of a condition, so what can be "
                             "read or changed depends on the statement: time-based or out-of-band techniques come next.",

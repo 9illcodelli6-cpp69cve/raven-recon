@@ -208,7 +208,7 @@ def test_apitest_findings_are_replayed_with_a_baseline():
     lab = api.users_lab(False)
     with lab.session(headers=api.AUTH) as s:
         found = api.run_api_tests(s, api.spec({**api.ONE, **api.LIST}), base_url=lab.base).findings
-        assert [f.check_id for f in found] == ["api.auth_not_enforced"] * 2
+        assert [f.check_id for f in found] == ["api.auth_not_enforced"]
         for f in found:
             sent = len(lab.hits)
             v = verdict_of(s, f)

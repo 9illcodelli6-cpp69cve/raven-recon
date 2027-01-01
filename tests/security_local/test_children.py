@@ -109,7 +109,7 @@ def test_the_command_runs_with_limits_and_without_our_environment(work):
 @linux
 @pytest.mark.parametrize("command,why", [
     ("yes", "printed more than"), ("for i in $(seq 9); do head -c 90000000 /dev/zero > x$i; sleep .2; done; sleep 20", "wrote more than"),
-    ("for i in $(seq 400); do sleep 20 & done; wait", "processes")])
+    ("for i in $(seq 400); do sleep 4 & done; wait", "processes")])
 def test_a_command_that_uses_too_much_is_stopped(work, command, why):
     res = sec.run_sandboxed(work, command, timeout=25)
     assert (why in res.get("limit", "") and res["exit_code"] is None and sec.shell_status(res).startswith("stopped by the sandbox")

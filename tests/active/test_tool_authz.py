@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import time
 
 import pytest
@@ -311,6 +312,30 @@ def test_unauthenticated_object():
     res, lab = go({"/api/orders/*": lambda r: vulnerable_order(r, None, r.path.rsplit("/", 1)[-1])}, ["/api/me", "/api/orders/1001"])
     assert ids(res) == [("authz.unauthenticated", "confirmed")] and res.findings[0].severity == "high"
     assert verdicts(res, "/orders/1001") == {"owner": "content", "anonymous": "exposed", "bob": "exposed"}
+
+
+@pytest.mark.parametrize("name", ["pin", "accessCode", "booking-code"])
+@pytest.mark.parametrize("checked", [True, False])
+def test_a_secret_in_the_address_is_a_sign_in(name, checked):
+    """A booking shown to whoever knows its PIN is no hole; one that is shown with any PIN is."""
+    wrong = []
+
+    def ticket(r):
+        if checked and r.query.get(name) != "4821":
+            wrong.append(r.query.get(name))
+            return js({"error": "no such ticket"}, 404)
+        return vulnerable_order(r, None, r.query.get("order_id", ""))
+    res, _ = go({"/api/ticket": ticket}, ["/api/me", f"/api/ticket?order_id=1001&{name}=4821"])
+    found = [f for f in res.findings if f.check_id == "authz.unauthenticated"]
+    assert bool(found) != checked
+    if checked:
+        assert verdicts(res, "/ticket")["anonymous"] == "capability-url" and len(wrong) == 1 and re.fullmatch(r"[0-9]{4}", wrong[0])
+
+
+def test_ordinary_codes_are_no_secret():
+    from raven.active.tools.authz import _known_secrets
+    from raven.active.http import Req
+    assert not _known_secrets(Req("http://x.test/a?country_code=de&code=7&key=name&spin=1&pinned=1&tokens=4&sort_key=id"))
 
 
 def test_admin_function():

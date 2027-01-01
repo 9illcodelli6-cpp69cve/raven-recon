@@ -770,6 +770,7 @@ class _Runner:
         self.limit = min(max(1, max_requests), session.client.remaining)
         self.used = self.silent = 0
         self.findings: list = []
+        self.open_reads: dict = {}          # base -> the finding that stands for all reads without personal data
         self.seeds: list = []
         self.pool: dict = {}            # (resource, property) -> values seen in responses
         self.created: dict = {}         # collection path template -> (path values, id) made by this run
@@ -911,10 +912,18 @@ class _Runner:
         cached = re.search(r"\bhit\b", " ".join(anon.header(h) for h in ("x-cache", "cf-cache-status", "x-cache-status")), re.I) \
             or anon.header("age", "0") not in ("", "0")
         row["auth"] = "not enforced"
+        # Nothing personal came back: the description may simply be wrong. That is one question for the whole API.
+        plain = not write and not personal and not optional
+        if plain and (first := self.open_reads.get(op.base)):
+            more = first.detail["same_for"]
+            more.append(op.label)
+            first.evidence = first.evidence.partition(" The same holds for ")[0] + (
+                f" The same holds for {len(more)} more: {', '.join(more[:12])}{' ...' if len(more) > 12 else ''}.")
+            return
         self.report(
             op.label, "api.auth_not_enforced", "Operation answers without the credentials its description requires",
             "high" if write or any(t.category != "contact" for t in types) else "medium" if personal else "info" if optional else "low",
-            "tentative" if cached or not self.signed_in else "firm" if optional else "confirmed", req, anon,
+            "tentative" if cached or not self.signed_in else "firm" if optional or plain else "confirmed", req, anon,
             f"{op.label} declares security ({', '.join(op.security[0])}). Anonymous request: HTTP {anon.status}, "
             + ("same answer as with the tester's credentials" if self.signed_in else "data returned (no tester credentials to compare with)")
             + f", repeated. Invalid credential: HTTP {bogus.status}" + (" with the same answer" if ignored else "") + "."
@@ -923,7 +932,9 @@ class _Runner:
             + (" The answer came from a cache, so the origin may still check." if cached else ""),
             cwe="CWE-306", references=(_REF_AUTH,), steps=[] if write else [req.with_header(*self.garbage(op)[0])],
             remediation="Enforce the documented security requirement in the API itself, or document the operation as public.",
-            detail={"credential_ignored": ignored, "personal_data": personal})
+            detail={"credential_ignored": ignored, "personal_data": personal, **({"same_for": []} if plain else {})})
+        if plain:
+            self.open_reads[op.base] = self.findings[-1]
 
     def check_response(self, op: Op, row: dict, req: Req, resp: Resp) -> None:
         known, schema = self.api.response_schema(op, resp.status)
