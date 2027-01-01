@@ -44,7 +44,7 @@ from ..compare import Baseline
 from ..http import CREDENTIAL_HEADERS, Req, Resp
 from ..model import SEVERITIES, Finding
 from ..session import Param, ToolResult
-from .authz import wrong_secret
+from .authz import without_secret
 
 NAME = "apitest"
 HELP = "test a live API against its OpenAPI/Swagger description"
@@ -905,10 +905,10 @@ class _Runner:
             row["auth"] = "not conclusive: unstable or catch-all answer"
             return
         ignored = same(bogus)
-        # A signed or PIN-protected address is a sign-in of its own, as long as a wrong value is refused.
-        forged = wrong_secret(req)
-        unsigned = forged is not None and same(self.send(forged, who=[]))
-        if forged is not None and not unsigned:
+        # A signed or PIN-protected address is a sign-in of its own, as long as a wrong value and a missing one are refused.
+        forged = without_secret(req)
+        unsigned = next((i for i, r in enumerate(forged, 1) if same(self.send(r, who=[]))), 0)
+        if forged and not unsigned:
             row["auth"] = "enforced by the secret in the address"
             return
         types = [t for t in scan_pii(anon.body).personal_types
@@ -935,7 +935,8 @@ class _Runner:
             + ("same answer as with the tester's credentials" if self.signed_in else "data returned (no tester credentials to compare with)")
             + f", repeated. Invalid credential: HTTP {bogus.status}" + (" with the same answer" if ignored else "") + "."
             + (f" Personal data types in the answer: {', '.join(personal)}." if personal else "" if write else
-               " The secret in the address is not checked either: a wrong one of the same shape gets the same answer." if unsigned else
+               " The secret in the address is not checked either: " + ("a wrong one of the same shape" if unsigned == 1 else "without it, the request")
+               + " gets the same answer." if unsigned else
                " Nothing personal was recognised in the answer: it may be public on purpose and the description wrong.")
             + (" The answer came from a cache, so the origin may still check." if cached else ""),
             cwe="CWE-306", references=(_REF_AUTH,), steps=[] if write else [req.with_header(*self.garbage(op)[0])],

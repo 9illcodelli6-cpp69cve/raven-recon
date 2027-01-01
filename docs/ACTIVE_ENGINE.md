@@ -459,6 +459,9 @@ raven-active discover https://app.example.com/ --scope app.example.com --api --m
 `apitest` reads JSON and YAML and keeps the path of the document's server (`/gw/v2`). Give a path yourself
 (`--base-url https://api.example.com/v3`) to override it. `discover --api` looks for API routes instead of files.
 
+An operation that answers without the sign-in its description asks for is a finding of its own when the answer holds personal data, when it writes, or when the secret in its address is not checked. All
+other such operations of one API are one low finding with a list: the pages may be public on purpose and the description wrong.
+
 ### http or https
 
 RAVEN uses the scheme and port of the address. When the port speaks something else, the error says so and names the address to use. It does

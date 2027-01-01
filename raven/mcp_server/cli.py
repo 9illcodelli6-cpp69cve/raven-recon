@@ -146,7 +146,11 @@ def run(args) -> int:
                                     if source.isatty() else [])):
         print(clean(line, 600), file=sys.stderr, flush=True)
     code = serve(setup, source, sink)
-    sys.stderr.flush()
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError):       # the client has gone
+            pass
     os._exit(code)          # a worker that still waits for a slow answer must not keep the process, and its traffic, alive
 
 
