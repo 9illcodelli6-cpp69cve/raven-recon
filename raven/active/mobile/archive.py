@@ -12,6 +12,7 @@ import struct
 import warnings
 import zipfile
 import zlib
+from bisect import bisect
 
 MAX_ENTRIES = 80_000
 MAX_DIRECTORY = 16 * 1024 * 1024
@@ -60,6 +61,7 @@ class Archive:
                 self.duplicates.append(info.orig_filename)
             self.entries[info.orig_filename] = info
         self.skipped: list = []
+        self._read: list = []          # sorted (start, end, name) of the bytes that were used
 
     def names(self, pattern: str = "") -> list:
         rx = re.compile(pattern)
@@ -67,6 +69,15 @@ class Archive:
 
     def __contains__(self, name) -> bool:
         return name in self.entries
+
+    def _refuse_shared(self, name: str, start: int, end: int) -> int:
+        """One stretch of the file belongs to one entry. Entries that share their data are how a small archive holds
+        terabytes; no build tool writes them. Returns the place of the stretch in the sorted list."""
+        at = bisect(self._read, (start, end, name))
+        for a, b, other in self._read[max(0, at - 2):at + 2]:
+            if other != name and a < end and start < b:
+                raise PackageError(f"{name[:200]!r} overlaps {other[:200]!r}: entries that share bytes are not read")
+        return at
 
     def read(self, name: str, limit: int = MAX_ENTRY) -> bytes:
         """Full content of an entry. Raises :class:`PackageError` above ``limit``."""
@@ -84,18 +95,25 @@ class Archive:
             cap = limit
             if len(packed) * MAX_RATIO < limit:
                 cap = min(limit, max(RATIO_FLOOR, len(packed) * MAX_RATIO))
+            self._refuse_shared(name, head, start + 1)
+            inflate = zlib.decompressobj(-15)
             try:
-                out = zlib.decompressobj(-15).decompress(packed, cap + 1)
+                out = inflate.decompress(packed, cap + 1)
             except zlib.error as exc:
                 raise PackageError(f"broken data in {name[:200]!r}: {exc}") from None
             if len(out) > cap:
                 self.budget.left -= cap
                 raise PackageError(f"{name[:200]!r} inflates past the size or ratio limit")
+            used = len(packed) - len(inflate.unconsumed_tail) - len(inflate.unused_data)
         else:                          # Android reads anything that is not deflate as stored
             out = data[start:start + info.file_size]
             if len(out) > limit:
                 raise PackageError(f"{name[:200]!r} is larger than the size limit")
+            used = len(out)
         self.budget.left -= len(out)
+        at = self._refuse_shared(name, head, start + used)
+        if (head, start + used, name) not in self._read[max(0, at - 1):at]:
+            self._read.insert(at, (head, start + used, name))
         return out
 
     def get(self, name: str, limit: int = MAX_ENTRY) -> bytes:

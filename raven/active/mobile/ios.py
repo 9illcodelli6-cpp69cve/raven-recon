@@ -7,6 +7,7 @@ import struct
 from xml.parsers.expat import ExpatError
 
 from ...analyzers import mobile_manifest as mm
+from . import routes
 from .archive import Archive, PackageError
 from .common import Report, Strings, hardening
 from .native import HERMES_MAGIC, hermes_strings, macho_info
@@ -120,6 +121,8 @@ def scan_ios(archive: Archive, scope=None) -> tuple:
         for text in macho["strings"]:
             if strings.looks_useful(text):
                 strings.text(text, name)
+            else:
+                strings.app_text(text, name)
         strings.secrets([(s, name) for s in macho["strings"]])
         for text, severity, meaning in _APIS:
             if re.search(rb"(?<![A-Za-z])" + re.escape(text.encode()) + rb"(?![A-Za-z])", binary):
@@ -143,6 +146,8 @@ def scan_ios(archive: Archive, scope=None) -> tuple:
             version, found = hermes_strings(data)
             scripts.append({"file": short, "type": f"Hermes bytecode {version}", "strings": len(found)})
             rows = found
+            for s in found:
+                strings.app_text(s, short)
         elif script:
             scripts.append({"file": short, "type": "JavaScript", "bytes": len(data)})
             strings.javascript(data.decode("utf-8", "replace"), short)
@@ -158,6 +163,7 @@ def scan_ios(archive: Archive, scope=None) -> tuple:
             strings.text(row, short, paths=False)
         strings.secrets([(row, short) for row in rows])
     found = strings.finish()
+    seeds, left_out = routes.seeds([], found["endpoints"])
     report.notes += archive.skipped[:20]
     report.finish()
 
@@ -172,14 +178,15 @@ def scan_ios(archive: Archive, scope=None) -> tuple:
         "platform": "ios", "package": bundle, "version_name": str(info.get("CFBundleShortVersionString", "")),
         "version_code": str(info.get("CFBundleVersion", "")), "sdk": {"min": info.get("MinimumOSVersion")},
         "permissions": sorted(k for k in info if k.endswith("UsageDescription")), "ats": ats if isinstance(ats, dict) else {},
-        "deep_links": [{k: row[k] for k in ("pattern", "kind", "component", "browsable", "verified", "exported", "permission")}
+        "deep_links": [{**{k: row[k] for k in ("pattern", "kind", "component", "browsable", "exported", "permission")},
+                        "verify_requested": row["verified"], "verified": None}
                        for row in mm.deep_link_inventory(ios_plist=info, entitlements=entitlements)],
         "entitlements": entitlements,
         "signing": {"profile": str(provisioning.get("Name", "")), "team": str(provisioning.get("TeamName", "")),
                     "ad_hoc_devices": len(provisioning.get("ProvisionedDevices") or ()),
                     "enterprise": bool(provisioning.get("ProvisionsAllDevices"))},
         "binary": {k: v for k, v in macho.items() if k not in ("strings", "entitlements")},
-        **found, "libraries": frameworks, "frameworks": kinds, "scripts": scripts, "protections": protections,
+        **found, "seeds": seeds, "seeds_left_out": [{"route": r, "why": w} for r, w in left_out], "libraries": frameworks, "frameworks": kinds, "scripts": scripts, "protections": protections,
         "review": report.review, "notes": list(dict.fromkeys(report.notes)),
     }
     return data, report.findings

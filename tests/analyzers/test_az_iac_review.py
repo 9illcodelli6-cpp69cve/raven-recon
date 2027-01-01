@@ -1689,3 +1689,37 @@ def test_one_megabyte_of_hostile_text_stays_fast():
         signals = REVIEWERS[kind](text)
         _check(signals)
         assert SECRET not in _dump(signals) and len(signals) <= mod.MAX_SIGNALS + 3
+
+
+OIDC = "token.actions.githubusercontent.com:"
+TRUST = {
+    "object": 'resource "aws_iam_role" "ci" {\n assume_role_policy = jsonencode({Statement=[{Effect="Allow",Principal={Federated="x"},'
+              'Action="sts:AssumeRoleWithWebIdentity",Condition={%(op)s={"%(key)s"="%(value)s"}}}]})\n}',
+    "heredoc": 'resource "aws_iam_role" "ci" {\n assume_role_policy = <<EOF\n{"Statement": [{"Effect":"Allow","Action":"sts:AssumeRoleWithWebIdentity",\n'
+               '  "Condition": {\n "%(op)s": {\n   "%(key)s": "%(value)s"\n }}}]}\nEOF\n}',
+    "document": 'data "aws_iam_policy_document" "ci" {\n statement {\n  actions = ["sts:AssumeRoleWithWebIdentity"]\n  condition {\n'
+                '   test = "%(op)s"\n   variable = "%(key)s"\n   values = ["%(value)s"]\n  }\n }\n}',
+}
+
+
+@pytest.mark.parametrize("form", sorted(TRUST))
+def test_github_trust_condition_is_no_credential_and_its_subject_is_read(form):
+    def review(value, key=OIDC + "sub", op="StringLike"):
+        return mod.review_terraform(TRUST[form] % {"op": op, "key": key, "value": value})
+
+    for value in ("repo:acme/app:ref:refs/heads/main", "repo:acme/*", "repo:acme/app-prod-deployment:environment:production-eu-1"):
+        assert review(value) == [], value
+    assert review("repo:acme/app:ref:refs/heads/main", op="StringEquals") == []
+    for value, key in (("repo:acme*", OIDC + "sub"), ("*", OIDC + "sub"), ("sts.amazonaws.com", OIDC + "aud")):
+        signal = _one(review(value, key), "terraform.oidc-subject-too-wide")
+        assert signal.severity == "medium" and _kinds(review(value, key)) == ["terraform.oidc-subject-too-wide"]
+    assert review("acme", OIDC + "repository_owner", "StringEquals") == []
+
+
+def test_a_real_token_inside_a_condition_is_still_found():
+    token = "gh" + "p_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    for form in ("object", "heredoc"):
+        found = mod.review_terraform(TRUST[form] % {"op": "StringEquals", "key": "aws:UserAgent", "value": token})
+        assert "terraform.plaintext-credential" in _kinds(found) and token not in str([s.to_dict() for s in found])
+    outside = mod.review_terraform('resource "x" "y" {\n tags = { "db:password" = "Vq7rTz2LmK9wXe4" }\n}')
+    assert "terraform.plaintext-credential" in _kinds(outside)
