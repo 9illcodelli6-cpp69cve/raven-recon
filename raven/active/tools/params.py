@@ -40,11 +40,13 @@ from ...analyzers.reflection_map import find_reflections
 from ...analyzers.wordlist_builder import WordSource, collect_words, variants
 from ...security.redaction import redact
 from ..compare import MAX_COMPARE, lines as _lines, normalise
+from ..gqlread import overrides
 from ..http import Req, Resp, StopScan
 from ..idledger import noun
 from ..login import Identity
 from ..model import Finding, encode_pairs
 from ..session import Param, ToolResult
+from .crawl import dangerous
 
 NAME = "params"
 HELP = "Find hidden parameters, headers and cookies an endpoint reacts to"
@@ -83,6 +85,8 @@ _ACTIONS = frozenset("""
 logout logoff signout delete del remove destroy drop truncate purge flush reset wipe erase clear uninstall reinstall
 shutdown reboot restart kill unsubscribe cancel disable deactivate revoke
 """.split())
+# "method", "_method", "add-to-cart": some applications act on them in a plain GET. "include_deleted" only shows more.
+_switches = lambda name: "deleted" not in name.lower() and dangerous(f"/?{quote(name)}=x1")  # noqa: E731
 _SWITCH = re.compile(r"(?:^|_)(?:is|has|show|with|include|no|enable|debug|dbg|test|testing|trace|verbose|admin|dev|internal|"
                      r"preview|beta|staging|sandbox|draft|profile|profiler|profiling|explain|raw|full|pretty|nocache|"
                      r"mobile|print|expand|all|embed|feature|flag|bypass|source|diagnostics?|demo|mock|hidden)(?:_|$)")
@@ -569,7 +573,7 @@ def mine(session, req: Req, words, where: str = "query", max_requests: int = 400
         if not valid.fullmatch(w) or key in known:
             continue
         known.add(key)
-        if not may_act and _ACTIONS & set(_snake(w).split("_")):
+        if not may_act and (_ACTIONS & set(_snake(w).split("_")) or (overrides(w) if where == "header" else _switches(w))):
             actions += 1
             continue
         names.append(w)
@@ -663,7 +667,7 @@ def override(session, req: Req, where: str, words=(), other_ids=(), limit: int =
     """Does a hidden ``user_id``-like name make ``req`` answer account A with the other account's data?
 
     Returns ``{"rows": [...], "findings": [...], "requests": n, "notes": [...]}``."""
-    from .authz import ANON, OWNER, _claims, _common, _trivial, id_kind, look, private_kinds, random_id
+    from .authz import ANON, OWNER, _claims, _common, _trivial, id_kind, look, private_kinds, random_id, strip_credentials
     out = {"rows": [], "findings": [], "requests": 0, "notes": []}
     if req.method != "GET" or where not in ("query", "header"):
         return out
@@ -678,7 +682,8 @@ def override(session, req: Req, where: str, words=(), other_ids=(), limit: int =
         if out["requests"] >= min(limit, OVERRIDE_REQUESTS) or session.client.remaining < 1:
             raise _Halt
         out["requests"] += 1
-        made = with_params(req, where, [(n, value) for n in names])
+        # A token of account A in the address (?token=, ?csrf_token=) must not travel with B's session, nor anonymously.
+        made = with_params(req if sender == OWNER else strip_credentials(req), where, [(n, value) for n in names])
         if where == "header":                            # no shared cache may keep such a page
             made = with_params(made, "query", [("rvncb", fresh_value())])
         return look(who.send(session.client, made) if sender == label else session.send(made, identity=sender == OWNER)), made

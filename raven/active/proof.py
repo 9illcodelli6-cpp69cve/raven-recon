@@ -46,6 +46,7 @@ from . import registry, repro
 from .compare import lines, normalise
 from .engine import origin_of
 from .evidence import as_request, check_exchange, writes
+from .gqlread import overrides
 from .http import Req, Resp, StopScan, is_credential
 from .model import CONFIDENCES, SCOPES, SEVERITIES, Finding, InsertionPoint, insertion_points
 from .tools.authz import _cred_field, strip_credentials
@@ -62,7 +63,6 @@ OTHER_REQUEST = "the request given is not the one in the capsule"
 VERDICTS = ("reproduced", "not_reproduced", "cannot_confirm")
 _HOP = frozenset({"host", "content-length", "connection", "transfer-encoding", "accept-encoding", "expect", "te",
                   "trailer", "upgrade-insecure-requests", "keep-alive", "proxy-connection"})
-_OVERRIDES = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
 # A refusal is the normal answer of a repaired endpoint for these; for others it is a filter in the way.
 _REFUSAL_IS_NORMAL = ("access.", "apiver.", "cors.", "csrf.", "jwt.", "oauth.", "storage.", "ws.")
 _LOGIN_URL = re.compile(r"(?:log|sign)[-_]?(?:in|on)\b|/(?:sso|saml|auth|cas)(?:[/?]|$)", re.I)
@@ -431,7 +431,7 @@ def _refusal(session, cap: dict, check, request: Optional[Req]) -> tuple:
         return "refused: outside the engagement scope", None
     if not session.allows_risk(info.risk):
         return f"needs the risk class {info.risk}, which is not allowed in this session", None
-    writes = Req(r["url"], r["method"]).state_changing or any(k.lower() in _OVERRIDES for k, _ in r["headers"])
+    writes = Req(r["url"], r["method"]).state_changing or any(overrides(k) for k, _ in r["headers"])
     if writes and not session.allows_risk("state_changing"):
         return "the request may change data: allow state_changing to repeat it", None
     if info.needs_oob and not session.oob.enabled:

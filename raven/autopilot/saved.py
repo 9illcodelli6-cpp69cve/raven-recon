@@ -79,6 +79,7 @@ class Saved:
 
     def __init__(self, folder: Path, header: dict, lock):
         self.folder, self.header, self._file_lock = folder, header, lock
+        self.sites: list = []                           # locks of the sites it works on (``alone.take``)
         self.problem = ""
         self.hide: Callable = lambda value: value       # takes session values out of a JSON value
         self._lock = threading.Lock()
@@ -165,8 +166,10 @@ class Saved:
         """What was used and learned goes into ``guard``, whose rules may be stricter than the saved ones."""
         state = self._state() or {}
         requests, seconds = self._spent()
-        requests = max(requests, int(state.get("requests") or 0)) or sum(row.get("event") == "request" for row in _lines(guard.audit.path or Path("-")))
-        guard.carry(requests=requests, seconds=max(seconds, float(state.get("seconds") or 0)), paused=state.get("paused"), held=state.get("held") or ())
+        logged = _logged(_lines(guard.audit.path or Path("-")))
+        guard.carry(requests=max(requests, int(state.get("requests") or 0), logged.requests),
+                    seconds=max(seconds, float(state.get("seconds") or 0), logged.seconds),
+                    paused={**(state.get("paused") or {}), **logged.paused}, held=state.get("held") or ())
         if GRAPHQL in guard.rules.allow:                         # the log has each one, the state only those before its last copy
             guard.queries = sum(row.get("event") == "graphql query" for row in _lines(guard.audit.path or Path("-")))
         guard.audit.write("resumed", requests=guard.requests, auto_seconds=round(guard.auto_seconds), cut_bytes=guard.audit.cut, was=self.header.get("state"))
@@ -250,7 +253,8 @@ class Saved:
                 (self.folder / name).unlink(missing_ok=True)
 
     def release(self) -> None:
-        self._file_lock.release()
+        for lock in (*self.sites, self._file_lock):
+            lock.release()
 
     # ── reading ──────────────────────────────────────────────────────────────
     def _state(self) -> Optional[dict]:
@@ -311,6 +315,34 @@ class Saved:
                 path.unlink(missing_ok=True)
                 out.append((change, error))
         return out
+
+
+@dataclass
+class _Logged:
+    requests: int = 0
+    seconds: float = 0.0
+    paused: dict = field(default_factory=dict)
+
+
+def _logged(rows: Iterable[dict]) -> _Logged:
+    """What the audit log itself says was used up, and which hosts kept refusing. The state is older than the last step of a killed
+    run, and unlike the log it can be edited without a trace."""
+    out, on, last = _Logged(), None, 0.0
+    for row in rows:
+        event, now = row.get("event"), float(row.get("t") or 0)
+        if event in ("auto off", "resumed") and on is not None:
+            out.seconds, on = out.seconds + max(0.0, (now if event == "auto off" else last) - on), None
+        if event == "auto on":
+            on = now if on is None else on
+        elif event == "request":
+            out.requests += 1
+        elif event == "host paused":
+            out.paused[str(row.get("host"))] = f"{row.get('host')} {row.get('reason')}: paused, not pushed"
+        elif event == "host resumed":
+            out.paused.pop(str(row.get("host")), None)
+        last = now
+    out.seconds += max(0.0, last - on) if on is not None else 0.0
+    return out
 
 
 def _header(folder: Path) -> dict:

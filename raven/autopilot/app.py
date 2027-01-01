@@ -25,9 +25,11 @@ from .. import notify
 from ..active import app as active
 from ..active.http import _SECRET_NAME, Req, Resp, StopScan, is_credential
 from ..active.session import Session
+from ..scope import Scope
 from ..security.redaction import redact
 from ..security.show import one_line
 from ..security.untrusted import Watch, asks_about, request_text
+from .alone import take
 from .guard import AUTO, MANUAL, MODES, Audit, Guard
 from .hunt import Hunt, Options, Step
 from .rules import DEFAULT_MINUTES, DEFAULT_RATE, DEFAULT_REQUESTS, GRAPHQL, MAX_MINUTES, MAX_RATE, MAX_REQUESTS, Rules, both, with_policy
@@ -369,7 +371,7 @@ def _notifier(payload: dict, context) -> notify.Notifier:
             or want.get("webhook") and "://" not in want["webhook"]:
         raise ValueError("notify takes desktop, webhook (an https address) and hosts")
     return notify.Notifier(active._bool(want, "desktop"), want.get("webhook", ""), context.scope.include if active._bool(want, "hosts") else ()) \
-        .not_into(context.scope.allows_host)
+        .not_into(Scope(list(context.scope.include), [], list(context.scope.ports)).allows_host)
 
 
 def _resume(payload: dict, context, notifier: notify.Notifier) -> dict:
@@ -408,6 +410,10 @@ def _resume(payload: dict, context, notifier: notify.Notifier) -> dict:
 
 def _launch(context, guard: Guard, plan, options: Options, urls: list, seeds: list, saved: Saved, notifier: notify.Notifier) -> dict:
     rules = guard.rules
+    saved.sites, guard.crowded = take(rules)
+    if guard.crowded and guard.is_auto():
+        saved.release()
+        raise ValueError(f"Auto cannot start: {guard.crowded}")
     plan.seeds = [Req(u) for u in urls] + seeds
     for name, value in (h for r in seeds for h in r.headers):
         if _SECRET_NAME.search(name):
@@ -420,6 +426,8 @@ def _launch(context, guard: Guard, plan, options: Options, urls: list, seeds: li
 
     def work(plan, session: Session):
         guard.told = lambda kind: notifier.tell(kind, held=len(guard.held), requests=guard.requests)
+        session.client.journal = guard.journal
+        session.client.keep_home(rules.headers)
         run.hunt = Hunt(session, guard, run.ask(session.client.stop), options, saved=saved)
         try:
             result = run.hunt.run(urls, seeds).to_dict()

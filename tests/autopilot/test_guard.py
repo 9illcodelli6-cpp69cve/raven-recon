@@ -108,7 +108,7 @@ def robots(text):
 
 
 @pytest.mark.parametrize("rule, closed, open_", [
-    ("/private", ["/private", "/privately", "/private/x?y", "/%70rivate", "/%2570rivate", "//private", "/x/../private", "/./private", "/;a/private"], ["/", "/Private", "/x/private"]),
+    ("/private", ["/private", "/privately", "/private/x?y", "/%70rivate", "/%2570rivate", "//private", "/x/../private", "/./private", "/;a/private", "/Private"], ["/", "/x/private"]),
     ("/%70riv%61te", ["/private", "/%70rivate"], ["/public"]), ("/a%2Ab", ["/a*b", "/a%2Ab"], ["/axb"]), ("/*.pdf$", ["/a.pdf", "/x/b.pdf"], ["/a.pdf.html", "/pdf"]),
     ("/a$", ["/a"], ["/ab"]), ("/a$b", ["/a$b", "/a%24b"], ["/a"]), ("/*?token=", ["/x?token=1", "/x?a=1&b?token=2", "/x?%74oken=1"], ["/x?a=1", "/x"]), ("/x?", ["/x?a"], ["/x"]),
     ("*", ["/", "/x"], []), ("/", ["/", "/x"], []), ("private", ["/private"], ["/x"]), ("/a***b", ["/axxb"], ["/axx"]), ("", [], ["/", "/x"]),

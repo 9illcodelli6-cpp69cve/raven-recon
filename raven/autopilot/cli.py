@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 from ..analysis import clean
 from . import nextsteps
+from .alone import take
 from .guard import AUTO, MANUAL, Audit, Guard
 from .hunt import Hunt, Options, Step
 from .rules import DEFAULT_MINUTES, GRAPHQL, MAX_PROFILE_CHARS, Rules, both, load_profile, looser, with_policy
@@ -236,25 +237,26 @@ def run(args, log) -> int:
         try:
             return _run(args, log, None, made)
         finally:
-            for saved in made:
-                saved.release()
+            for held in made:
+                held.release()
     if args.dry_run or args.targets or args.app or args.out and args.out.expanduser() != args.resume.expanduser():
         raise ValueError("--resume goes on with the hunt as it was: no URL, --app, --dry-run or other --out")
     args.out = args.resume
     saved = Saved.open(args.resume.expanduser() / FOLDER)
-    was = saved.header.get("state")
+    was, made = saved.header.get("state"), []
     try:
-        return _run(args, log, saved)
+        return _run(args, log, saved, made)
     except BaseException:
         if saved.header.get("state") == "running" != was:        # refused, or broken, before the hunt went on
             saved.close(was, saved.header.get("why", ""))
         raise
     finally:
-        saved.release()
+        for held in (saved, *made):
+            held.release()
 
 
-def _run(args, log, saved, made=None) -> int:
-    """``made`` gets the folder that is set up for a new hunt: the caller gives its lock back."""
+def _run(args, log, saved, made: list) -> int:
+    """``made`` gets the folder that is set up for a new hunt, and the locks of its sites: the caller gives them back."""
     import signal
     import threading
     from .. import notify
@@ -279,7 +281,7 @@ def _run(args, log, saved, made=None) -> int:
         rules = rules_from(args)
     out = args.out.expanduser() if args.out else None
     earlier = coverage.load(args.coverage.expanduser()) if args.coverage else None     # a broken file ends it before any request
-    notifier = notify.Notifier(args.notify, args.notify_webhook or "", rules.include if args.notify_hosts else (), log=log).not_into(rules.scope.allows_host)
+    notifier = notify.Notifier(args.notify, args.notify_webhook or "", rules.include if args.notify_hosts else (), log=log).not_into(replace(rules, exclude=()).scope.allows_host)
     if saved:
         guard = Guard(rules, audit=saved.audit())
     else:
@@ -288,6 +290,9 @@ def _run(args, log, saved, made=None) -> int:
                 Saved.vacant(out / FOLDER)
             out.mkdir(parents=True, exist_ok=True)
         guard = Guard(rules, audit=Audit(out / f"audit-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}.jsonl" if out else None))
+    if not args.dry_run:
+        locks, guard.crowded = take(rules)
+        made += locks
     targets = list(old_run.get("targets", ())) or [t if "://" in t else f"https://{t}/" for t in args.targets]
     for url in targets if not saved else ():
         why = guard.refuses(url)
@@ -345,6 +350,8 @@ def _run(args, log, saved, made=None) -> int:
                 args.login = args.login if label else None
                 args.identity_login = [x for x in args.identity_login if x != (label, path)]
         session.client.always = rules.headers
+        session.client.keep_home(rules.headers)
+        session.client.journal = guard.journal
         session.client.gate, session.client.total_rate = guard.before, True      # a login counts and waits like any request
         if args.login:
             guard.audit.write("login", recipe=str(args.login))

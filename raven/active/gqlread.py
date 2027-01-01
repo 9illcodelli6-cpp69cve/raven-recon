@@ -23,12 +23,15 @@ from .http import Req
 MAX_CHARS, MAX_TOKENS = 20_000, 4000            # of one document
 MAX_DEPTH, MAX_FIELDS, MAX_PAGE = 16, 400, 100  # with fragments put in; MAX_PAGE: first, limit ...
 MAX_LOOKUPS = 10                                # __typename and __type in one selection
-OVERRIDES = ("x-http-method-override", "x-http-method", "x-method-override")
+_OVERRIDE = re.compile(r"(?:x-)?(?:(?:http|original|forwarded|rewrite|real)-)?method(?:-override)?", re.I)
 
 _PATH = re.compile(r"(?:^|/)(?:graphql|gql)(?:/(?:v\d{1,2}|query|public|api))?/?$", re.I)
 _JSON = re.compile(r"application/json(?:\s*;\s*charset\s*=\s*\"?utf-8\"?)?\s*", re.I)
 _KEYS = frozenset({"query", "variables", "operationName"})
 _ROOTS = re.compile(r"mutation|subscription", re.I)
+_WRITES = re.compile(r"\b(?:mutation|subscription)\b[^{}]{0,500}\{", re.I)
+_OPENS = re.compile(r"[\s\ufeff,]*(?:query\b[^{]{0,500})?\{\s*[A-Za-z_]", re.I)
+_CALLED = re.compile(r"([A-Za-z_]\w{0,100})\s*(?=[({}]|$)")        # fields with arguments, a selection, or at the end of one
 _PAGE = re.compile(r"^(?:first|last|limit|take|top|size|count|page_?size|per_?page|max\w*)$", re.I)
 _LOOKUPS = ("__typename", "__type")
 # The first word of a name acts; of these, the last word does too (``orderCancel``).
@@ -38,7 +41,18 @@ transfer impersonate logoff""".split())
 _FIRST = _LAST | frozenset("""add insert upsert set edit save write put patch make submit post invite accept decline import
 generate regenerate rotate run trigger execute exec start stop restart sync pay charge buy purchase deposit apply claim vote like unlike
 follow unfollow block unblock ban unban mark move merge assign unassign attach detach link unlink lock unlock grant refresh request
-confirm verify clear flush drop rename restore notify sign authenticate authorize export mutation""".split())
+confirm verify clear flush drop rename restore notify sign authenticate authorize export mutation resend wipe erase kill terminate
+suspend unsuspend increment decrement toggle kick mute unmute join leave change replace close reopen pause resume dismiss acknowledge ack expire
+invalidate provision deprovision deploy undo redo upvote downvote favorite unfavorite finalize complete finish process renew extend convert""".split())
+# Below the root a name is a stored value far more often (``cancelReason``): only these, and not before such a noun.
+_BELOW = frozenset("delete remove destroy erase wipe purge reset revoke deactivate disable logout send resend terminate kill".split())
+_NOUNS = frozenset("""reason url uri date at on time count status state link policy allowed enabled by id ids text message token label title icon
+type code note notes flag permission permissions""".split())
+
+
+def overrides(name: str) -> bool:
+    """A header by which some frameworks and proxies take another method than the one of the request line."""
+    return bool(_OVERRIDE.fullmatch(name.strip().replace("_", "-")))
 
 
 def graphql_path(url: str) -> bool:
@@ -54,6 +68,11 @@ def acts(name: str) -> bool:
         return False
     pairs = {"".join(words[:2]), "".join(words[-2:])}                     # logOut, sign_up
     return words[0] in _FIRST or words[-1] in _LAST or bool(pairs & _LAST)
+
+
+def _acts_below(name: str) -> bool:
+    words = [w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", name)]
+    return len(words) > 1 and words[0] in _BELOW and words[-1] not in _NOUNS
 
 
 def _once(pairs: list) -> dict:
@@ -74,7 +93,7 @@ def not_a_read(req: Req) -> str:
     if not graphql_path(req.url):
         return "the address is not recognised as a GraphQL endpoint"
     names = [k.lower() for k, _ in req.headers]
-    if any(n in OVERRIDES for n in names) or {"content-encoding", "transfer-encoding"} & set(names):
+    if any(map(overrides, names)) or {"content-encoding", "transfer-encoding"} & set(names):
         return "a header changes what the request means"
     kinds = [v for k, v in req.headers if k.lower() == "content-type"]
     if len(kinds) != 1 or not _JSON.fullmatch(kinds[0]):
@@ -190,7 +209,7 @@ class _Walk:
             seen[field.name] = seen.get(field.name, 0) + 1
             if seen[field.name] > (MAX_LOOKUPS if field.name in _LOOKUPS else 1):
                 raise _Refused(f"{field.name[:60]} is asked for more than once in one request")
-            if (depth == 1 or field.args) and acts(field.name):
+            if (depth == 1 or field.args) and acts(field.name) or _acts_below(field.name):
                 raise _Refused(f"the field {field.name[:60]} reads like an action")
             for name, value in field.args:
                 self._page(name, value)
@@ -224,10 +243,17 @@ class _Walk:
 
 
 def writes_by_get(req: Req) -> bool:
-    """A GET whose address carries a GraphQL mutation or subscription."""
-    return any(name.lower() in ("query", "mutation") and _ROOTS.search(value)
-               for name, value in parse_qsl(urlsplit(req.url).query, keep_blank_values=True)) and bool(
-                   _PATH.search(unquote(urlsplit(req.url).path)))
+    """A GET whose address carries a GraphQL mutation or subscription, or a query field that reads like an action. The path need not
+    look like GraphQL: ``/index.php?graphql&query=...`` and ``/api?query=...`` are endpoints too."""
+    u = urlsplit(req.url)
+    named = bool(_PATH.search(unquote(u.path)))
+    for name, value in parse_qsl(u.query, keep_blank_values=True, separator="&"):
+        value = unquote(value) if "%7b" in value.lower() else value
+        if named and name.lower() in ("query", "mutation") and _ROOTS.search(value) or _WRITES.search(value):
+            return True
+        if "{" in value and (named or _OPENS.match(value)) and any(acts(f) for f in _CALLED.findall(re.sub(r'"(?:[^"\\]|\\.)*"', '""', value))):
+            return True
+    return False
 
 
 def asked_for(req: Req) -> str:

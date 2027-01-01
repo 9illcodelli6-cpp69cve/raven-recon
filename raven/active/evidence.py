@@ -32,6 +32,7 @@ from urllib.parse import parse_qsl, quote, unquote_plus, urlsplit
 from ..analysis import family
 from ..scope import canonical_url
 from ..security.redaction import MASK, redact
+from .gqlread import overrides
 from .http import _SECRET_NAME, Req, Resp, is_credential
 from .repro import judge
 
@@ -65,7 +66,6 @@ _PUBLIC = frozenset({"server", "date", "content-type", "content-length", "conten
                      "referrer-policy", "permissions-policy", "x-xss-protection", "retry-after"})
 _PEM = re.compile(r"-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:(?!-----BEGIN ).)*?(?:-----END [A-Z ]{0,40}PRIVATE KEY-----|\Z)", re.S)
 _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
-OVERRIDES = frozenset({"x-http-method-override", "x-http-method", "x-method-override"})
 
 
 # ── redaction ────────────────────────────────────────────────────────────────
@@ -178,7 +178,7 @@ def _who(sent: Req, client) -> str:
 
 def writes(req: Req) -> bool:
     """May this request change data? A GraphQL or other query sent with POST is a read only when it says so."""
-    if any(k.lower() in OVERRIDES for k, _ in req.headers):
+    if any(overrides(k) for k, _ in req.headers):
         return True
     query = dict(parse_qsl(urlsplit(req.url).query, keep_blank_values=True)).get("query", "")
     if re.match(r"\s*mutation\b", query):

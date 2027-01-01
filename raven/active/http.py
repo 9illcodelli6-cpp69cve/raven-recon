@@ -280,6 +280,11 @@ class Via:
     tape: Tape
 
 
+def _bare(req: Req, whole: bool) -> Req:
+    """What a log may hold of a request: no headers, no body, and of a login no query either."""
+    return Req(req.url if whole else req.url.partition("?")[0], req.method)
+
+
 class Client:
     """Budgeted, rate-limited, scope-checked front of an injected sender. Thread-safe."""
 
@@ -300,6 +305,7 @@ class Client:
         self._tapes = threading.local()
         self.secrets: set = set()                # credentials of the operator's other accounts: bound to the same hosts
         self.always: tuple = ()                  # headers for every request, anonymous ones too (the program asks for them)
+        self.journal: Callable[[Req, str], None] = lambda req, why: None     # told of requests that left and that no observer or ``record`` sees
         self.record: Optional[Callable] = None   # told of raw exchanges that observers cannot parse: (Req, Resp)
         self.ended: Callable[[], str] = lambda: ""            # why work without requests (DNS) must stop too
         self._bound: Optional[dict] = None       # host -> schemes named for it; None = every host
@@ -337,6 +343,12 @@ class Client:
                 continue
         self._bound = bound
 
+    def keep_home(self, public: Iterable[tuple] = ()) -> None:
+        """For a run that goes to hosts nobody named: a default header that tells who the account is (``X-User-Ref``) stays with the
+        named hosts like a session. ``public``: the headers the program asked for, which go everywhere."""
+        known = {(k.lower(), v) for k, v in public}
+        self.secrets |= {v for k, v in self.headers if k.lower().startswith("x-") and len(v) >= 8 and (k.lower(), v) not in known}
+
     def also_bind(self, url: str) -> bool:
         """One more URL the operator named. False when its host is named for https only."""
         if not self.sends_credentials(url):
@@ -361,8 +373,9 @@ class Client:
             req = self.keeper.fill(req)
         own = [*(v for k, v in self.headers if is_credential(k)), *self.secrets]
         bound = bool(own) and not self.sends_credentials(req.url)
-        merged = {k.lower(): (k, v) for k, v in (*self.always, *(self.headers if identity else ())) if not (bound and is_credential(k))}
-        dropped = bound and identity and any(is_credential(k) for k, _ in self.headers)
+        merged = {k.lower(): (k, v) for k, v in (*self.always, *(self.headers if identity else ()))
+                  if not (bound and (is_credential(k) or v in self.secrets))}
+        dropped = bound and identity and any(is_credential(k) or v in self.secrets for k, v in self.headers)
         repeated: set = set()
         for k, v in req.headers:
             if bound and any(v == secret or len(secret) >= 8 and secret in v for secret in own):
@@ -460,6 +473,7 @@ class Client:
             wire = {"method": req.method, "url": req.url, "body": req.body, "headers": dict(sent.headers)}
             result = self._send(wire) or {}
             if result.get("stale"):              # the server had closed the idle connection: once more, as a request of its own
+                self.journal(_bare(req, observe), "the server closed the idle connection, sent again")
                 self.admit(host)
                 at, result = self._clock(), self._send({**wire, "fresh": True}) or {}
             resp = Resp.from_result(result)
@@ -468,6 +482,8 @@ class Client:
         finally:
             if ticket is not None:
                 self.logins.settle(ticket, asked, [resp])
+        if not observe and not resp.blocked:
+            self.journal(_bare(req, False), f"login or session check, status {resp.status}")
         if resp.blocked and any(w in resp.error.lower() for w in ("budget", "stopped", "emergency")):
             raise StopScan(resp.error)
         if not resp.ok:

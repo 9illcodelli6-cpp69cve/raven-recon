@@ -37,7 +37,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Iterable, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from ..scope import canonical_url
 from ..sec_ai.cli import _public, connect_pinned, pinned
@@ -332,6 +332,12 @@ class RawSender:
                 answers += [Resp(blocked=True)] * (len(reqs) - len(answers))
                 self.client.logins.settle(ticket, reqs, answers)
 
+    def _elsewhere(self, url: str) -> str:
+        """Hand-built bytes may name another path than the URL that was checked: it has to pass the same test."""
+        u = urlsplit(url)
+        plain = f"{u.scheme}://{u.netloc}{quote(u.path, safe='/%:@!$&()*+,;=-._~')}" + (f"?{quote(u.query, safe='/%?:@!$&()*+,;=-._~[]')}" if u.query else "")
+        return "" if self.client.allows(plain) else "the request line names an address that the scope or the rules leave out"
+
     def _account(self, host: str, resp: Resp, req: Optional[Req] = None, raw: Optional[Req] = None,
                  sent: Optional[float] = None) -> None:
         """What ``Client.send`` does after an answer: error count, back-off, observers."""
@@ -348,7 +354,10 @@ class RawSender:
                 pass
 
     def _one(self, target: _Target, data: bytes, method: str, timeout: float) -> RawResult:
-        with self.logins([_as_req(target.url, data)]) as answers:
+        asked = _as_req(target.url, data)
+        if asked.url != target.url and (why := self._elsewhere(asked.url)):
+            raise LoginHeld(why)
+        with self.logins([asked]) as answers:
             self.client.admit(target.host)
             sent = self.client._clock()
             try:
@@ -357,12 +366,18 @@ class RawSender:
                 result = RawResult(error=_failure(exc))
             else:
                 with sock:
+                    if self.client.halted():    # while it connected
+                        raise StopScan("stopped")
                     started = time.monotonic()
                     try:
                         sock.sendall(data)
                     except OSError:
                         pass                    # refused early: the answer may still be readable
-                    result = self._read(sock, method, started, timeout, target)
+                    try:
+                        result = self._read(sock, method, started, timeout, target)
+                    except StopScan:
+                        self.client.journal(Req(asked.url, asked.method), "sent, stopped before the answer")
+                        raise
             answers.append(result.to_resp())
         self._account(target.host, answers[0], raw=Req(target.url, method or "GET"), sent=sent)
         return result
@@ -390,7 +405,10 @@ class RawSender:
             return Resp(blocked=getattr(exc, "blocked", True), error=str(exc))
         name = f"[{target.host}]" if ":" in target.host else target.host
         old, new = (f"\r\nHost: {h}\r\n".encode() for h in (target.authority, name + suffix))
-        return self._one(target, data.replace(old, new, 1), req.method, self.timeout).to_resp()
+        try:
+            return self._one(target, data.replace(old, new, 1), req.method, self.timeout).to_resp()
+        except LoginHeld as exc:
+            return Resp(blocked=True, error=str(exc))
 
     def ws_handshake(self, url: str, headers: Iterable = ()) -> RawResult:
         """One WebSocket opening handshake (RFC 6455, 4.1); the connection is closed right after
@@ -467,7 +485,7 @@ class RawSender:
                 return Resp(error=sock)
             return self._read(sock, r.method, started, self.timeout, targets[r.url]).to_resp()
 
-        socks, sent = [], self.client._clock()
+        socks, sent, out = [], self.client._clock(), None
         with ThreadPoolExecutor(max_workers=len(reqs), thread_name_prefix="raven-race") as pool:
             try:
                 socks = list(pool.map(prepare, zip(reqs, wire)))
@@ -485,6 +503,8 @@ class RawSender:
                 for sock in socks:
                     if not isinstance(sock, str):
                         sock.close()
+                for r in reqs if out is None else ():
+                    self.client.journal(Req(r.url, r.method), "part of a group, stopped before its answer")
         for r, resp in zip(reqs, out):
             self._account(targets[r.url].host, resp, r, sent=sent)
         return out
