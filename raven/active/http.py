@@ -25,6 +25,7 @@ import re
 import shlex
 import threading
 import time
+import _thread
 from collections import deque
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
@@ -283,6 +284,12 @@ class Via:
 def _bare(req: Req, whole: bool) -> Req:
     """What a log may hold of a request: no headers, no body, and of a login no query either."""
     return Req(req.url if whole else req.url.partition("?")[0], req.method)
+
+
+def stop_on_signal(event: threading.Event) -> Callable:
+    """A signal handler that sets ``event``. It runs in the main thread, perhaps while that thread is inside
+    ``event.wait()`` and holds the event's lock: set there and then, both would wait for ever. So another thread sets it."""
+    return lambda *_: _thread.start_new_thread(event.set, ()) and None
 
 
 class Client:

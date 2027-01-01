@@ -152,6 +152,7 @@ def run(args) -> int:
 
 def serve(setup, source, sink) -> int:
     """Until the client closes the input or the process is told to end. Then everything stops."""
+    from ..active.http import stop_on_signal
     from .approval import Approver
     from .host import Host
     from .protocol import Server
@@ -164,7 +165,7 @@ def serve(setup, source, sink) -> int:
         if threading.current_thread() is threading.main_thread():
             for name in ("SIGTERM", "SIGINT", "SIGHUP"):
                 if hasattr(signal, name):
-                    signal.signal(getattr(signal, name), lambda *_: server.closed.set())
+                    signal.signal(getattr(signal, name), stop_on_signal(server.closed))
         server.serve()
     finally:
         host.close()

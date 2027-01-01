@@ -316,7 +316,13 @@ def waf_500(r):
     return OOPS if re.search(r"'|\|\||/\*|\+", r.query["v"]) else (200, H, "<p>ok</p>")
 
 
+def by_length(r):
+    """What is shown depends on how long the words are, not on what they say."""
+    return 200, H, page(ROWS[:len(r.query["v"]) % 4])
+
+
 NO_MEND = {
+    "length decides": (by_length, "alice"), "length decides, short": (by_length, "ab"), "length decides, longer": (by_length, "harbour tower"),
     "bound insert": (lambda r: (200, H, STATIC(run("select ?", (r.query["v"],)))), "alice"),
     "bound select": (bound("select id, ? from t"), "alice"),
     "allow-list direction": (lambda r: (200, H, page(run("select * from t order by score " + (

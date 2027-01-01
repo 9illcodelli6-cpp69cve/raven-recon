@@ -221,6 +221,23 @@ class _Spent(Exception):
 
 # ── credentials ──────────────────────────────────────────────────────────────
 
+_KNOWN_ONLY = re.compile(r"(?:^|_)(?:pin|otp|passcode|password|passwd|secret|token|sig|signature|hmac|"
+                         r"(?:access|booking|claim|confirm\w*|invite|invitation|lookup|pickup|share|verif\w*)_?(?:code|key))$", re.I)
+
+
+def _known_secrets(req: Req) -> list:
+    """Query parameters whose value only the holder knows (the PIN of a booking). Such an address is a sign-in of its own."""
+    return [(k, v) for k, _, v in (p.partition("=") for p in urlsplit(req.url).query.split("&"))
+            if v and _KNOWN_ONLY.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", unquote_plus(k)).replace("-", "_"))]
+
+
+def _other(value: str) -> str:
+    """A wrong value of the same shape and length."""
+    step = 1 + secrets.randbelow(8)
+    return "".join(str((int(c) + step) % 10) if c in "0123456789" else chr((ord(c.lower()) - 97 + step) % 26 + (97 if c.islower() else 65))
+                   if c.isascii() and c.isalpha() else c for c in value)
+
+
 def _opaque(value: str, size: int = 32) -> bool:
     """Random-looking secret: long, mixed letters and digits, no spaces, not a UUID."""
     return (size <= len(value) <= 8192 and not _UUID_RE.match(value) and bool(re.fullmatch(r"[\w+/=.:~-]+", value))
@@ -1397,6 +1414,17 @@ class Matrix:
                 ev.verdict = "not-specific"      # a random id gets the same answer
         return ev, ctrl
 
+    def _needs_secret(self, req: Req) -> bool:
+        """Is an anonymous caller refused as soon as the secret in the address is a wrong one? One wrong value, never a second."""
+        held = _known_secrets(req)
+        if not held:
+            return False
+        u = urlsplit(req.url)
+        wrong = "&".join(
+            f"{k}={quote(_other(unquote_plus(v)), safe='')}" if (k, v) in held else f"{k}={v}" if eq else k
+            for k, eq, v in (p.partition("=") for p in u.query.split("&")))
+        return not self.send(req.with_(url=urlunsplit((u.scheme, u.netloc, u.path, wrong, ""))), ANON).ok
+
     @staticmethod
     def _cached(resp: Resp) -> bool:
         marks = f"{resp.header('x-cache')} {resp.header('cf-cache-status')} {resp.header('x-cache-status')}".lower()
@@ -1417,6 +1445,8 @@ class Matrix:
                     continue
                 if ev.verdict == "exposed":
                     ev, ctrl = self.prove(row.req, row.ref, got, OWNER, label, public, row.admin)
+                    if ev.verdict == "exposed" and label == ANON and self._needs_secret(row.req):
+                        ev.verdict = "capability-url"
                     if ev.verdict == "exposed":
                         kind = "authz.unauthenticated" if label == ANON else "authz.bfla" if row.admin else "authz.bola"
                         self.report(row, kind, ev, row.req, got, ctrl, OWNER, label)
@@ -1435,7 +1465,7 @@ class Matrix:
                                 row.cell(p, row.views[p], "public")
                         break
                 elif ev.verdict == "capability-url":
-                    self.note(row, label, "the long random value in the URL may be the permission itself (share link)")
+                    self.note(row, label, "the secret in the URL (a long random value, a PIN, a code) may be the permission itself (share link, booking look-up)")
                 elif ev.verdict == "names-both":
                     self.note(row, label, "the object names both accounts (member, buyer, shared with ...), so access looks intended")
                 elif ev.verdict == "public":

@@ -20,7 +20,7 @@ from pathlib import Path
 from ..analysis import clean
 from . import registry
 from .engine import ScanOptions, Scanner, ScanReport, merge_findings
-from .http import Client
+from .http import Client, stop_on_signal
 from .loginguard import ATTEMPTS, LoginGuard
 from .routes.sources import SourceMap, line as source_line
 from .session import BoundRawSender, Session, coerce_params, named_targets
@@ -355,7 +355,7 @@ def run_parsed(args) -> int:
         if args.active_command == "scan" or getattr(module, "NEEDS_TARGET", True) and not (offline and offline(params)):
             session = build_session(args, log)
             if threading.current_thread() is threading.main_thread():
-                old = signal.signal(signal.SIGINT, lambda *_: session.client.stop.set())
+                old = signal.signal(signal.SIGINT, stop_on_signal(session.client.stop))
         if args.active_command == "scan":
             report = _scan(args, session, log)
             from .ledger import quiet_places

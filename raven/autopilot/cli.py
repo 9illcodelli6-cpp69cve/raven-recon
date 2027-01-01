@@ -262,6 +262,7 @@ def _run(args, log, saved, made: list) -> int:
     from .. import notify
     from ..active import coverage
     from ..active.cli import _bind, _enter, _write, build_session
+    from ..active.http import stop_on_signal
     from .report import summary_lines, to_markdown
     from .saved import Saved
     if args.sarif:
@@ -331,7 +332,7 @@ def _run(args, log, saved, made: list) -> int:
     try:
         session = build_session(args, log, scope=guard.scope, allow=rules.allow)
         if threading.current_thread() is threading.main_thread():
-            old = signal.signal(signal.SIGINT, lambda *_: session.client.stop.set())
+            old = signal.signal(signal.SIGINT, stop_on_signal(session.client.stop))
         ask = asker(guard, notifier, read=_interruptible(session.client.stop))
         for label, path in [("", args.login), *args.identity_login] if args.mode == MANUAL else ():
             if not path:

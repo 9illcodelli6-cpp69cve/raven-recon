@@ -83,10 +83,10 @@ def users_lab(check, body=lambda: ALICE):
 
 def test_auth_not_enforced_confirmed_and_real_ids_used():
     rep = test(users_lab(False), spec({**LIST, **ONE}))
-    assert ids(rep) == ["api.auth_not_enforced"] * 2
-    f = next(f for f in rep.findings if "{id}" in f.param)
-    assert f.confidence == "confirmed" and f.severity == "low" and f.url.endswith("/users/41")
-    assert f.detail["credential_ignored"] and "good-token" not in json.dumps(f.to_dict())
+    assert ids(rep) == ["api.auth_not_enforced"]                     # nothing personal: one question for the whole API
+    f = rep.findings[0]
+    assert f.confidence == "firm" and f.severity == "low" and f.param == "GET /users" and f.detail["same_for"] == ["GET /users/{id}"]
+    assert "The same holds for 1 more: GET /users/{id}." in f.evidence and f.detail["credential_ignored"] and "good-token" not in json.dumps(f.to_dict())
     assert {r.url.rsplit("/", 1)[1] for r in rep.seeds} == {"41", "users?limit=1"}
     assert all(not r.header("authorization") for r in rep.seeds)
 
@@ -98,6 +98,15 @@ def test_personal_data_raises_severity():
     rep = test(Lab({"/me": lambda r: js(200, who)}), doc)
     assert [(f.check_id, f.severity) for f in rep.findings] == [("api.auth_not_enforced", "medium")]      # contact data; bank or identity data is high
     assert "alice@" not in rep.findings[0].evidence
+
+
+def test_each_read_of_personal_data_is_its_own_finding():
+    who = {"id": 41, "name": "alice", "email": "alice@corp-mail.net"}
+    paths = {f"/{p}": {"get": {"responses": ok()}} for p in ("me", "owner", "news", "pages", "opening")}
+    lab = Lab({p: (lambda r: js(200, who)) if p in ("/me", "/owner") else (lambda r: js(200, {"title": f"about {r.path}"})) for p in paths})
+    rep = test(lab, spec(paths))
+    assert sorted((f.param, f.severity, f.confidence) for f in rep.findings)[:2] == [("GET /me", "medium", "confirmed"), ("GET /news", "low", "firm")]
+    assert len(rep.findings) == 3 and next(f for f in rep.findings if f.param == "GET /news").detail["same_for"] == ["GET /pages", "GET /opening"]
 
 
 def test_auth_enforced_is_silent_and_cheap():
