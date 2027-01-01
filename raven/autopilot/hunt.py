@@ -1139,7 +1139,7 @@ class Hunt:
         module = registry.tools().get("authz")
         if module is None:
             return None
-        quota = min(self._share(share), self.client.remaining - self._floor)
+        quota = min(self._share(share), self.client.remaining - self._floor // 2)          # worth more than most checks: it may take some of theirs
         if quota < 1:
             self.result.not_tested.append(f"{title}: left out, the rest of the budget is for the checks")
             return None
@@ -1408,8 +1408,12 @@ class Hunt:
         """Whatever the run may use, on every request it has not been used on."""
         self._meet()
         infos = [c.info for c in registry.load().values() if self._may(c.info)]
-        for label, severe in (("Sweep", True), ("Sweep, lesser checks", False)):      # the budget may end in between
-            ids = [i.id for i in infos if (RANK[i.severity] <= 1 or i.id == "exposure.files") is severe]
+        for label, wanted in (                       # the budget may end in between
+                ("Sweep, one look at each", lambda i: i.scope == "request" and RANK[i.severity] <= 2),       # sent once per request, not once per input
+                ("Sweep, the worst first", lambda i: RANK[i.severity] == 0),
+                ("Sweep", lambda i: RANK[i.severity] <= 1 or i.id == "exposure.files"),
+                ("Sweep, lesser checks", lambda i: True)):
+            ids = [i.id for i in infos if wanted(i)]
             self._scan({key: left for key in list(self.surface.requests)
                         if (left := {cid for cid in ids if (cid, key) not in self._tested})}, {}, label)
 

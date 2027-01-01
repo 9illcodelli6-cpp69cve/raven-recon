@@ -270,7 +270,8 @@ raven-active grpc https://api.example.com --scope api.example.com
   query values somebody made up, and adds a header such as `X-Tenant-Id` that the script sends. Then account B gets the same requests. At most 90 such reads per round; no id is guessed.
 - **Names such as `user_id`.** On a read that answers each account with its own data, account A asks with the id of account B (query, and header on a few), with a random id as control.
 - **A look without your session.** Up to 20 pages are read as a visitor, because login, sign-up and reset pages often show only then. Forms found there are held like all others.
-- **Order of the checks.** Requests with signals, errors or your own data are tested first, those that were refused or not found last, so that a short budget goes where it counts.
+- **Order of the checks.** Requests with signals, errors or your own data are tested first, those that were refused or not found last.
+  The final pass begins with what is sent once per request, then the worst classes, then the rest, so that a short budget goes where it counts.
 - **API descriptions.** OpenAPI and Swagger documents in JSON and YAML are read, also the one that a Swagger UI, Redoc, RapiDoc or Scalar page is set up with. Requests go to the server the
   document names. When all of its servers are outside your scope (`localhost`, production), the same path is tried on the host that served the document, and the report says so.
 - **Whole requests.** The two-account replay gets the request as it was captured, with headers such as `X-Tenant-Id`. Account A's session, CSRF token and keys are taken out before it is sent as account B.

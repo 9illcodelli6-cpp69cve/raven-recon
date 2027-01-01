@@ -167,6 +167,18 @@ def test_the_budget_goes_to_what_answers_first(only):  # noqa: F811
     assert worth["leak"] > worth["plain"] >= 0 and worth.get("a", -1) < 0, worth
 
 
+def test_one_look_at_each_page_comes_before_the_long_tests():
+    """A check that is sent once per request runs on every page before the ones that try each input many times."""
+    names = ("news", "about", "team", "jobs", "press", "terms", "contact", "help")
+    lab = Lab({"/": lambda r: page("".join(f'<a href="/{n}?a=1&b=2&c=3">x</a>' for n in names)),
+               **{f"/{n}": (lambda r, n=n: page(f"page {n} " + (r.headers.get("x-forwarded-host", "") and
+                                                 f'<a href="https://{r.headers["x-forwarded-host"]}/reset">reset</a>') * (n == "help"))) for n in names}})
+    out, _, run = hunt(lab, rules(lab, max_requests=220), options={"max_rounds": 0, "oob_wait": 0.0})
+    titles = [s["title"].partition(":")[0] for s in out["steps"] if s["title"].startswith("Sweep")]
+    assert titles == sorted(titles, key=["Sweep, one look at each", "Sweep, the worst first", "Sweep", "Sweep, lesser checks"].index) and titles[0] == "Sweep, one look at each"
+    assert "host.reflection" in {f["check_id"] for f in out["findings"]} and "budget" in out["stopped"]
+
+
 # ── over a kill ──────────────────────────────────────────────────────────────
 
 WHO = dict(headers=dict(ALICE), identities=BOB, accounts={"headers": ["cookie"], "identities": ["bob"], "login": False}, options={**SMALL, "max_rounds": 2})
