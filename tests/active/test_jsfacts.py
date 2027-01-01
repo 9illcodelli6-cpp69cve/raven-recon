@@ -50,7 +50,7 @@ fetch("/gw/v2/upload",{method:"POST",headers:{"X-Tenant-Id":t},body:new URLSearc
 def test_calls_arrive_complete_and_writes_are_only_listed():
     lab = Lab({"/": lambda r: (200, HTML, SHELL), "/static/js/main.a1.js": js(APP), "/gw/v2/reports": ok()})
     res = go(lab, known_files=False)
-    assert seeds(lab, res) == {"GET /", "GET /gw/v2/reports?from=1&tpl=x",
+    assert seeds(lab, res) == {"GET /", "GET /static/js/main.a1.js", "GET /gw/v2/reports?from=1&tpl=x",
                                'POST /gw/v2/orders/search {"query":"test","warehouseId":1,"limit":20}', "POST /gw/v2/upload note=test"}
     assert all(h.method == "GET" for h in lab.hits) and "GET /gw/v2/orders/1" in asked(lab)      # read, never deleted
     assert {"DELETE " + lab.url("/gw/v2/orders/1"), "POST " + lab.url("/gw/v2/jobs")} <= set(res.skipped_dangerous)

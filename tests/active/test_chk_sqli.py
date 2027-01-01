@@ -244,6 +244,8 @@ def dialect(text, name):
         bad, text = "||" in text, re.sub(r"'(?:\s|/\*'\d+\*/)+'", "", text)
     elif name == "Microsoft SQL Server":
         bad, text = "||" in text, text.replace("+", "||")
+    elif name == "PostgreSQL":
+        bad, text = False, re.sub(r"'[ \t]*\n\s*'", "", text)
     else:
         bad = False
     if bad:
@@ -349,10 +351,13 @@ def test_statement_of_a_writing_request_mends_with_doubled_quotes_alone(path, me
     found, hits = written(statement("insert into log values('{}')", STATIC, error), path, method)
     assert [(f.confidence, f.detail["dbms"]) for f in found] == [("firm", "unknown")]
     sent = [h.query["v"] for h in hits]
-    assert len(sent) <= 2 + 3 + 20 and all(re.match(r"(?:\(CASE WHEN .* THEN )?alice(?!\d)", v) for v in sent)
+    assert len(sent) <= 2 + 3 + 21 and all(re.match(r"(?:\(CASE WHEN .* THEN )?alice(?!\d)", v) for v in sent)
     assert not any(re.search(r"\|\||'\+|%|--|#", v) for v in sent)
     mysql, _ = written(statement("insert into log values('{}')", STATIC, error, "MySQL/MariaDB"), path, method)
     assert [(f.confidence, f.detail["dbms"]) for f in mysql] == [("confirmed", "MySQL/MariaDB")]
+    postgres, _ = written(statement("insert into log values('{}')", STATIC, error, "PostgreSQL"), path, method)
+    assert [(f.confidence, f.detail["dbms"]) for f in postgres] == [("confirmed", "PostgreSQL")]
+    assert any("YAML" in t for t in found[0].detail["not_tested"]) and not any("YAML" in t for t in postgres[0].detail["not_tested"])
 
 
 def test_a_writing_request_that_shows_what_it_stored():
@@ -717,3 +722,15 @@ def test_boolean_finds_an_argument_of_a_graphql_query():
 def test_a_graphql_mutation_gets_no_wildcard():
     found, lab = graphql_scan(gql("select * from t where score > 5 and name like '%{}%'"), "mutation")
     assert found == [] and not any("%" in str(h.json["variables"]) for h in lab.hits)
+
+
+def test_a_page_that_looks_at_the_last_letters_is_no_statement():
+    """Its message quotes the end of the value: whether that changes depends on where the value was cut, not on quotes."""
+    def route(r):
+        v = r.query["v"]
+        return 400, H, f"<h1>Bad request</h1><pre>cannot parse '{html.escape(v)}' near \"{html.escape(v[-3:])}\"</pre>"
+    for seed in range(8):
+        cuts = itertools.cycle([seed & 1, seed >> 1 & 1, seed >> 2 & 1, 1])
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(sqli.secrets, "randbelow", lambda n, real=sqli.secrets.randbelow: next(cuts) * (n - 1) if n == 4 else real(n))
+            assert scan(sqli.SqlBoolean, route, "alice")[0] == []

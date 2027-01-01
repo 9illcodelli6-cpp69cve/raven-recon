@@ -422,8 +422,7 @@ def mends(value: str) -> list:
 def mend(differ: Differ, value: str, reads: bool = True) -> Optional[tuple]:
     """(Mend, Proof) when the statement breaks and mends four times each. ``mends`` is for requests that only read: ``||`` is
     OR on MySQL, and ``+`` turns a text into a number there."""
-    def render(template):
-        cut = secrets.randbelow(len(value) - 1) + 1 if len(value) > 1 else 0
+    def render(template, cut):
         return template.replace("{n}", str(rnd())).replace("{t}", "q" + secrets.token_hex(2)).replace("{a}", value[:cut]).replace(
             "{b}", value[cut:]).replace("{v}", value)
 
@@ -433,12 +432,15 @@ def mend(differ: Differ, value: str, reads: bool = True) -> Optional[tuple]:
 
     for plan in mends(value) if reads else _WRITTEN:
         differ.others = []
-        shown = render(plan.good[0])
+        # One that parses and one that does not are cut at the same places: what a page makes of the last letters is the same for both.
+        cuts = [secrets.randbelow(len(value) - 1) + 1 if len(value) > 1 else 0 for _ in range(4)]
+        turn = {True: iter(cuts), False: iter(cuts)}
+        shown = render(plan.good[0], cuts[0])
         if differ.expect(lambda: ask(shown), True) is None:
             continue
         broken: list = []
         for want, n in ((False, 0), (False, 1), (True, 1), (False, 0), (True, 0), (True, 1), (False, 1), (True, 0)):
-            payload = render((plan.good if want else plan.bad)[n])
+            payload = render((plan.good if want else plan.bad)[n], next(turn[want]))
             resp = differ.expect(lambda: ask(payload), want)
             if resp is None or resp.status in _BLOCKED:
                 return None
@@ -499,10 +501,15 @@ class SqlBoolean(Check):
         found = mend(differ, value, may_widen(point.request)) if differ.junk.status not in _BLOCKED else None
         if found:
             plan, proof = found
+            sure, gaps = plan is not _WRITTEN[1], ["whether data can be read through this statement"]
+            if not sure and point.kind not in ("header", "cookie") and differ.same(differ.get(f"{value}'\n'q{rnd()}")):
+                plan, sure = plan._replace(dbms="PostgreSQL"), True         # only there a line break joins two strings and a space does not
+            elif not sure:
+                gaps.append("that the language is SQL: no operator of SQL was seen at work, and YAML for one doubles quotes as well")
             request = point.build(proof.false)
             yield self.finding(
                 url=request.url, point=point, request=request, response=proof.response,
-                confidence="firm" if plan is _WRITTEN[1] else "confirmed",          # there no operator of SQL was seen at work
+                confidence="confirmed" if sure else "firm",
                 title=f"SQL injection in {point.name} (the statement breaks and mends)",
                 steps=[point.build(proof.true), point.request],
                 evidence=f"5 of 5 variants that keep the value but rewrite it in SQL, such as {proof.true!r}, return the original page; "
@@ -511,7 +518,7 @@ class SqlBoolean(Check):
                 description="The value is part of the SQL text. The page does not show the result of a condition, so what can be "
                             "read or changed depends on the statement: time-based or out-of-band techniques come next.",
                 detail={"dbms": plan.dbms, "context": plan.context, "true": proof.true, "false": proof.false,
-                        "not_tested": ["whether data can be read through this statement"]})
+                        "not_tested": gaps})
 
 
 # ── sqli.login ───────────────────────────────────────────────────────────────
