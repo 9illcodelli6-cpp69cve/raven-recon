@@ -1,6 +1,7 @@
 """Findings, insertion points and the check contract."""
 from __future__ import annotations
 
+import functools
 import json
 import re
 from dataclasses import dataclass, field
@@ -73,6 +74,7 @@ class Finding:
     references: tuple = ()
     steps: list = field(default_factory=list)   # extra Reqs (controls, other identities)
     detail: dict = field(default_factory=dict)  # JSON-able
+    origin: dict = field(default_factory=dict)  # JSON-able: what a re-run needs (``proof.record``)
 
     def __post_init__(self):
         if self.severity not in SEVERITIES or self.confidence not in CONFIDENCES:
@@ -105,6 +107,7 @@ class Finding:
             "response": {"status": self.response.status, "content_type": self.response.content_type,
                          "bytes": len(self.response.body)} if self.response else None,
             "reproduce": [r.to_curl() for r in ([self.request] if self.request else []) + list(self.steps)],
+            "origin": self.origin,
         }
 
 
@@ -253,6 +256,21 @@ def insertion_points(req: Req, *, headers: bool = False, limit: int = 60) -> lis
 
 # ── check contract ───────────────────────────────────────────────────────────
 
+def _recorded(scope: str, fn):
+    """``fn`` whose findings also carry the call that made them, so that it can be repeated."""
+    def stamp(found, ctx, target, rest):
+        if isinstance(found, Finding):
+            from .proof import record
+            found.origin = record(scope, target, rest[0] if rest else None, ctx) or found.origin
+        return found
+
+    @functools.wraps(fn)
+    def run(self, ctx, target, *rest):
+        out = fn(self, ctx, target, *rest)
+        return (stamp(f, ctx, target, rest) for f in out or ())
+    return run
+
+
 class Check:
     """Base class. A subclass sets ``info`` and implements the method for its scope.
 
@@ -261,6 +279,12 @@ class Check:
     """
 
     info: CheckInfo
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        for scope in SCOPES:
+            if f"run_{scope}" in cls.__dict__:
+                setattr(cls, f"run_{scope}", _recorded(scope, cls.__dict__[f"run_{scope}"]))
 
     def run_host(self, ctx, base_url: str) -> Iterable[Finding]:
         return ()
@@ -276,6 +300,9 @@ class Check:
                 **extra) -> Finding:
         """Finding pre-filled from ``info`` and the insertion point."""
         i = self.info
+        if point:                        # blind findings are reported later, not by the call
+            from .proof import record
+            extra.setdefault("origin", record("point", point))
         return Finding(
             check_id=i.id, title=title or i.title, severity=severity or i.severity, confidence=confidence,
             url=url, evidence=evidence, method=(request.method if request else "GET"),

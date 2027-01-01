@@ -237,6 +237,7 @@ class Client:
         self.observers: list = []
         self.withheld: set = set()               # hosts that did not get the session headers
         self._bound: Optional[dict] = None       # host -> schemes named for it; None = every host
+        self.keeper: Any = None                  # raven.active.login.LoginSession: renews the session
         self._clock = clock
         self._lock = threading.Lock()
         self._next: dict = {}
@@ -264,6 +265,13 @@ class Client:
                 continue
         self._bound = bound
 
+    def also_bind(self, url: str) -> bool:
+        """One more URL the operator named. False when its host is named for https only."""
+        if not self.sends_credentials(url):
+            u = urlsplit(url)
+            self._bound = {hostname(u.hostname or ""): {u.scheme.lower()}, **self._bound}
+        return self.sends_credentials(url)
+
     def sends_credentials(self, url: str) -> bool:
         if self._bound is None:
             return True
@@ -277,6 +285,8 @@ class Client:
     def prepare(self, req: Req, *, identity: bool = True) -> Req:
         """``req`` with the default headers it is sent with. A check may copy a default credential
         into its own request; towards a host it is not meant for it is taken out there as well."""
+        if identity and self.keeper is not None:
+            req = self.keeper.fill(req)
         own = [v for k, v in self.headers if is_credential(k)]
         bound = bool(own) and not self.sends_credentials(req.url)
         merged = {k.lower(): (k, v) for k, v in (self.headers if identity else ()) if not (bound and is_credential(k))}
@@ -303,6 +313,8 @@ class Client:
 
     def admit(self, host: str) -> None:
         """Count one request and wait for its slot. Raises ``StopScan``."""
+        if self.keeper is not None:
+            self.keeper.wait()                   # another thread is logging in again
         with self._lock:
             if self.stop.is_set():
                 raise StopScan("stopped")
@@ -332,24 +344,34 @@ class Client:
 
     def send(self, req: Req, *, identity: bool = True) -> Resp:
         """Send one request. ``identity=False`` leaves out the client's default headers
-        (the anonymous side of an authorization check)."""
+        (the anonymous side of an authorization check). With a ``keeper``, a read that met an
+        ended session is sent once more after the session was renewed."""
+        sent, resp = self.exchange(req, identity=identity)
+        if self.keeper is not None and self.keeper.renewed(sent, resp) and identity and not req.state_changing:
+            resp = self.exchange(req)[1]
+        return resp
+
+    def exchange(self, req: Req, *, identity: bool = True, observe: bool = True) -> tuple:
+        """``(request as sent, response)``: every gate of ``send``, without session renewal.
+        ``observe=False`` keeps the observers out (a login carries the operator's password)."""
         if not self.allows(req.url):
-            return Resp(blocked=True, error="outside the engagement scope")
+            return req, Resp(blocked=True, error="outside the engagement scope")
         host = (urlsplit(req.url).hostname or "").lower()
         self.admit(host)
+        sent = self.prepare(req, identity=identity)
         resp = Resp.from_result(self._send({"method": req.method, "url": req.url, "body": req.body,
-                                            "headers": dict(self.prepare(req, identity=identity).headers)}) or {})
+                                            "headers": dict(sent.headers)}) or {})
         if resp.blocked and any(w in resp.error.lower() for w in ("budget", "stopped", "emergency")):
             raise StopScan(resp.error)
         if not resp.ok:
             self.errors += 1
         self.back_off(host, resp)
-        for observe in list(self.observers):
+        for watch in list(self.observers) if observe else ():
             try:
-                observe(req, resp)
+                watch(req, resp)
             except Exception:  # an observer must never break a scan
                 pass
-        return resp
+        return sent, resp
 
     def get(self, url: str, **kw) -> Resp:
         return self.send(Req(url), **kw)
