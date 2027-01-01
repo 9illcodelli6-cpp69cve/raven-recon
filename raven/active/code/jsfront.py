@@ -399,6 +399,8 @@ class Js(Base):
             return
         marks, line = self.decorators(), self.line()
         static = False
+        if self.at("get") and self.t[self.i + 1] not in ("(", "=", ";", ":", "?", "!", "<", ",", "}"):
+            marks.append(ir.Name(line, "get"))
         while self.k[self.i] == "i" and self.t[self.i] in _MODS and self.t[self.i + 1] not in ("(", "=", ";", ":", "?", "!", "<", ",", "}"):
             static = static or self.t[self.i] == "static"
             self.i += 1
@@ -681,10 +683,11 @@ class Js(Base):
                 return got
             if self.at("yield"):
                 self.i += 1
-                self.take("*")
+                every = self.take("*")
                 if self.at(")") or self.at(";") or self.at("}") or self.at(",") or self.nl[self.i]:
                     return ir.Const(line, None)
-                return self.expr()
+                value = self.expr()
+                return ir.Yield(line, ir.Star(line, value) if every else value)
             left = self.unary()
             if self.k[self.i] == "p" and self.t[self.i] in _ASSIGN:
                 return self.assign(left, line)
@@ -706,7 +709,20 @@ class Js(Base):
             value.func.name = name
         kind = "" if op == "=" else "." if op == "+=" else "|" if op in ("||=", "??=", "&&=") else "-"
         self._exported(left, value)
+        self._prototype(left, value)
         return ir.Set(line, left, value, kind)
+
+    def _prototype(self, left, value) -> None:
+        """``X.prototype.name = function`` and ``X.prototype = {...}`` make X a class."""
+        owner, _, rest = _name(left).partition(".prototype")
+        if not rest and not _name(left).endswith(".prototype") or not owner or "." in owner or "." in rest[1:]:
+            return
+        rows = [(rest[1:], value)] if rest else [(str(k.value), v) for k, v in value.pairs if isinstance(k, ir.Const)] if isinstance(value, ir.Map) else []
+        for name, v in rows:
+            if isinstance(v, ir.Fn):
+                c = self.unit.classes.setdefault(owner, ir.Class(owner, [], {}, left.line, left.line, self.unit.file))
+                v.func.cls, v.func.name = c, name
+                c.funcs[name] = v.func
 
     def _exported(self, left, value) -> None:
         """``module.exports = X``, ``module.exports.a = X``, ``exports.a = X``."""
@@ -1051,4 +1067,8 @@ def parse(file: str, text: str) -> ir.Unit:
     toks = lex.javascript(text, not low.endswith((".ts", ".mts", ".cts")))
     p = Js(toks, unit, ts or ":" in text and "@flow" in text[:2000])
     unit.body = p.many("")
+    for f in unit.funcs:                                       # function X() with methods on its prototype: its constructor
+        c = unit.classes.get(f.name) if f.cls is None else None
+        if c is not None and "constructor" not in c.funcs:
+            f.cls, c.funcs["constructor"] = c, f
     return ir.declare(unit)

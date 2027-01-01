@@ -393,7 +393,8 @@ class Php(Base):
                 prop = True
                 self.i += 1
             type_ = "" if self.k[self.i] == "v" or self.at("&") or self.at("...") else self.type()
-            self.take("&")
+            if self.take("&"):
+                marks.append("ref")
             rest = "*" if self.take("...") else ""
             if self.k[self.i] != "v":
                 raise Odd(f"parameter at {self.t[self.i][:30]!r}")
@@ -609,13 +610,13 @@ class Php(Base):
             if low in ("clone", "yield"):
                 self.i += 1
                 if low == "yield":
-                    self.word("from") and self.take(self.t[self.i])
+                    every = self.word("from") and self.take(self.t[self.i])
                     if self.at(";") or self.at(")"):
                         return ir.Const(line, None)
                 value = self.binary(19 if low == "clone" else 4)
                 if low == "yield" and self.take("=>"):
                     value = self.binary(4)
-                return value
+                return value if low == "clone" else ir.Yield(line, ir.Star(line, value) if every else value)
             if low == "throw":
                 self.i += 1
                 return ir.Exit(line, self.binary(0))
@@ -760,7 +761,10 @@ class Php(Base):
             c = self.klass(f"class@{line}", line)
             return ir.Call(line, ir.Name(line, c.name), args, kw, True)
         if self.k[self.i] == "i":
-            target = ir.Name(line, short(self.t[self.i]))
+            name = self.t[self.i].lstrip("\\")
+            if "\\" in name:
+                self.unit.uses.setdefault(short(name), (name, short(name)))
+            target = ir.Name(line, short(name))
             self.i += 1
         elif self.at("("):
             target = self.primary()

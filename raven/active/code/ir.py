@@ -139,6 +139,11 @@ class Include(Node):
 
 
 @dataclass(slots=True)
+class Yield(Node):
+    value: Node
+
+
+@dataclass(slots=True)
 class Many(Node):
     """Several expressions evaluated in order; the value is the last one."""
     items: list

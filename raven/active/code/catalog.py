@@ -195,6 +195,8 @@ def _no_root(c) -> bool:
 
 
 def _collection(c) -> bool:
+    if isinstance(c.recv.typ, str) and re.search(r"collection$|model$", c.recv.typ, re.I):
+        return True
     last = c.recv_text.replace("()", "").rsplit(".", 1)[-1]
     return last[:1].isupper() and not last.isupper() and last not in ("Array", "Object", "Promise") or bool(re.search(r"model$|collection|mongo", c.recv_text, re.I))
 
@@ -251,7 +253,7 @@ def _redirects(c) -> bool:
 
 def _http_client(c) -> bool:
     text = c.recv_text + " " + (c.recv.typ if isinstance(c.recv.typ, str) else "")
-    return bool(re.search(r"axios|requests\.Session|httpx|aiohttp|http_?(?:client|service)|guzzle|urllib3|PoolManager|superagent|(?:^|\W)got\b|Http$", text, re.I))
+    return bool(re.search(r"(?:^|\W)Http\.|axios|requests\.Session|httpx|aiohttp|http_?(?:client|service)|guzzle|urllib3|PoolManager|superagent|(?:^|\W)got\b|Http$", text, re.I))
 
 
 def _page_goto(c) -> bool:
@@ -346,6 +348,7 @@ upload | move_uploaded_file | 1
 ssrf | curl_init wp_remote_get wp_remote_post wp_remote_request wp_remote_head download_url Http.get Http.post Http.put Http.delete fsockopen get_headers | 0
 ssrf | file_get_contents fopen readfile | 0 | _url_text
 ssrf | curl_setopt | 2 | _curl_url
+ssrf | curl_setopt_array | 1
 ssrf | .get .post .put .delete .head | 0 | _http_client
 ssrf | .request | 1 | _http_client
 redirect | header | 0 | _location
@@ -390,7 +393,7 @@ sql | .orderBy .addOrderBy | 0 | _builder
 sql | @prisma/client.Prisma.raw drizzle-orm.sql.raw sequelize.literal sequelize.Sequelize.literal sequelize.Op.literal | 0
 cmd | child_process.exec child_process.execSync shelljs.exec execa.command execa.commandSync execa.execaCommand | 0
 cmd | child_process.spawn child_process.spawnSync child_process.execFile child_process.execFileSync child_process.fork execa execa.execa cross-spawn | 0
-cmd | child_process.spawn child_process.spawnSync child_process.execFile child_process.execFileSync cross-spawn | 1 | _node_shell | deep
+cmd | child_process.spawn child_process.spawnSync child_process.execFile child_process.execFileSync cross-spawn execa execa.execa | 1 | _node_shell | deep
 code | eval Function | 0 1 2 3
 code | vm.runInNewContext vm.runInThisContext vm.runInContext vm.Script vm.compileFunction vm2.VM.run | 0
 code | setTimeout setInterval | 0 | _string_code
@@ -409,6 +412,7 @@ redirect | .redirect | 0 1 | _redirects
 redirect | .location | 0 | _res
 redirect | .writeHead | 1 2 | _res
 redirect | .setHeader .header .set | 1 | _res_location
+redirect | Response NextResponse next/server.NextResponse | 1
 redirect | next/server.NextResponse.redirect Response.redirect next/navigation.redirect next/navigation.permanentRedirect location.assign location.replace window.location.assign window.location.replace document.location.assign document.location.replace | 0
 xss | .send .end .write | 0 | _sends_html
 xss | document.write document.writeln | 0

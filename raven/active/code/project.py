@@ -33,6 +33,11 @@ _DECL = {
     "php": re.compile(r"\bfunction[ \t]+&?[ \t]*(\w+)[ \t]*\(|\b(?:class|trait|interface|enum)[ \t]+(\w+)", re.I),
     "js": re.compile(r"\bfunction\b[ \t*]*([\w$]+)|\bclass[ \t]+([\w$]+)|^[ \t]*(?:(?:public|private|protected|static|async|override|readonly|export|const|let|var)[ \t]+)*([\w$]+)[ \t]*(?:[:=][ \t]*(?:async\b[ \t]*)?(?:function\b|\(|[\w$]+[ \t]*=>|<)|\([^\n]*\{[ \t]*$|\([ \t]*$)", re.M),
 }
+_HEIRS = {
+    "py": re.compile(r"^[ \t]*class[ \t]+(\w+)[ \t]*\(([^)\n]{1,300})\)", re.M),
+    "php": re.compile(r"\bclass[ \t]+(\w+)\s+((?:extends|implements)\s[^{]{1,400})\{", re.I),
+    "js": re.compile(r"\bclass[ \t]+([\w$]+)(?:<[^{]{0,80}>)?\s+((?:extends|implements)\s[^{]{1,300})\{"),
+}
 _SHORTCODE = re.compile(r"add_shortcode\(\s*[^,\n]{1,80},\s*(?:(?:array\(|\[)\s*[^,\n]{1,60},\s*)?['\"]([\w:]+)['\"]")
 # Method names too common to say which class is meant.
 _COMMON = frozenset("""get set run call init main start stop close open read write add remove delete update create save load find send exec execute query filter map reduce forEach push pop append join split replace format render
@@ -56,6 +61,7 @@ class Project:
         self._decl: dict = {}                        # (language, name) -> [file]
         self._py: dict = {}
         self._tails: dict = {}
+        self._heirs: dict = {}                       # (language, class name) -> [(heir, file)]
         self.shortcodes: set = set()
         self.parse_seconds = 0.0
         for name in sorted(texts):
@@ -72,6 +78,9 @@ class Project:
             if name and name not in seen and len(seen) < 4000:
                 seen.add(name)
                 self._decl.setdefault((lang, name.lower() if lang == "php" else name), []).append(file)
+        for m in _HEIRS[lang].finditer(text):
+            for base in set(re.findall(r"[\w$]+", m[2])) - {"extends", "implements"}:
+                self._heirs.setdefault((lang, base), []).append((m[1], file))
         if lang == "py":
             parts = file[:-3].removesuffix("/__init__").split("/")
             for i in range(max(0, len(parts) - 7), len(parts)):
@@ -286,6 +295,16 @@ class Project:
             if f is not None and (f.body or k is c):
                 return f
         return None
+
+    def bodies(self, c: ir.Class, name: str) -> list:
+        """Implementations of a method that ``c`` only declares (an interface, an abstract class)."""
+        out = []
+        for heir, file in self._heirs.get((self.lang(c.file), c.name), ())[:12]:
+            k = self.klass(file, heir)
+            f = self.method(k, name) if k is not None and k is not c else None
+            if f is not None and f.body and f not in out:
+                out.append(f)
+        return out if len(out) <= MAX_BY_NAME else []
 
     def field_type(self, c: ir.Class, name: str) -> tuple:
         """``(type name, file it was written in)`` of a field."""

@@ -5,8 +5,8 @@ import re
 
 from . import ir, sources
 from .catalog import SINKS, Ctx, maybe_sql
-from .clean import CLEANERS, COPIES, FACTS, GROW, LOOKUPS, QUOTE_ONLY, STOPS, UNSLASH, matching, removing
-from .values import ALL, NO, NONE, Val, concat, dedupe, deep, merge
+from .clean import CLEANERS, COPIES, FACTS, GROW, LOOKUPS, QUOTE_ONLY, STOPS, UNSLASH, matching, removing, taken
+from .values import ALL, NO, NONE, State, Val, concat, dedupe, deep, merge, part
 
 _ITER = frozenset("map forEach filter flatMap some every find findIndex sort then each tap subscribe pipe finally".split())
 _SOCKET = re.compile(r"(?:^|\.)(?:socket|ws|conn|connection|client|sock|websocket|webSocket)$", re.I)
@@ -34,6 +34,7 @@ def spell(x, depth: int = 0) -> str:
 
 class Calls:
     every = ALL
+    _empty = State()
 
     def ev_Call(self, x, st):
         v = self._call(x, st)
@@ -46,7 +47,7 @@ class Calls:
             recv, method, text = self.ev(f.obj, st), f.name, spell(f.obj)
             target = self.member(recv, method, x.line) if recv.ref is not None or isinstance(recv.typ, ir.Class) or recv.fields and method in recv.fields else NONE
         elif isinstance(f, ir.Name):
-            target = st.env.get(f.id) or self.name(f.id, x.line)
+            target = self.ev(f, st)
             if lang == "php" and target.const:                     # $f = 'system'; $f($x)
                 target = Val(ref=("free", target.const))
         else:
@@ -59,6 +60,15 @@ class Calls:
             full = full.replace("$wpdb", "wpdb")
             if target.taints and not isinstance(f, ir.Attr):       # $_GET['f']($x)
                 self.emit("code", spell(f) + "()", x.line, target.taints, st)
+        if isinstance(f, ir.Name) and f.id == "super" and not x.new:
+            return self.parent(x, st)
+        if method in ("call", "apply", "bind") and lang == "js" and recv.ref and recv.ref[0] in ("func", "bound", "closure", "lib", "partial"):
+            args = [self.ev(a, st) for a in x.args]
+            rest = args[1:] if method != "apply" else [self.member(args[1], str(i), x.line, None, None, True) for i in range(len(args[1].fields or ()) or 3)] if len(args) > 1 else []
+            return Val(ref=("partial", recv, rest)) if method == "bind" else self.apply(recv, rest, {}, x, st)
+        if ref and ref[0] == "partial":
+            args = [self.ev(a, st) for a in x.args]
+            return self.apply(ref[1], [*ref[2], *args], {k: self.ev(a, st) for k, a in x.kw.items()}, x, st)
         if lang == "js" and full == "require" and x.args and isinstance(x.args[0], ir.Const):
             return self.known(self.project.imported(self.fr.unit.file, str(x.args[0].value), "default"))
         if x.tagged:
@@ -76,7 +86,7 @@ class Calls:
         kw = {k: self.ev(a, st) for k, a in x.kw.items()}
         if st.dead:
             return NONE
-        if ref and ref[0] in ("func", "bound", "closure", "class"):
+        if ref and ref[0] in ("func", "bound", "closure", "class", "many"):
             return self.own(x, ref, recv, args, kw, st, f)
         c = Ctx(lang, full, method, recv, text, args, kw, x, st)
         got = self.library(c, f, st)
@@ -90,12 +100,50 @@ class Calls:
             got = self.unknown(c, st)
         return got
 
+    def apply(self, target: Val, args: list, kw: dict, x, st) -> Val:
+        """Call a function value with arguments that were put together elsewhere (``partial``, ``bind``, ``apply``)."""
+        ref = target.ref
+        if ref[0] == "partial":
+            return self.apply(ref[1], [*ref[2], *args], kw, x, st)
+        if ref[0] in ("lib", "free"):
+            node = ir.Call(x.line, ir.Name(x.line, ref[1]), [ir.Const(x.line, None)] * len(args))
+            c = Ctx(self.lang, ref[1], "", NONE, "", args, kw, node, st)
+            got = self.library(c, None, st)
+            return got if got is not None else self.unknown(c, st)
+        return self.own(ir.Call(x.line, x.func, [ir.Const(x.line, None)] * len(args)), ref, NONE, args, kw, st, None)
+
+    def parent(self, x, st) -> Val:
+        """``super()`` in Python is the object as its parent class; ``super(...)`` in JavaScript is the parent's constructor."""
+        func = self.fr.func
+        cls = func.cls if func else None
+        bases = self.project.bases(cls)[1:] if cls is not None else []
+        me = self.me(func) if func else ""
+        obj = st.env.get(me, NONE)
+        args = [self.ev(a, st) for a in x.args]
+        if not bases:
+            return NONE
+        if self.lang == "py":
+            return Val(obj.taints, obj.fields, bases[0])
+        ctor = self.project.method(bases[0], "constructor")
+        if ctor is not None:
+            self.call(ctor, args, {}, obj, x.line, 0, x.args, st)
+            if self.last_fields:
+                st.env[me] = obj.but(fields={**(obj.fields or {}), **self.last_fields})
+        return NONE
+
     # ── functions of the project ─────────────────────────────────────────────
 
     def own(self, x, ref, recv, args, kw, st, f) -> Val:
         kind, what = ref[0], ref[1]
+        if x.new and kind in ("func", "closure") and what.cls is not None and what.name == what.cls.name:
+            kind, what = "class", what.cls                         # function X() {} with a prototype
         if kind == "closure":
-            return self.inline(what, st, args, x.line)
+            return self.inline(what, st, args, x.line, None, kw)
+        if kind == "many":
+            out = NONE
+            for fn in what:
+                out = merge(out, self.call(fn, args, kw, ref[2], x.line, 1, x.args, st))
+            return out
         if kind == "class":
             if what is None:
                 return NONE
@@ -117,6 +165,10 @@ class Calls:
         this = ref[2] if kind == "bound" else recv if not self.project.lang(what.file) == "php" else st.env.get("$this", NONE)
         v = self.call(what, args, kw, this, x.line, 0, x.args, st)
         if self.last_fields and isinstance(f, ir.Attr):
+            me = self.me(self.fr.func) if self.fr.func else ""
+            if me and (isinstance(f.obj, ir.Call) and spell(f.obj.func) == "super" or isinstance(f.obj, ir.Name) and f.obj.id in ("super", "parent")):
+                st.env[me] = st.env.get(me, NONE).but(fields={**(st.env.get(me, NONE).fields or {}), **self.last_fields})
+                return v
             base = self.peek(f.obj, st)
             if base is not None:
                 new = base.but(fields={**(base.fields or {}), **self.last_fields})
@@ -164,6 +216,8 @@ class Calls:
             return Val(typ=_TYPES.get(name) or (c.recv.typ if isinstance(c.recv.typ, str) else None) or low or c.method)
         if c.node.new or c.ref and c.ref in COPIES or low in COPIES:
             rows = [t for a in (*c.args, *c.kw.values()) for t in deep(a)]
+            if c.lang == "php" and c.node.new:
+                name = self.fr.unit.uses.get(name, (name,))[0]
             typ = _TYPES.get(name) or (name if c.node.new or name not in COPIES else None)
             if low in UNSLASH:
                 rows = [t.but(marks=t.marks - {"slashed", "esc"} | {"raw"}) if t.marks & {"slashed", "esc"} or low == "base64_decode" else t for t in rows]
@@ -213,8 +267,10 @@ class Calls:
                     continue
                 taints = deep(v) if s.deep else v.taints
                 if not taints and v.fields and not s.deep:         # fetch({url}), query({text, values})
-                    inner = {"ssrf": ("url", "uri", "host", "hostname", "baseURL"), "sql": ("text", "sql", "query"), "redirect": ("url", "Location", "location")}.get(s.cls, ())
+                    inner = {"ssrf": ("url", "uri", "host", "hostname", "baseURL", "CURLOPT_URL"), "sql": ("text", "sql", "query"), "redirect": ("url", "Location", "location")}.get(s.cls, ())
                     taints = [t for k in inner for t in (v.fields[k].taints if k in v.fields else ())]
+                    if s.cls == "redirect" and "headers" in v.fields:
+                        taints += [t for k in inner for t in (v.fields["headers"].fields or {}).get(k, NONE).taints]
                 if s.cls == "nosql":
                     taints = [t for t in taints if t.pure and t.origin.kind in ("input", "")]
                 elif s.cls == "template" and s.name == "render":
@@ -475,6 +531,8 @@ class Calls:
                 return Val(typ="request")
             kind = sources._CTX.get(name) or (sources.ATTRS["js"].get(name) if name.endswith(("Parameters", "QueryString")) or name == "body" and self._lambda(node) else None)
             return merge(self.source(f"{spell(node) or 'ctx.' + name}", kind, line), Val(self.derive(obj, name))) if kind else Val(self.derive(obj, name))
+        if typ == "$globals":
+            return self.ev(ir.Name(line, "$" + name), self._empty) if "$" + name in sources.SUPER else self.shared("$" + name)
         if typ == "$server":
             kind = sources.server_key(None if name == "*" else name)
             return self.source(f"$_SERVER[{name}]", kind, line) if kind else NONE
@@ -652,13 +710,16 @@ def _replace(e, c, st):
         old, new, subject = (c.args + [NONE] * 3)[:3]
     else:
         subject, old, new = c.recv, c.args[0] if c.args else NONE, c.args[1] if len(c.args) > 1 else NONE
+    entity = (new.const or "").startswith("&") or any((v.const or "").startswith("&") for v in (new.fields or {}).values()) or bool(new.ref)
+    gone = [old.const or "", *((v.const or "") for v in (old.fields or {}).values())] if old.typ != "regex" else []
     if old.typ == "regex":
-        kinds = removing(old.text or "", "js") if new.const in ("", "_", "-") else frozenset()
+        kinds = removing(old.text or "", "js") if new.const in ("", "_", "-") else frozenset(("xss",)) if entity and "<" in (old.text or "") else frozenset()
         if kinds >= ALL - {"archive"}:
             return NONE
         rows = [t.but(clean=t.clean | kinds, pure=False) for t in _rows_of(subject)]
     else:
-        rows = [t.but(pure=False) for t in _rows_of(subject)]
+        kinds = frozenset(("xss",)) if entity and "<" in gone else frozenset()
+        rows = [t.but(clean=t.clean | kinds, pure=False) for t in _rows_of(subject)]
     if old.const == "'" and new.const in ("''", "\\'"):
         rows = [e.noted(t, c, "doubles quotes").but(marks=t.marks | {"esc"}) for t in rows]
     elif rows and old.const in ("../", "..", "..\\", "<script>", "'", "<"):
@@ -814,7 +875,20 @@ def _sql_builder(e, c, st):
 
 
 def _extract(e, c, st):
+    """Every name of the array is a variable from here on."""
+    for k, v in (c.args[0].fields or {}).items() if c.args else ():
+        st.env["$" + k] = v
+    if c.args and c.args[0].taints:
+        st.env["#any"] = Val(tuple(t.but(pure=False) for t in c.args[0].taints))
     return NONE
+
+
+def _locals(e, c, st):
+    return Val((), {k: v for k, v in st.env.items() if k[:1] != "#"})
+
+
+def _partial(e, c, st):
+    return Val(ref=("partial", c.args[0], c.args[1:])) if c.args and c.args[0].ref else None
 
 
 def _from_part(e, c, st):
@@ -822,7 +896,61 @@ def _from_part(e, c, st):
     return Val(tuple(c.args[0].taints)) if c.args else NONE
 
 
+def _overlay(base: Val, over: Val) -> Val:
+    """Two maps laid over each other: what ``over`` may hold wins, what only ``base`` has stays."""
+    fields = {k: merge(f, Val(part(over.taints, k))) if over.taints else f for k, f in (base.fields or {}).items()}
+    for k, f in (over.fields or {}).items():
+        fields[k] = merge(f, fields[k]) if k == "*" and k in fields else f
+    return Val(dedupe((*base.taints, *over.taints)), fields or None, over.typ if isinstance(over.typ, str) else None)
+
+
+def _merge_maps(e, c, st):
+    """array_merge, Object.assign, wp_parse_args, _.defaults."""
+    rows = c.args[::-1] if c.ref in ("wp_parse_args", "lodash.defaults") else c.args
+    out = NONE
+    for v in rows:
+        out = _overlay(out, v)
+    return out
+
+
+def _shortcode_atts(e, c, st):
+    """Only the names of the defaults come through."""
+    pairs, atts = (c.args + [NONE, NONE])[:2]
+    if not pairs.fields:
+        return None
+    return Val((), {k: merge(e.member(atts, k, c.node.line, None, None, True), f) for k, f in pairs.fields.items()})
+
+
+def _groups(e, c, st):
+    """What a pattern takes out of a text: ``re.search(p, x)``, ``p.exec(x)``, ``x.match(p)``."""
+    a = c.args[0] if c.args else NONE
+    if c.lang == "py" and c.ref.startswith("re."):
+        rx, subject = a, c.args[1] if len(c.args) > 1 else NONE
+    elif c.recv.typ == "regex":
+        rx, subject = c.recv, a
+    elif a.typ == "regex" or c.lang == "js" and c.method == "match":
+        rx, subject = a, c.recv
+    else:
+        return None
+    rows = _rows_of(subject)
+    kinds = taken(rx.text, c.lang) if rx.text and "\0" not in rx.text else frozenset()
+    return Val(dedupe(t.but(clean=t.clean | kinds, pure=False) for t in rows)) if kinds < ALL else NONE
+
+
+def _preg_match(e, c, st):
+    """The third argument receives the groups."""
+    node = c.src(2)
+    if isinstance(node, ir.Name):
+        kinds = taken(c.args[0].const, "php") if c.args[0].const else frozenset()
+        rows = _rows_of(c.args[1])
+        st.env[node.id] = Val(dedupe(t.but(clean=t.clean | kinds, pure=False) for t in rows)) if kinds < ALL else NONE
+    return NONE
+
+
 _SPECIAL = {
+    ("php", "array_merge"): _merge_maps, ("php", "array_replace"): _merge_maps, ("php", "wp_parse_args"): _merge_maps, ("js", "Object.assign"): _merge_maps, ("js", "lodash.merge"): _merge_maps, ("js", "lodash.defaults"): _merge_maps,
+    ("js", "lodash.extend"): _merge_maps, ("js", "lodash.assign"): _merge_maps, ("php", "shortcode_atts"): _shortcode_atts, ("php", "preg_match"): _preg_match, ("py", "re.match"): _groups, ("py", "re.search"): _groups, ("py", "re.fullmatch"): _groups,
+    ("py", "re.findall"): _groups, ("php", "extract"): _extract, ("py", "locals"): _locals, ("py", "vars"): _locals, ("py", "functools.partial"): _partial,
     ("py", "re.sub"): _re_sub, ("php", "preg_replace"): _re_sub, ("php", "sprintf"): _sprintf, ("php", "vsprintf"): _sprintf,
     ("php", "printf"): _printf, ("py", "re.compile"): _regex, ("js", "RegExp"): _regex, ("js", "URL"): _url, ("php", "implode"): _join, ("php", "join"): _join, ("php", "str_replace"): _replace, ("php", "str_ireplace"): _replace, ("php", "parse_url"): _parse_url, ("php", "wp_parse_url"): _parse_url, ("php", "pathinfo"): _pathinfo,
     ("php", "explode"): _split, ("php", "end"): _last, ("php", "array_pop"): _last, ("php", "filter_var"): _filter_var, ("php", "file_get_contents"): _file_get_contents, ("php", "header"): _header,
@@ -831,6 +959,7 @@ _SPECIAL = {
     ("py", "psycopg.sql.SQL"): _sql_builder,
 }
 _METHOD = {
+    ("js", "exec"): _groups, ("js", "match"): _groups, ("js", "matchAll"): _groups, ("py", "match"): _groups, ("py", "search"): _groups, ("py", "fullmatch"): _groups, ("py", "findall"): _groups,
     ("py", "format"): _format, ("py", "join"): _join, ("js", "join"): _join, ("", "replace"): _replace, ("js", "replaceAll"): _replace, ("py", "split"): _split, ("py", "rsplit"): _split, ("js", "split"): _split, ("", "pop"): _pop,
     ("php", "prepare"): _prepare, ("js", "type"): _res_type, ("js", "contentType"): _res_type, ("js", "setHeader"): _res_type, ("js", "set"): _res_type, ("js", "header"): _res_type, ("js", "writeHead"): _res_type,
     ("py", "resolve"): _resolve, ("py", "absolute"): _resolve, ("py", "joinpath"): _joinpath, ("php", "esc_like"): _from_part,

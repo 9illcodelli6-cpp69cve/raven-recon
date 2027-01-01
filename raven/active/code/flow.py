@@ -27,6 +27,9 @@ MAX_RESULTS = 20_000
 _GUARD = re.compile(r"auth|login|logged|permission|capabilit|current_user|nonce|csrf|xsrf|admin|role|valid|verify|check|allow|safe|white|token|secret|sign|owner|is_ajax|protect|can\b|policy", re.I)
 
 
+KEY = "#key"                        # "a key of it" in the path of a taint
+
+
 class Budget(Exception):
     """The time for the whole run is over."""
 
@@ -56,6 +59,7 @@ class Summary:
     fields: dict = None             # members the function sets on its object
     always: dict = None             # {(parameter, path): classes} that hold when it returns
     truthy: dict = None             # the same when the result is true
+    outs: dict = None               # what it leaves in its arguments: {index: (the whole value, Val)}
     stops: bool = False             # it never returns normally
     cut: bool = False
 
@@ -70,6 +74,9 @@ class Frame:
         self.web = sources.web(unit)
         self.ran: set = set()           # callbacks already read
         self.closures: list = []
+        self.start: dict = {}           # parameters as they came in
+        self.outs: dict = {}
+        self.yields: list = []
         self.fields: dict = None        # members set on the object, over all ways out
 
 
@@ -92,6 +99,7 @@ class Engine(Calls, Checks):
         self._globals: dict = {}
         self._static: dict = {}
         self._rows: dict = {}
+        self.pages: dict = {}                        # PHP global -> outside data that some page puts into it
         self._static_on: set = set()
         self.wordpress = any(re.search(r"\badd_action\s*\(|\$wpdb\b|\bABSPATH\b", t) for n, t in project.texts.items() if project.lang(n) == "php")
         self._ev = {getattr(ir, n[3:]): getattr(self, n) for n in dir(self) if n.startswith("ev_") and hasattr(ir, n[3:])}
@@ -102,19 +110,35 @@ class Engine(Calls, Checks):
     def run(self) -> None:
         names = [n for n in sorted(self.project.texts) if sources.seeded(self.project.lang(n), self.project.texts[n])]
         self.seeded = len(names)
-        for n, name in enumerate(names):
-            unit = self.project.unit(name)
-            if unit is None:
-                continue
-            try:
-                self.file(unit)
-            except Budget:
-                self.out_of_time = len(names) - n
-                break
+        done: set = set()
         try:
+            for turn in range(4):
+                for n, name in enumerate(names):
+                    done.add(name)
+                    unit = self.project.unit(name)
+                    if unit is not None:
+                        self.out_of_time = len(names) - n
+                        self.file(unit)
+                self.out_of_time = 0
+                names = self.callers(done)
+                if not names:
+                    break
+                self.seeded += len(names)
             self.fields()
         except Budget:
-            pass
+            self.out_of_time = self.out_of_time or 1
+
+    def callers(self, done: set) -> list:
+        """Files without outside data of their own that use a function which returns some."""
+        words: dict = {}
+        for (file, _, name, *_), s in self.sums.items():
+            if name and len(name) > 2 and any(not isinstance(t.origin, Sym) for t in deep(s.ret)):
+                words.setdefault(self.project.lang(file), set()).add(name)
+        out = []
+        for lang, names in words.items():
+            rx = re.compile(r"(?<![\w$])(?:" + "|".join(map(re.escape, sorted(names)[:2000])) + r")\s*\(")
+            out += [n for n in sorted(self.project.texts) if n not in done and self.project.lang(n) == lang and rx.search(self.project.texts[n])]
+        return out
 
     out_of_time = 0
     seeded = 0
@@ -122,6 +146,12 @@ class Engine(Calls, Checks):
     def file(self, unit) -> None:
         main = ir.Func("", [], unit.body, 1, len(unit.lines), unit.file)
         self.summary(main, unit)
+        if unit.lang == "php" and self.page_state is not None:
+            for name, v in self.page_state.env.items():
+                rows = tuple(t.but(cert=max(1, t.cert)) for t in v.taints if name[:1] == "$")
+                if rows:
+                    self.pages[name] = Val(dedupe((*rows, *self.pages.get(name, NONE).taints)))
+        self.page_state = None
         for f in list(unit.funcs):
             if f.cls is not None or any(x is f for x in unit.top.values()) or f.name and not f.parent:
                 self.summary(f, unit)
@@ -188,6 +218,8 @@ class Engine(Calls, Checks):
         self.lang = unit.lang
         out = Summary(hits=fr.hits)
         st = State()
+        if unit.lang == "php" and not func.name and func.cls is None and len(self.active) == 1:
+            self.page_state = st
         try:
             self.enter(func, st)
             end = self.block(func.body, st)
@@ -204,12 +236,10 @@ class Engine(Calls, Checks):
             self.fr, self.lang = keep
         live = fr.exits
         if live:
-            out.ret = live[0][0]
-            for v, _, _ in live[1:]:
-                out.ret = merge(out.ret, v)
+            out.ret = _result(fr)
             out.always = _common(valid for _, _, valid in live)
             out.truthy = _common(yes for _, yes, _ in live if yes is not None)
-            out.fields = fr.fields
+            out.fields, out.outs = fr.fields, fr.outs
         out.stops = not live and not out.cut and bool(func.body)
         self.sums[key] = out
         return out
@@ -229,6 +259,13 @@ class Engine(Calls, Checks):
                 self.assume(node, True, also)
                 yes = {k: c for k, c in also.valid.items() if isinstance(k[0], Sym)}
         fr.exits.append((v.but(cond=None) if v.cond is not None else v, yes, fixed))
+        if fr.inline == 0 and fr.func and fr.func.name:
+            for i, p in enumerate(_params(fr.func, self.lang)):
+                now = st.env.get(p.name) if isinstance(p.name, str) else None
+                whole = "ref" in p.marks
+                if now is not None and (whole or now.fields) and now is not fr.start.get(p.name):
+                    had = fr.outs.get(i)
+                    fr.outs[i] = (whole, merge(had[1], now) if had else now)
         me = fr.func and self.me(fr.func)
         if me and fr.inline == 0:
             own = st.env.get(me)
@@ -256,13 +293,17 @@ class Engine(Calls, Checks):
         rows, fr.html = sources.ENTRY[self.lang](fr.unit, func, self.project)
         me = self.me(func)
         if me:
-            st.env[me] = Val((Taint(self.sym(-1)),), None, func.cls)
+            st.env[me] = Val((Taint(self.sym(-1)),), None, func.cls) if not (self.lang == "py" and func.params[0].type == "cls") else Val(ref=("class", func.cls))
         i = 0
         for p in func.params:
             if p.type in ("self", "cls") and self.lang == "py":
                 continue
             self.param(p, Val((Taint(self.sym(i)),)), rows, st, func.line)
             i += 1
+        if me:                                                 # promoted constructor parameters are fields at once
+            own = {p.name.lstrip("$"): st.env[p.name] for p in func.params if "property" in p.marks and isinstance(p.name, str)}
+            if own:
+                st.env[me] = st.env[me].but(fields=own)
         for m in func.marks:
             text = fr.unit.text(m.line)
             if _GUARD.search(text) or "auth=" in text:
@@ -272,6 +313,7 @@ class Engine(Calls, Checks):
             if p is not None and p.name not in rows and not sources.clean_type(p.type):
                 st.env[p.name] = NONE if route in ("integer", "number", "uuid", "boolean", "date") else \
                     merge(st.env[p.name], self.source(f"path parameter {name}", "input", func.line, () if route == "path" else ("path",)))
+        fr.start = {p.name: st.env.get(p.name) for p in func.params if isinstance(p.name, str)}
 
     routes: dict = {}                   # function name -> [(handler name parts, file, {path parameter: type})], set by the caller
 
@@ -295,7 +337,7 @@ class Engine(Calls, Checks):
             if clean == "all":
                 val = NONE
             elif kind == "next":
-                val = merge(val, Val((), {k: self.source(k, "input", line) for k in ("params", "searchParams")}))
+                val = merge(val, Val((), {k: self.source(k, "input", line) for k in ("params", "searchParams")} | {"url": self.source("url", "input", line).but(typ="url")}))
             else:
                 v = self.source(label, "input" if kind == "upload" else kind, line, ("path",) if clean == "path" else ())
                 if kind == "upload":
@@ -319,6 +361,9 @@ class Engine(Calls, Checks):
             st.env[p.name] = val
         else:
             self.assign(p.name, val, st, line)
+            if lang == "js":
+                for name in _bound(p.name) & sources.REQUEST_NAMES["js"]:       # ({ request, params }) => ...
+                    st.env[name] = st.env.get(name, NONE).but(typ="request")
 
     def loose(self, st: State) -> None:
         """Callbacks that were stored or returned and never called: read them with what is known at the end."""
@@ -506,12 +551,26 @@ class Engine(Calls, Checks):
 
     def do_Use(self, s, st):
         if self.lang == "php":
-            return                                             # "global $x" keeps the name unknown
+            for name, _, _ in s.rows:
+                st.env.pop(name, None)
+                v = self.shared(name)
+                if v is not NONE:
+                    st.env[name] = v
+            return
         if self.active and self.fr.func is not None and self.fr.func.name:
             for local, module, name in s.rows:
                 got = self.project.imported(self.fr.unit.file, module, name)
                 if got is not None and local != "*":
                     st.env[local] = self.known(got)
+
+    def shared(self, name: str) -> Val:
+        """A PHP global as the page that runs left it, or as another page of the project fills it."""
+        if self.page_state is not None and name in self.page_state.env:
+            v = self.page_state.env[name]
+            return v if not any(isinstance(t.origin, Sym) for t in v.taints) else NONE
+        return self.pages.get(name, NONE)
+
+    page_state: State = None            # state of the PHP page that is being read
 
     # ── expressions ──────────────────────────────────────────────────────────
 
@@ -542,8 +601,10 @@ class Engine(Calls, Checks):
         if self.lang == "php":
             if x.id[:1] == "$":
                 kind = sources.SUPER.get(x.id)
+                if x.id == "$GLOBALS":
+                    return Val(typ="$globals")
                 if kind is None:
-                    return NONE
+                    return st.env.get("#any", NONE)            # after extract($_POST) or $$name = ...
                 if kind in ("file", "server"):
                     return Val(typ="$" + kind)
                 return self.source(x.id, kind, x.line)
@@ -605,7 +666,7 @@ class Engine(Calls, Checks):
     def ev_Attr(self, x, st):
         if self.lang == "js":
             text = spell(x)
-            kind = sources.BROWSER.get(text.removeprefix("window.") if text != "window.name" else text)
+            kind = sources.BROWSER.get(re.sub(r"^(?:(?:window|document|self|top|parent|globalThis)\.)+(?=location\b)|^(?:window|globalThis)\.(?=document\b)", "", text))
             if kind and text.partition(".")[0] not in st.env:
                 return self.applied(self.source(text, kind, x.line), st)
             if text == "process.env" or text.startswith("import.meta"):
@@ -644,18 +705,24 @@ class Engine(Calls, Checks):
                     extra |= valid.get(("request", t.path[-1:]), frozenset())
                 if not extra <= t.clean:
                     t = t.but(clean=t.clean | extra)
+            elif t.sub:
+                extra = frozenset().union(*(valid.get((t.trail or t.origin, t.path, t.sub[:n]), ()) for n in range(1, len(t.sub) + 1)))
+                if not extra <= t.clean:
+                    t = t.but(clean=t.clean | extra)
             out.append(t)
         return v.but(taints=tuple(out))
 
     def derive(self, obj: Val, name: str) -> tuple:
         return part(obj.taints, name)
 
-    _NUMBERS = frozenset(("length", "size", "count", "byteLength"))
+    _NUMBERS = frozenset(("length", "byteLength"))
 
     def member(self, obj: Val, name: str, line: int, node=None, st=None, key: bool = False) -> Val:
         """``obj.name`` or ``obj[name]``."""
         if obj is NONE:
             return NONE
+        if name == KEY:                                        # a key of the object: fixed names unless the whole is input
+            return Val(tuple(t.but(path=t.path + (KEY,)) if isinstance(t.origin, Sym) and t.pure else t.but(pure=False) for t in obj.taints))
         typ, lang = obj.typ, self.lang
         if obj.fields and name in obj.fields:
             return obj.fields[name]
@@ -671,11 +738,14 @@ class Engine(Calls, Checks):
         if isinstance(typ, ir.Class):
             if lang == "py" and not key and name in ("path", "headers", "rfile") and any(b.endswith("HTTPRequestHandler") for c in self.project.bases(typ) for b in c.bases):
                 return self.source(f"self.{name}", "header" if name == "headers" else "input", line)
+            if name in ("request", "req") and not key and lang != "js" and self.fr.web and self.project.field_type(typ, name) == ("", "") and self.project.method(typ, name) is None:
+                return Val(self.derive(obj, name), None, "request")
             m = self.project.method(typ, name) if not key else None
             if m is not None:
-                if any(isinstance(d, ir.Name) and d.id in ("property", "cached_property") for d in m.marks):
+                if any(isinstance(d, ir.Name) and d.id in ("property", "cached_property", "get") for d in m.marks):
                     return self.call(m, [], {}, obj, line)
-                return Val(ref=("bound", m, obj))
+                rows = self.project.bodies(typ, name) if not m.body else ()
+                return Val(ref=("bound", rows[0] if len(rows) == 1 else m, obj) if len(rows) < 2 else ("many", rows, obj))
             if "cleaned_data" == name and obj.taints:
                 return self.form(typ, obj)
             type_, file = self.project.field_type(typ, name)
@@ -733,7 +803,7 @@ class Engine(Calls, Checks):
         if v is None or v is NONE:
             return NONE
         if keys:
-            return Val(tuple(t.but(pure=False) for t in v.taints if "fixed keys" not in t.marks))
+            return self.member(v, KEY, 0)
         if v.typ in ("$file",):
             return Val(typ="file")
         out = Val(self.derive(v, "*") if v.taints else ())
@@ -816,11 +886,13 @@ class Engine(Calls, Checks):
             v = self.ev(value, st)
             if key is None:
                 taints += v.taints
+                if v.taints:
+                    fields = {k: merge(f, Val(part(v.taints, k))) for k, f in fields.items()}
                 for k, f in (v.fields or {}).items():
                     fields[k] = f
                 continue
             k = self.ev(key, st)
-            name = k.const
+            name = key.id if isinstance(key, ir.Name) and self.lang == "php" and key.id[:1] != "$" else k.const
             if name is None:
                 name = "*"
                 if k.taints:
@@ -832,6 +904,11 @@ class Engine(Calls, Checks):
 
     def ev_Star(self, x, st):
         return self.ev(x.value, st)
+
+    def ev_Yield(self, x, st):
+        v = self.ev(x.value, st)
+        self.fr.yields.append(self.element(v) if isinstance(x.value, ir.Star) else v)
+        return NONE
 
     def ev_Many(self, x, st):
         v = NONE
@@ -968,12 +1045,16 @@ class Engine(Calls, Checks):
             key = node.name
         else:
             key = self.ev(node.key, st).const if node.key is not None else None
+        if isinstance(node.obj, ir.Name) and node.obj.id == "$GLOBALS":          # $$name = ...
+            st.env["#any" if key is None else "$" + key] = Val(tuple(t.but(pure=False) for t in v.taints)) if key is None else v
+            return
         base = self.peek(node.obj, st)
         if base is None:
             return
         fields = dict(base.fields or {})
         if key is None:
-            fields["*"] = merge(fields["*"], v) if "*" in fields else v
+            fields = {k: merge(f, v) for k, f in fields.items()}
+            fields.setdefault("*", v)
         elif len(fields) < 200:
             fields[key] = v
         new = base.but(fields=fields, lit=NO)
@@ -984,6 +1065,8 @@ class Engine(Calls, Checks):
 
     def peek(self, node, st):
         """Value of a place that can be written to, or None."""
+        if isinstance(node, ir.Name) and self.lang == "php" and node.id in ("self", "static"):
+            return self.ev(node, st)
         if isinstance(node, ir.Name):
             return st.env.get(node.id) or (NONE if node.id[:1] == "$" or self.lang != "php" else None)
         if isinstance(node, (ir.Attr, ir.Index)):
@@ -1062,9 +1145,11 @@ class Engine(Calls, Checks):
     def filled(self, v: Val, args: dict, line, note, depth=0) -> Val:
         """A function's result with the caller's values in place of its parameters."""
         if not v.taints and not v.fields:
-            return v if v.ref is None or v.ref[0] != "closure" else Val(typ=v.typ)
+            return v if v.ref is None or v.ref[0] != "closure" else Val(ref=("func", v.ref[1]))
         file, out = self.fr.unit.file, []
         fields, typ = None, v.typ
+        if v.ref is not None and v.ref[0] == "closure":
+            return Val(ref=("func", v.ref[1]))                 # a function made by a function: read on its own
         for t in v.taints:
             if isinstance(t.origin, Sym):
                 if t.pure and t.trail is None and not t.clean:
@@ -1086,22 +1171,9 @@ class Engine(Calls, Checks):
         s = self.summary(func)
         if s is None:
             return Val(dedupe(t.but(cert=2, pure=False) for a in args for t in deep(a)))
-        params = [p for p in func.params if p.type not in ("self", "cls") or self.project.lang(func.file) != "py"]
         bind: dict = {-1: this if this is not None else NONE}
-        where: dict = {}
-        rest = dict(kw)
-        for i, p in enumerate(params):
-            name = p.name.lstrip("$") if isinstance(p.name, str) else None
-            if p.rest == "*":
-                bind[i] = Val((), {str(n): a for n, a in enumerate(args[i:])})
-            elif p.rest == "**":
-                bind[i] = Val(rest.get("**", NONE).taints, {k: v for k, v in rest.items() if k != "**"})
-            elif name is not None and name in rest:
-                bind[i] = rest.pop(name)
-            elif i < len(args):
-                bind[i] = args[i]
-                if i < len(nodes):
-                    where[i] = nodes[i]
+        bind.update(enumerate(_bind(_params(func, self.project.lang(func.file)), args, kw)))
+        where = dict(enumerate(nodes))
         keep = self.lang
         note = f"call {func.qual}()"
         self.lang = self.project.lang(func.file) or keep
@@ -1135,6 +1207,10 @@ class Engine(Calls, Checks):
             for (sym, path), classes in (s.always or {}).items():
                 if sym.index in where:
                     self.clean_node(where[sym.index], classes, st, path)
+            for i, (whole, v) in (s.outs or {}).items():
+                node = where.get(i)
+                if isinstance(node, (ir.Name, ir.Attr, ir.Index)):
+                    self.leave_in(node, whole, self.filled(v, bind, line, note), st)
         if s.fields and this is not None:
             fields = {k: self.filled(f, bind, line, note) for k, f in s.fields.items()}
             self.last_fields = {k: f for k, f in fields.items() if f.taints or f.fields or f.typ or f.text}
@@ -1144,30 +1220,39 @@ class Engine(Calls, Checks):
 
     last_fields = None
 
-    def inline(self, func: ir.Func, st: State, args: list, line: int, rows=None) -> Val:
+    def leave_in(self, node, whole: bool, v: Val, st: State) -> None:
+        """A function changed what it was given: a by-reference variable, or members of an object."""
+        base = self.peek(node, st)
+        if base is None or not whole and not v.fields:
+            return
+        new = v if whole else base.but(fields={**(base.fields or {}), **v.fields})
+        if isinstance(node, ir.Name):
+            st.env[node.id] = new
+        else:
+            self.put(node, new, st)
+
+    def inline(self, func: ir.Func, st: State, args: list, line: int, rows=None, kw=None) -> Val:
         """Read a callback where it stands: it sees and changes the variables around it."""
         fr = self.fr
         if fr.inline >= MAX_INLINE:
             return NONE
         fr.ran.add(id(func))
         fr.inline += 1
-        exits, breaks, nexts, outer = fr.exits, fr.breaks, fr.nexts, fr.func
-        fr.exits, fr.breaks, fr.nexts = [], [], []
+        exits, breaks, nexts, yields, outer = fr.exits, fr.breaks, fr.nexts, fr.yields, fr.func
+        fr.exits, fr.breaks, fr.nexts, fr.yields = [], [], [], []
         one = st.copy()
         found, html = sources.ENTRY[self.lang](fr.unit, func, self.project)
         names = set()
-        for i, p in enumerate(func.params):
-            self.param(p, args[i] if i < len(args) else NONE, {**found, **(rows or {})}, one, line)
+        for p, v in zip(func.params, _bind(func.params, args, kw or {})):
+            self.param(p, v, {**found, **(rows or {})}, one, line)
             names |= _bound(p.name)
         before = dict(one.env)
         fr.func = func if func.name or outer is None or not outer.name else outer
         try:
             self.block(func.body, one)
-            ret = NONE
-            for v, _, _ in fr.exits:
-                ret = merge(ret, v)
+            ret = _result(fr)
         finally:
-            fr.exits, fr.breaks, fr.nexts, fr.func = exits, breaks, nexts, outer
+            fr.exits, fr.breaks, fr.nexts, fr.yields, fr.func = exits, breaks, nexts, yields, outer
             fr.inline -= 1
         if self.lang == "js":
             own = names | _declared(func.body)
@@ -1175,6 +1260,46 @@ class Engine(Calls, Checks):
                 if k not in own and before.get(k) is not v and k in st.env:
                     st.env[k] = merge(st.env[k], v)
         return ret
+
+
+def _params(func: ir.Func, lang: str) -> list:
+    """Parameters that a call fills (not the object itself)."""
+    return [p for p in func.params if p.type not in ("self", "cls")] if lang == "py" else func.params
+
+
+def _bind(params: list, args: list, kw: dict) -> list:
+    """The value for each parameter of a call, NONE where nothing is given."""
+    out, rest = [], dict(kw)
+    more = rest.pop("**", None)                                # f(**options)
+    if more is not None:
+        rest = {**(more.fields or {}), **rest}
+    for i, p in enumerate(params):
+        name = p.name.lstrip("$") if isinstance(p.name, str) else None
+        if p.rest == "*":
+            out.append(Val((), {str(n): a for n, a in enumerate(args[i:])}))
+        elif p.rest == "**":
+            out.append(Val(more.taints if more is not None else (), rest))
+        elif name is not None and name in rest:
+            out.append(rest.pop(name))
+        elif i < len(args):
+            out.append(args[i])
+        else:
+            out.append(Val(part(more.taints, name)) if more is not None and more.taints and name else NONE)
+    return out
+
+
+def _result(fr) -> Val:
+    """What the function gives back on any way out; a generator gives a collection of what it yields."""
+    rows = [v for v, _, _ in fr.exits]
+    if fr.yields:
+        item = fr.yields[0]
+        for v in fr.yields[1:]:
+            item = merge(item, v)
+        return Val((), {"*": item})
+    ret = rows[0] if rows else NONE
+    for v in rows[1:]:
+        ret = merge(ret, v)
+    return ret
 
 
 def _keys(v: Val) -> set:

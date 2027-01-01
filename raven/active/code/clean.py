@@ -99,7 +99,11 @@ def matching(rx: str, lang: str, whole: bool = False, start: bool = False) -> fr
     """Classes that are harmless once a text matched ``rx``. ``start``: the call itself matches at the start only."""
     rx = strip_delimiters(rx) if lang == "php" else rx
     got = characters("^" + rx if start and not rx.startswith("^") else rx, whole)
-    return by_characters(got) if got is not None else frozenset()
+    kinds = by_characters(got) if got is not None else frozenset()
+    m = re.match(r"\^\\?/(\[(?:[^\]\\]|\\.)+\]|\\[wd])", rx)      # one slash, then something that is no slash: a local address
+    if m and not (_set(m[1], 0)[0] if m[1][0] == "[" else _escape(m[1][1])) & {"/", "\\"}:
+        kinds |= {"redirect"}
+    return kinds
 
 
 def removing(rx: str, lang: str) -> frozenset:
@@ -111,6 +115,14 @@ def removing(rx: str, lang: str) -> frozenset:
         return by_characters(left)
     m = re.fullmatch(r"(\[(?!\^)(?:[^\]\\]|\\.)+\])[+*]?", rx)
     return by_characters(_ANY - _set(rx, 0)[0]) if m else frozenset()
+
+
+def taken(rx: str, lang: str) -> frozenset:
+    """Classes that are harmless for what ``rx`` takes out of a text: its groups, or the match when it has none."""
+    rx = strip_delimiters(rx) if lang == "php" else rx
+    groups = re.findall(r"(?<!\\)\((?!\?(?!P?<\w))((?:[^()\\]|\\.)*)\)", rx)
+    got = [characters(re.sub(r"^\?P?<\w+>", "", g), True) for g in groups] if groups else [characters(rx.removeprefix("^").removesuffix("$"), True)]
+    return by_characters(set().union(*got)) if None not in got else frozenset()
 
 
 def _table(text: str) -> dict:
@@ -168,9 +180,9 @@ QUOTE_ONLY = {"php": frozenset(("mysqli_real_escape_string", "mysql_real_escape_
               "py": frozenset((".escape_string", "pymysql.converters.escape_string", "MySQLdb.escape_string")), "js": frozenset()}
 UNSLASH = frozenset(("wp_unslash", "stripslashes", "stripslashes_deep", "stripcslashes", "html_entity_decode", "urldecode", "rawurldecode", "base64_decode"))
 # Results that say something about a value but do not carry it.
-FACTS = re.compile(r"^(?:is|has|can|should|was|does|check|verify|validate|valid|match|matches|exists?|includes|contains|startswith|endswith|startsWith|endsWith|starts_with|ends_with|str_contains|str_starts_with|"
+FACTS = re.compile(r"^(?:is|has|can|should|was|does|check|verify|validate|valid|matches|exists?|includes|contains|startswith|endswith|startsWith|endsWith|starts_with|ends_with|str_contains|str_starts_with|"
                    r"str_ends_with|indexOf|lastIndexOf|search|test|every|some|equals?|compare\w*|isdigit|isalnum|isalpha|isnumeric|isdecimal|isidentifier|isupper|islower|"
-                   r"strpos|stripos|strrpos|strcmp|strcasecmp|strncmp|in_array|array_key_exists|preg_match|length|size|file_exists|filesize|filemtime|exec_ok|count)$"
+                   r"strpos|stripos|strrpos|strcmp|strcasecmp|strncmp|in_array|array_key_exists|length|size|file_exists|filesize|filemtime|exec_ok|count)$"
                    r"|^(?:is|has|can)(?:_|[A-Z])")
 # Looked up by the value: what comes back is not the value.
 LOOKUPS = re.compile(r"^(?:find|fetch|load|query|select|lookup|search|count|create|insert|save|store|update|delete|remove|destroy|register|send|post|put|dispatch|emit|publish|log|debug|info|warn|error|"
@@ -191,7 +203,7 @@ COPIES = frozenset("""str unicode bytes bytearray list tuple set frozenset dict 
     String Array.from Object.assign Object.values Object.entries Object.keys Object.fromEntries JSON.parse JSON.stringify decodeURIComponent decodeURI unescape atob Buffer.from Buffer.concat path.join path.resolve path.normalize path.dirname
     path.extname path.relative path.parse path.posix.join url.parse url.resolve url.format URL URLSearchParams qs.parse qs.stringify querystring.parse querystring.stringify util.format structuredClone lodash.get lodash.pick lodash.omit lodash.merge
     lodash.cloneDeep lodash.defaults lodash.trim lodash.toString lodash.toLower lodash.camelCase lodash.join lodash.assign lodash.extend lodash.map Promise.resolve Promise.all marked marked.parse marked.marked Buffer url.fileURLToPath String.raw Set Map Array
-    template_from_string handlebars.SafeString""".split())
+    compile template_from_string handlebars.SafeString""".split())
 # Taken from a URL or a name: a check of the part says something about the whole.
 PART = {"host": frozenset(("ssrf", "redirect")), "ext": frozenset(("upload",)), "base": frozenset(("path", "include")), "scheme": frozenset()}
 GROW = frozenset("append add push unshift insert extend update setdefault write writelines appendleft concat_into array_push array_unshift put merge".split())

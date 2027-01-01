@@ -1,0 +1,1083 @@
+=== ticket_api vuln
+--- src/services/ticketService.js
+const { Pool } = require('pg');
+
+class TicketService {
+  constructor(pool) {
+    this.pool = pool || new Pool();
+  }
+
+  buildFilter(filter = {}) {
+    const parts = [];
+    if (filter.status) parts.push(`status = '${filter.status}'`);
+    if (filter.assignee) parts.push(`assignee_id = ${Number(filter.assignee)}`);
+    return parts.length ? `WHERE ${parts.join(' AND ')}` : '';
+  }
+
+  async list(filter, page) {
+    const offset = (page - 1) * 25;
+    const query = `SELECT * FROM tickets ${this.buildFilter(filter)} LIMIT 25 OFFSET ${offset}`;
+    const result = await this.pool.query(query); // HIT sql
+    return result.rows;
+  }
+}
+
+module.exports = new TicketService();
+--- src/controllers/ticketController.js
+const service = require('../services/ticketService');
+
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+exports.index = asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page, 10) || 1;
+  const tickets = await service.list({ status: req.query.status, assignee: req.query.assignee }, page);
+  res.json({ tickets });
+});
+--- src/routes.js
+const { Router } = require('express');
+const tickets = require('./controllers/ticketController');
+
+const router = Router();
+router.get('/tickets', tickets.index);
+module.exports = router;
+=== ticket_api_params safe
+--- src/services/ticketService.js
+const { Pool } = require('pg');
+
+class TicketService {
+  constructor(pool) {
+    this.pool = pool || new Pool();
+  }
+
+  buildFilter(filter = {}) {
+    const parts = [];
+    const values = [];
+    if (filter.status) {
+      values.push(filter.status);
+      parts.push(`status = $${values.length}`);
+    }
+    if (filter.assignee) parts.push(`assignee_id = ${Number(filter.assignee)}`);
+    return { where: parts.length ? `WHERE ${parts.join(' AND ')}` : '', values };
+  }
+
+  async list(filter, page) {
+    const offset = (page - 1) * 25;
+    const { where, values } = this.buildFilter(filter);
+    const result = await this.pool.query(`SELECT * FROM tickets ${where} LIMIT 25 OFFSET ${offset}`, values);
+    return result.rows;
+  }
+}
+
+module.exports = new TicketService();
+--- src/controllers/ticketController.js
+const service = require('../services/ticketService');
+
+const asyncHandler = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+exports.index = asyncHandler(async (req, res) => {
+  const page = parseInt(req.query.page, 10) || 1;
+  const tickets = await service.list({ status: req.query.status, assignee: req.query.assignee }, page);
+  res.json({ tickets });
+});
+--- src/routes.js
+const { Router } = require('express');
+const tickets = require('./controllers/ticketController');
+
+const router = Router();
+router.get('/tickets', tickets.index);
+module.exports = router;
+=== pdf_worker vuln
+--- src/pdf/pdf.service.ts
+import { Injectable, Logger } from '@nestjs/common';
+import * as childProcess from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+@Injectable()
+export class PdfService {
+  private readonly logger = new Logger(PdfService.name);
+
+  async render(source: string, options: { title?: string; margin?: string } = {}): Promise<Buffer> {
+    const out = path.join(os.tmpdir(), `${Date.now()}.pdf`);
+    const flags = [`--margin-top ${options.margin ?? '10mm'}`, `--title "${options.title ?? 'Report'}"`];
+    this.logger.log(`rendering ${source}`);
+    await new Promise<void>((resolve, reject) => {
+      childProcess.exec(`wkhtmltopdf ${flags.join(' ')} ${source} ${out}`, (err) => (err ? reject(err) : resolve())); // HIT cmd
+    });
+    return fs.promises.readFile(out);
+  }
+}
+--- src/pdf/pdf.controller.ts
+import { Body, Controller, Post, Res, StreamableFile, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard';
+import { PdfService } from './pdf.service';
+import { RenderDto } from './render.dto';
+
+@Controller('pdf')
+@UseGuards(AuthGuard)
+export class PdfController {
+  constructor(private readonly pdf: PdfService) {}
+
+  @Post()
+  async create(@Body() dto: RenderDto) {
+    const buffer = await this.pdf.render('https://app.example.net/print', { title: dto.title });
+    return new StreamableFile(buffer);
+  }
+}
+--- src/pdf/render.dto.ts
+import { IsOptional, IsString } from 'class-validator';
+
+export class RenderDto {
+  @IsOptional()
+  @IsString()
+  title?: string;
+}
+=== pdf_worker_args safe
+--- src/pdf/pdf.service.ts
+import { Injectable, Logger } from '@nestjs/common';
+import * as childProcess from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+
+@Injectable()
+export class PdfService {
+  private readonly logger = new Logger(PdfService.name);
+
+  async render(source: string, options: { title?: string; margin?: string } = {}): Promise<Buffer> {
+    const out = path.join(os.tmpdir(), `${Date.now()}.pdf`);
+    const flags = ['--margin-top', options.margin ?? '10mm', '--title', options.title ?? 'Report'];
+    this.logger.log(`rendering ${source}`);
+    await new Promise<void>((resolve, reject) => {
+      childProcess.execFile('wkhtmltopdf', [...flags, source, out], (err) => (err ? reject(err) : resolve()));
+    });
+    return fs.promises.readFile(out);
+  }
+}
+--- src/pdf/pdf.controller.ts
+import { Body, Controller, Post, Res, StreamableFile, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard';
+import { PdfService } from './pdf.service';
+import { RenderDto } from './render.dto';
+
+@Controller('pdf')
+@UseGuards(AuthGuard)
+export class PdfController {
+  constructor(private readonly pdf: PdfService) {}
+
+  @Post()
+  async create(@Body() dto: RenderDto) {
+    const buffer = await this.pdf.render('https://app.example.net/print', { title: dto.title });
+    return new StreamableFile(buffer);
+  }
+}
+--- src/pdf/render.dto.ts
+import { IsOptional, IsString } from 'class-validator';
+
+export class RenderDto {
+  @IsOptional()
+  @IsString()
+  title?: string;
+}
+=== static_server vuln
+--- server.mjs
+import http from 'node:http';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript' };
+const root = process.cwd() + '/public';
+
+const server = http.createServer(async (req, res) => {
+  const pathname = decodeURIComponent(req.url.split('?')[0]);
+  const file = root + (pathname === '/' ? '/index.html' : pathname);
+  try {
+    const info = await stat(file);
+    if (info.isDirectory()) {
+      res.writeHead(302, { Location: pathname + '/' }); // HIT redirect
+      return res.end();
+    }
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
+    createReadStream(file).pipe(res); // HIT path
+  } catch {
+    res.writeHead(404);
+    res.end('not found');
+  }
+});
+
+server.listen(8080);
+=== static_server_contained safe
+--- server.mjs
+import http from 'node:http';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { extname, join, resolve, sep } from 'node:path';
+
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript' };
+const root = resolve(process.cwd(), 'public');
+
+const server = http.createServer(async (req, res) => {
+  const pathname = decodeURIComponent(req.url.split('?')[0]);
+  const file = join(root, pathname === '/' ? 'index.html' : pathname);
+  if (!file.startsWith(root + sep)) {
+    res.writeHead(403);
+    return res.end();
+  }
+  try {
+    await stat(file);
+    res.writeHead(200, { 'Content-Type': TYPES[extname(file)] || 'application/octet-stream' });
+    createReadStream(file).pipe(res);
+  } catch {
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    res.end(`not found: ${pathname}`);
+  }
+});
+
+server.listen(8080);
+=== link_preview vuln
+--- pages/api/preview.ts
+import type { NextApiRequest, NextApiResponse } from 'next';
+import got from 'got';
+import * as cheerio from 'cheerio';
+
+type Preview = { title: string; image?: string };
+
+async function load(url: string): Promise<Preview> {
+  const html = await got(url, { timeout: { request: 3000 } }).text(); // HIT ssrf
+  const $ = cheerio.load(html);
+  return { title: $('title').text(), image: $('meta[property="og:image"]').attr('content') };
+}
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  if (req.method !== 'GET') return res.status(405).end();
+  const url = Array.isArray(req.query.url) ? req.query.url[0] : req.query.url;
+  if (!url) return res.status(400).json({ error: 'url is required' });
+  try {
+    res.status(200).json(await load(url));
+  } catch (error) {
+    res.status(502).send(`<p>Could not load ${url}</p>`); // HIT xss
+  }
+}
+=== link_preview_listed safe
+--- pages/api/preview.ts
+import type { NextApiRequest, NextApiResponse } from 'next';
+import got from 'got';
+import * as cheerio from 'cheerio';
+
+type Preview = { title: string; image?: string };
+const allowedHosts = ['blog.example.net', 'docs.example.net'];
+
+function validate(raw: string): URL | null {
+  try {
+    const url = new URL(raw);
+    return allowedHosts.includes(url.host) ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+async function load(url: URL): Promise<Preview> {
+  const html = await got(url, { timeout: { request: 3000 } }).text();
+  const $ = cheerio.load(html);
+  return { title: $('title').text(), image: $('meta[property="og:image"]').attr('content') };
+}
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  const url = validate(String(req.query.url));
+  if (!url) return res.status(400).json({ error: 'url is not allowed', got: req.query.url });
+  res.status(200).json(await load(url));
+}
+=== invoice_mail vuln
+--- lib/mailer.js
+const Handlebars = require('handlebars');
+const nodemailer = require('nodemailer');
+
+const transport = nodemailer.createTransport(process.env.SMTP_URL);
+
+exports.sendMail = async function sendMail({ to, subject, template, context }) {
+  const compiled = Handlebars.compile(template); // HIT template
+  return transport.sendMail({ to, subject, html: compiled(context) });
+};
+--- routes/invoices.js
+const express = require('express');
+const { sendMail } = require('../lib/mailer');
+const Invoice = require('../models/invoice');
+
+const router = express.Router();
+
+router.post('/:id/send', async (req, res) => {
+  const invoice = await Invoice.findByPk(req.params.id);
+  const { to, subject, message } = req.body;
+  await sendMail({ to, subject, template: `<p>${message}</p><b>{{total}}</b>`, context: invoice });
+  res.sendStatus(202);
+});
+
+module.exports = router;
+=== invoice_mail_context safe
+--- lib/mailer.js
+const Handlebars = require('handlebars');
+const fs = require('fs');
+const path = require('path');
+const nodemailer = require('nodemailer');
+
+const transport = nodemailer.createTransport(process.env.SMTP_URL);
+
+exports.sendMail = async function sendMail({ to, subject, template, context }) {
+  const source = fs.readFileSync(path.join(__dirname, 'templates', `${template}.hbs`), 'utf8');
+  const compiled = Handlebars.compile(source);
+  return transport.sendMail({ to, subject, html: compiled(context) });
+};
+--- routes/invoices.js
+const express = require('express');
+const { sendMail } = require('../lib/mailer');
+const Invoice = require('../models/invoice');
+
+const router = express.Router();
+
+router.post('/:id/send', async (req, res) => {
+  const invoice = await Invoice.findByPk(req.params.id);
+  const { to, subject, message } = req.body;
+  await sendMail({ to, subject, template: 'invoice', context: { total: invoice.total, message } });
+  res.sendStatus(202);
+});
+
+module.exports = router;
+=== oauth_callback vuln
+--- src/auth.ts
+import { Request, Response, NextFunction } from 'express';
+import { signIn } from './session';
+
+const DEFAULT_TARGET = '/dashboard';
+
+function resolveTarget(req: Request): string {
+  const fromState = req.query.state ? JSON.parse(Buffer.from(String(req.query.state), 'base64url').toString()).target : undefined;
+  return fromState || DEFAULT_TARGET;
+}
+
+export async function callback(req: Request, res: Response, next: NextFunction) {
+  try {
+    await signIn(req, String(req.query.code));
+    res.redirect(resolveTarget(req)); // HIT redirect
+  } catch (err) {
+    next(err);
+  }
+}
+=== oauth_callback_checked safe
+--- src/auth.ts
+import { Request, Response, NextFunction } from 'express';
+import { signIn } from './session';
+
+const DEFAULT_TARGET = '/dashboard';
+const TARGETS: Record<string, string> = { home: '/', billing: '/billing' };
+
+function resolveTarget(req: Request): string {
+  const state = req.query.state ? JSON.parse(Buffer.from(String(req.query.state), 'base64url').toString()) : {};
+  if (/^\/[a-z0-9-]+$/.test(state.target)) {
+    return state.target;
+  }
+  return TARGETS[state.name] || DEFAULT_TARGET;
+}
+
+export async function callback(req: Request, res: Response, next: NextFunction) {
+  try {
+    await signIn(req, String(req.query.code));
+    res.redirect(resolveTarget(req));
+  } catch (err) {
+    next(err);
+  }
+}
+=== plugin_loader vuln
+--- core/plugins.js
+'use strict';
+
+const path = require('path');
+const vm = require('node:vm');
+
+const registry = new Map();
+
+function load(name) {
+  if (!registry.has(name)) {
+    registry.set(name, require(path.join(__dirname, 'plugins', name))); // HIT code
+  }
+  return registry.get(name);
+}
+
+function runScript(source, input) {
+  const script = new vm.Script(source); // HIT code
+  return script.runInNewContext({ input }, { timeout: 100 });
+}
+
+module.exports = { load, runScript };
+--- core/server.js
+'use strict';
+
+const fastify = require('fastify')({ logger: true });
+const plugins = require('./plugins');
+
+fastify.post('/run/:plugin', async (request, reply) => {
+  const plugin = plugins.load(request.params.plugin);
+  return plugin.run(request.body);
+});
+
+fastify.post('/transform', async (request) => {
+  const { script, rows } = request.body;
+  return rows.map((row) => plugins.runScript(script, row));
+});
+
+fastify.listen({ port: 3000 });
+=== plugin_loader_registry safe
+--- core/plugins.js
+'use strict';
+
+const path = require('path');
+const vm = require('node:vm');
+
+const KNOWN = ['csv', 'xml'];
+const SCRIPTS = { upper: 'input.toUpperCase()', lower: 'input.toLowerCase()' };
+const registry = new Map();
+
+function load(name) {
+  if (!KNOWN.includes(name)) {
+    throw new Error(`unknown plugin ${name}`);
+  }
+  if (!registry.has(name)) {
+    registry.set(name, require(path.join(__dirname, 'plugins', name)));
+  }
+  return registry.get(name);
+}
+
+function runScript(id, input) {
+  const script = new vm.Script(SCRIPTS[id] || 'input');
+  return script.runInNewContext({ input }, { timeout: 100 });
+}
+
+module.exports = { load, runScript };
+--- core/server.js
+'use strict';
+
+const fastify = require('fastify')({ logger: true });
+const plugins = require('./plugins');
+
+fastify.post('/run/:plugin', async (request, reply) => {
+  const plugin = plugins.load(request.params.plugin);
+  return plugin.run(request.body);
+});
+
+fastify.post('/transform', async (request) => {
+  const { script, rows } = request.body;
+  return rows.map((row) => plugins.runScript(script, row));
+});
+
+fastify.listen({ port: 3000 });
+=== widget_embed vuln
+--- widget/src/embed.ts
+type Options = { title: string; theme: string };
+
+function readOptions(): Options {
+  const query = new URL(document.location.href).searchParams;
+  return { title: query.get('title') || 'Chat', theme: query.get('theme') || 'light' };
+}
+
+function header(options: Options): string {
+  return `<header class="theme-${options.theme}"><h3>${options.title}</h3></header>`;
+}
+
+export function mount(target: HTMLElement) {
+  const options = readOptions();
+  target.insertAdjacentHTML('beforeend', header(options)); // HIT xss
+  const frame = document.createElement('iframe');
+  frame.srcdoc = '<body>' + options.title + '</body>'; // HIT xss
+  target.appendChild(frame);
+}
+--- widget/src/legacy.js
+(function ($) {
+  function getParam(name) {
+    var match = new RegExp('[?&]' + name + '=([^&]*)').exec(window.location.search);
+    return match ? decodeURIComponent(match[1]) : '';
+  }
+  $(function () {
+    var message = getParam('msg');
+    if (message) {
+      $('#notice').html('<strong>' + message + '</strong>'); // HIT xss
+    }
+  });
+})(jQuery);
+=== widget_embed_text safe
+--- widget/src/embed.ts
+type Options = { title: string; theme: string };
+
+const THEMES = new Set(['light', 'dark']);
+
+function escape(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+function readOptions(): Options {
+  const query = new URL(document.location.href).searchParams;
+  const theme = query.get('theme') || 'light';
+  return { title: query.get('title') || 'Chat', theme: THEMES.has(theme) ? theme : 'light' };
+}
+
+function header(options: Options): string {
+  return `<header class="theme-${options.theme}"><h3>${escape(options.title)}</h3></header>`;
+}
+
+export function mount(target: HTMLElement) {
+  const options = readOptions();
+  target.insertAdjacentHTML('beforeend', header(options));
+  const title = document.createElement('h4');
+  title.textContent = options.title;
+  target.appendChild(title);
+}
+--- widget/src/legacy.js
+(function ($) {
+  function getParam(name) {
+    var match = new RegExp('[?&]' + name + '=([^&]*)').exec(window.location.search);
+    return match ? decodeURIComponent(match[1]) : '';
+  }
+  $(function () {
+    var message = getParam('msg');
+    if (message) {
+      $('#notice').text(message).addClass('shown');
+      $('#count').html(parseInt(getParam('n'), 10));
+    }
+  });
+})(jQuery);
+=== typeorm_report vuln
+--- src/orders/orders.repository.ts
+import { DataSource, EntityManager } from 'typeorm';
+import { OrderQuery } from './order-query';
+
+export class OrdersRepository {
+  constructor(private readonly manager: EntityManager) {}
+
+  async summary({ groupBy, from }: OrderQuery) {
+    return this.manager.query( // HIT sql
+      `SELECT ${groupBy} AS bucket, SUM(total) FROM orders WHERE created_at > $1 GROUP BY 1`,
+      [from],
+    );
+  }
+
+  async page(query: OrderQuery) {
+    const builder = this.manager.createQueryBuilder('Order', 'o').where('o.state = :state', { state: query.state });
+    if (query.sort) {
+      builder.addOrderBy(query.sort, 'ASC'); // HIT sql
+    }
+    return builder.getMany();
+  }
+}
+--- src/orders/order-query.ts
+export interface OrderQuery {
+  groupBy: string;
+  from: string;
+  state?: string;
+  sort?: string;
+}
+--- src/orders/orders.router.ts
+import { Router } from 'express';
+import { dataSource } from '../data-source';
+import { OrdersRepository } from './orders.repository';
+import type { OrderQuery } from './order-query';
+
+const repository = new OrdersRepository(dataSource.manager);
+export const orders = Router();
+
+orders.get('/summary', async (req, res) => {
+  res.json(await repository.summary(req.query as unknown as OrderQuery));
+});
+
+orders.get('/', async (req, res) => {
+  const query: OrderQuery = { groupBy: '', from: '', ...req.query };
+  res.json(await repository.page(query));
+});
+=== typeorm_report_mapped safe
+--- src/orders/orders.repository.ts
+import { DataSource, EntityManager } from 'typeorm';
+import { OrderQuery } from './order-query';
+
+const BUCKETS = { day: "date_trunc('day', created_at)", user: 'user_id' };
+
+export class OrdersRepository {
+  constructor(private readonly manager: EntityManager) {}
+
+  async summary({ groupBy, from }: OrderQuery) {
+    const bucket = BUCKETS[groupBy as keyof typeof BUCKETS];
+    if (!bucket) throw new Error('groupBy');
+    return this.manager.query(`SELECT ${bucket} AS bucket, SUM(total) FROM orders WHERE created_at > $1 GROUP BY 1`, [from]);
+  }
+
+  async page(query: OrderQuery) {
+    const builder = this.manager.createQueryBuilder('Order', 'o').where('o.state = :state', { state: query.state });
+    if (query.sort === 'total' || query.sort === 'created_at') {
+      builder.addOrderBy(`o.${query.sort}`, 'ASC');
+    }
+    return builder.getMany();
+  }
+}
+--- src/orders/order-query.ts
+export interface OrderQuery {
+  groupBy: string;
+  from: string;
+  state?: string;
+  sort?: string;
+}
+--- src/orders/orders.router.ts
+import { Router } from 'express';
+import { dataSource } from '../data-source';
+import { OrdersRepository } from './orders.repository';
+import type { OrderQuery } from './order-query';
+
+const repository = new OrdersRepository(dataSource.manager);
+export const orders = Router();
+
+orders.get('/summary', async (req, res) => {
+  res.json(await repository.summary(req.query as unknown as OrderQuery));
+});
+
+orders.get('/', async (req, res) => {
+  const query: OrderQuery = { groupBy: '', from: '', ...req.query };
+  res.json(await repository.page(query));
+});
+=== trpc_notes vuln
+--- server/routers/notes.ts
+import { z } from 'zod';
+import { router, protectedProcedure } from '../trpc';
+import { readFile } from 'fs/promises';
+import { db } from '../db';
+
+export const notesRouter = router({
+  search: protectedProcedure
+    .input(z.object({ term: z.string().min(1), limit: z.number().max(50) }))
+    .query(async ({ input, ctx }) => {
+      return db.$queryRawUnsafe(`SELECT * FROM notes WHERE body LIKE '%${input.term}%' LIMIT ${input.limit}`); // HIT sql
+    }),
+  export: protectedProcedure
+    .input(z.object({ file: z.string() }))
+    .mutation(async ({ input }) => {
+      const text = await readFile(`exports/${input.file}`, 'utf8'); // HIT path
+      return { text };
+    }),
+});
+=== trpc_notes_typed safe
+--- server/routers/notes.ts
+import { z } from 'zod';
+import { router, protectedProcedure } from '../trpc';
+import { readFile } from 'fs/promises';
+import { db } from '../db';
+
+const exportInput = z.object({ id: z.string().uuid(), kind: z.enum(['txt', 'md']) });
+
+export const notesRouter = router({
+  search: protectedProcedure
+    .input(z.object({ term: z.string().min(1), limit: z.number().max(50) }))
+    .query(async ({ input, ctx }) => {
+      const like = `%${input.term}%`;
+      const count = await db.$queryRawUnsafe(`SELECT count(*) FROM notes LIMIT ${input.limit}`);
+      const rows = await db.$queryRaw`SELECT * FROM notes WHERE body LIKE ${like} LIMIT ${input.limit}`;
+      return { count, rows };
+    }),
+  export: protectedProcedure
+    .input(exportInput)
+    .mutation(async ({ input }) => {
+      const text = await readFile(`exports/${input.id}.${input.kind}`, 'utf8');
+      return { text };
+    }),
+});
+=== hapi_files vuln
+--- hapi/index.js
+const Hapi = require('@hapi/hapi');
+const fs = require('fs-extra');
+const { spawn } = require('child_process');
+
+const init = async () => {
+  const server = Hapi.server({ port: 3000 });
+
+  server.route({
+    method: 'GET',
+    path: '/logs',
+    handler: async (request, h) => {
+      const { day } = request.query;
+      const content = await fs.readFile(`/var/log/app/${day}.log`, 'utf8'); // HIT path
+      return h.response(content).type('text/plain');
+    },
+  });
+
+  server.route({
+    method: 'POST',
+    path: '/thumbnail',
+    handler: (request, h) => {
+      const size = request.payload.size;
+      const child = spawn(`convert in.png -resize ${size} out.png`, { shell: true }); // HIT cmd
+      return new Promise((resolve) => child.on('close', (code) => resolve({ code })));
+    },
+  });
+
+  await server.start();
+};
+
+init();
+=== hapi_files_dates safe
+--- hapi/index.js
+const Hapi = require('@hapi/hapi');
+const Joi = require('joi');
+const fs = require('fs-extra');
+const { spawn } = require('child_process');
+
+const init = async () => {
+  const server = Hapi.server({ port: 3000 });
+
+  server.route({
+    method: 'GET',
+    path: '/logs',
+    handler: async (request, h) => {
+      const { day } = request.query;
+      if (!day || !day.match(/^\d{4}-\d{2}-\d{2}$/)) {
+        return h.response({ error: 'day' }).code(400);
+      }
+      const content = await fs.readFile(`/var/log/app/${day}.log`, 'utf8');
+      return h.response(content).type('text/plain');
+    },
+  });
+
+  server.route({
+    method: 'POST',
+    path: '/thumbnail',
+    handler: (request, h) => {
+      const size = Math.trunc(Number(request.payload.size)) || 100;
+      const child = spawn(`convert in.png -resize ${size} out.png`, { shell: true });
+      return new Promise((resolve) => child.on('close', (code) => resolve({ code })));
+    },
+  });
+
+  await server.start();
+};
+
+init();
+=== mongo_filters vuln
+--- api/products.js
+const express = require('express');
+const { MongoClient } = require('mongodb');
+
+const client = new MongoClient(process.env.MONGO_URL);
+const products = client.db('shop').collection('products');
+const router = express.Router();
+
+router.post('/search', async (req, res) => {
+  const filter = { visible: true };
+  if (req.body.owner) filter.owner = req.body.owner;
+  const docs = await products.find(filter).limit(20).toArray(); // HIT nosql
+  res.json(docs);
+});
+
+router.post('/session', async (req, res) => {
+  const user = await client.db('shop').collection('users').findOne({ name: req.body.name, pin: req.body.pin }); // HIT nosql
+  res.json({ ok: Boolean(user) });
+});
+
+module.exports = router;
+=== mongo_filters_cast safe
+--- api/products.js
+const express = require('express');
+const { MongoClient, ObjectId } = require('mongodb');
+
+const client = new MongoClient(process.env.MONGO_URL);
+const products = client.db('shop').collection('products');
+const router = express.Router();
+
+router.post('/search', async (req, res) => {
+  const filter = { visible: true };
+  if (req.body.owner) filter.owner = new ObjectId(req.body.owner);
+  if (req.body.text) filter.$text = { $search: `${req.body.text}` };
+  const docs = await products.find(filter).limit(20).toArray();
+  res.json(docs);
+});
+
+router.post('/session', async (req, res) => {
+  const { name, pin } = req.body;
+  if (typeof name !== 'string' || typeof pin !== 'string') {
+    return res.status(400).json({ error: 'input' });
+  }
+  const user = await client.db('shop').collection('users').findOne({ name, pin });
+  res.json({ ok: Boolean(user) });
+});
+
+module.exports = router;
+=== remix_loader vuln
+--- app/routes/go.tsx
+import type { LoaderFunctionArgs, ActionFunctionArgs } from '@remix-run/node';
+import { redirect, json } from '@remix-run/node';
+import { execa } from 'execa';
+import { useLoaderData } from '@remix-run/react';
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const url = new URL(request.url);
+  const to = url.searchParams.get('to');
+  if (to) {
+    throw new Response(null, { status: 302, headers: { Location: to } }); // HIT redirect
+  }
+  return json({ query: url.searchParams.get('q') });
+}
+
+export async function action({ request }: ActionFunctionArgs) {
+  const form = await request.formData();
+  const domain = form.get('domain');
+  const { stdout } = await execa('sh', ['-c', `dig +short ${domain}`]); // HIT cmd
+  return json({ stdout });
+}
+
+export default function Go() {
+  const data = useLoaderData<typeof loader>();
+  return <p>{data.query}</p>;
+}
+=== remix_loader_safe safe
+--- app/routes/go.tsx
+import type { LoaderFunctionArgs, ActionFunctionArgs } from '@remix-run/node';
+import { redirect, json } from '@remix-run/node';
+import { execa } from 'execa';
+import { useLoaderData } from '@remix-run/react';
+
+const PLACES = new Map([['docs', 'https://docs.example.net'], ['blog', 'https://blog.example.net']]);
+
+export async function loader({ request }: LoaderFunctionArgs) {
+  const url = new URL(request.url);
+  const to = PLACES.get(url.searchParams.get('to') ?? '');
+  if (to) {
+    throw new Response(null, { status: 302, headers: { Location: to } });
+  }
+  return json({ query: url.searchParams.get('q') });
+}
+
+export async function action({ request }: ActionFunctionArgs) {
+  const form = await request.formData();
+  const domain = String(form.get('domain'));
+  const { stdout } = await execa('dig', ['+short', domain]);
+  return json({ stdout });
+}
+
+export default function Go() {
+  const data = useLoaderData<typeof loader>();
+  return <p>{data.query}</p>;
+}
+=== event_pipeline vuln
+--- pipeline/index.js
+const fs = require('fs');
+const path = require('path');
+const mysql = require('mysql');
+
+const connection = mysql.createConnection({ host: 'db' });
+
+const steps = {
+  insert(event) {
+    const columns = Object.keys(event.data).join(', ');
+    const marks = Object.keys(event.data).map(() => '?').join(', ');
+    return new Promise((resolve) => {
+      connection.query(`INSERT INTO events (${columns}) VALUES (${marks})`, Object.values(event.data), resolve); // HIT sql
+    });
+  },
+  async archive(event) {
+    const target = path.join('/srv/archive', event.name, 'event.json');
+    await fs.promises.writeFile(target, JSON.stringify(event.data)); // HIT path
+  },
+};
+
+async function process(event) {
+  await steps.insert(event);
+  await steps.archive(event);
+}
+
+module.exports = { process };
+--- http/app.js
+const express = require('express');
+const pipeline = require('../pipeline');
+
+const app = express();
+app.use(express.json());
+app.post('/events', (req, res, next) => {
+  pipeline.process(req.body).then(() => res.sendStatus(204)).catch(next);
+});
+=== event_pipeline_columns safe
+--- pipeline/index.js
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const mysql = require('mysql');
+
+const connection = mysql.createConnection({ host: 'db' });
+const COLUMNS = ['kind', 'source', 'created'];
+
+const steps = {
+  insert(event) {
+    const names = COLUMNS.filter((c) => c in event.data);
+    const values = names.map((c) => event.data[c]);
+    return new Promise((resolve) => {
+      connection.query(`INSERT INTO events (${names.join(', ')}) VALUES (?)`, [values], resolve);
+    });
+  },
+  async archive(event) {
+    const id = crypto.createHash('sha256').update(event.name).digest('hex');
+    await fs.promises.writeFile(path.join('/srv/archive', id, 'event.json'), JSON.stringify(event.data));
+  },
+};
+
+async function process(event) {
+  await steps.insert(event);
+  await steps.archive(event);
+}
+
+module.exports = { process };
+--- http/app.js
+const express = require('express');
+const pipeline = require('../pipeline');
+
+const app = express();
+app.use(express.json());
+app.post('/events', (req, res, next) => {
+  pipeline.process(req.body).then(() => res.sendStatus(204)).catch(next);
+});
+=== status_page vuln
+--- web/status.jsx
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import express from 'express';
+
+const Banner = ({ html, level }) => (
+  <div className={`banner ${level}`} dangerouslySetInnerHTML={{ __html: html }} /> // HIT xss
+);
+
+function Page({ banner, items }) {
+  return (
+    <main>
+      {banner && <Banner html={banner} level="info" />}
+      <ul>{items.map((i) => <li key={i.id}>{i.name}</li>)}</ul>
+    </main>
+  );
+}
+
+const app = express();
+
+app.get('/status', async (req, res) => {
+  const items = await fetch('http://status.internal/items').then((r) => r.json());
+  const markup = renderToString(<Page banner={req.query.banner} items={items} />);
+  res.send(`<!doctype html><div id="root">${markup}</div>`);
+});
+
+export default app;
+=== status_page_text safe
+--- web/status.jsx
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+import express from 'express';
+
+const Banner = ({ html, level }) => (
+  <div className={`banner ${level}`}>{html}</div>
+);
+
+function Page({ banner, items }) {
+  return (
+    <main>
+      {banner && <Banner html={banner} level="info" />}
+      <div dangerouslySetInnerHTML={{ __html: items.intro }} />
+    </main>
+  );
+}
+
+const app = express();
+
+app.get('/status', async (req, res) => {
+  const items = await fetch('http://status.internal/items').then((r) => r.json());
+  const markup = renderToString(<Page banner={req.query.banner} items={items} />);
+  res.send(`<!doctype html><div id="root">${markup}</div>`);
+});
+
+export default app;
+=== git_hooks vuln
+--- src/hooks/Repo.ts
+import { execSync, ExecSyncOptions } from 'child_process';
+import fs from 'fs';
+
+export default class Repo {
+  private static readonly opts: ExecSyncOptions = { stdio: 'pipe' };
+
+  constructor(public readonly dir: string) {}
+
+  static at(name: string): Repo {
+    return new Repo(`/srv/git/${name}`);
+  }
+
+  private git(...args: string[]): string {
+    return execSync(['git', '-C', this.dir, ...args].join(' '), Repo.opts).toString(); // HIT cmd
+  }
+
+  checkout(ref: string): void {
+    this.git('fetch', 'origin');
+    this.git('checkout', ref);
+  }
+
+  note(text: string): void {
+    fs.appendFileSync(`${this.dir}/NOTES`, text + '\n'); // HIT path
+  }
+}
+--- src/hooks/server.ts
+import Koa from 'koa';
+import bodyParser from 'koa-bodyparser';
+import Repo from './Repo';
+
+const app = new Koa();
+app.use(bodyParser());
+app.use(async (ctx) => {
+  const { repository, ref } = ctx.request.body as { repository: string; ref: string };
+  const repo = Repo.at(repository);
+  repo.checkout(ref);
+  repo.note(`deployed ${ref}`);
+  ctx.status = 204;
+});
+app.listen(4000);
+=== git_hooks_checked safe
+--- src/hooks/Repo.ts
+import { execFileSync, ExecFileSyncOptions } from 'child_process';
+import fs from 'fs';
+
+const REPOS: ReadonlySet<string> = new Set(['web', 'api']);
+
+export default class Repo {
+  private static readonly opts: ExecFileSyncOptions = { stdio: 'pipe' };
+
+  constructor(public readonly dir: string) {}
+
+  static at(name: string): Repo {
+    if (!REPOS.has(name)) {
+      throw new Error('unknown repository');
+    }
+    return new Repo(`/srv/git/${name}`);
+  }
+
+  private git(...args: string[]): string {
+    return execFileSync('git', ['-C', this.dir, ...args], Repo.opts).toString();
+  }
+
+  checkout(ref: string): void {
+    this.git('fetch', 'origin');
+    this.git('checkout', ref);
+  }
+
+  note(text: string): void {
+    fs.appendFileSync(`${this.dir}/NOTES`, text + '\n');
+  }
+}
+--- src/hooks/server.ts
+import Koa from 'koa';
+import bodyParser from 'koa-bodyparser';
+import Repo from './Repo';
+
+const app = new Koa();
+app.use(bodyParser());
+app.use(async (ctx) => {
+  const { repository, ref } = ctx.request.body as { repository: string; ref: string };
+  const repo = Repo.at(repository);
+  repo.checkout(ref);
+  repo.note(`deployed ${ref}`);
+  ctx.status = 204;
+});
+app.listen(4000);

@@ -332,10 +332,11 @@ class Front:
     def e_Await(self, x):
         return self.e(x.value)
 
-    e_YieldFrom = e_Await
-
     def e_Yield(self, x):
-        return self.e(x.value) if x.value else ir.Const(x.lineno, None)
+        return ir.Yield(x.lineno, self.e(x.value) if x.value else ir.Const(x.lineno, None))
+
+    def e_YieldFrom(self, x):
+        return ir.Yield(x.lineno, ir.Star(x.lineno, self.e(x.value)))
 
 
 def _ctor_types(c: ir.Class, init, this: str) -> None:

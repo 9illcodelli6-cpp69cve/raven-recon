@@ -121,7 +121,7 @@ def python_entry(unit: ir.Unit, func: ir.Func) -> tuple:
         for p in func.params[2:]:
             if not clean_type(p.type):
                 rows[p.name] = (f"GraphQL argument {p.name}", "input", "")
-    if not rows and func.cls and not func.static and not func.marks and not func.name.startswith("_") and func.cls.bases and func.cls.bases[0] in ("models.Model", "models.TransientModel", "models.AbstractModel") and "odoo" in uses:
+    if not rows and func.cls and not func.static and all(_mark(m)[0] in ("api.model", "api.multi", "api.returns", "api.readonly", "api.model_create_multi") for m in func.marks) and not func.name.startswith("_") and func.cls.bases and func.cls.bases[0] in ("models.Model", "models.TransientModel", "models.AbstractModel") and "odoo" in uses:
         for p in names:
             if p.name not in ("vals", "values", "domain", "fields"):
                 rows[p.name] = (f"RPC argument {p.name} of {func.cls.name}.{func.name}", "rpc", "")
@@ -166,6 +166,8 @@ def js_entry(unit: ir.Unit, func: ir.Func, project=None) -> tuple:
                 rows[_key(p)] = ("route props", "next", "")
             elif p.name in ("props", "context", "ctx"):
                 rows[_key(p)] = ("route props", "next", "")
+    if base in ("+page", "+server", "+layout") and func.params and (func.name in ("load", "GET", "POST", "PUT", "PATCH", "DELETE") or func.parent == "actions"):
+        rows[_key(func.params[0])] = ("route props", "next", "")
     first = unit.body[0].value if unit.body and isinstance(unit.body[0], ir.Do) else None
     inner = func.body[0].value if func.body and isinstance(func.body[0], ir.Do) else None
     if any(isinstance(x, ir.Const) and x.value == "use server" for x in (first, inner)) and (inner is not None and isinstance(inner, ir.Const) or func.name in unit.exports):
@@ -205,7 +207,7 @@ def seeded(lang: str, text: str) -> bool:
 # Files without any of these words hold no outside data of their own.
 HINT = {
     "py": re.compile(r"\brequest\b|\breq\.|\.route\(|@\w+\.(?:get|post|put|patch|delete|websocket|api_route)\(|get_argument|\binfo\b|odoo|HTTPRequestHandler"),
-    "php": re.compile(r"\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b|php://input|\$req(?:uest)?\b|Request\b|getallheaders|get_query_var|#\[Route|add_shortcode|->input->|filter_input|Input::|request\("),
+    "php": re.compile(r"\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b|\$GLOBALS\b|php://input|\$req(?:uest)?\b|Request\b|getallheaders|get_query_var|#\[Route|add_shortcode|->input->|filter_input|Input::|request\("),
     "js": re.compile(r"\breq\b|\brequest\b|\bctx\b|\bcontext\b|\blocation\b|searchParams|useSearchParams|useParams|useLocation|@(?:Query|Body|Param|Args|Headers|UploadedFile|MessageBody)\b|use server|referrer|"
                      r"\bwindow\.name\b|\bargs\b|['\"]message['\"]|\bsocket\b|\bevent\b|router\.query|document\.URL|formData|\binput\b"),
 }

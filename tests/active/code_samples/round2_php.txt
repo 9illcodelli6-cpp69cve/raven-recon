@@ -1,0 +1,1205 @@
+=== booking_plugin vuln
+--- booking/booking.php
+<?php
+/**
+ * Plugin Name: Booking
+ */
+defined( 'ABSPATH' ) || exit;
+require_once __DIR__ . '/includes/class-booking-db.php';
+require_once __DIR__ . '/includes/class-booking-ajax.php';
+Booking_Ajax::init();
+--- booking/includes/class-booking-db.php
+<?php
+class Booking_DB {
+	private static $instance = null;
+	private $wpdb;
+	private $table;
+
+	private function __construct() {
+		global $wpdb;
+		$this->wpdb  = $wpdb;
+		$this->table = $wpdb->prefix . 'bookings';
+	}
+
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	public function search( $args ) {
+		$defaults = array( 'status' => 'open', 'room' => 0, 'order' => 'ASC' );
+		$args     = wp_parse_args( $args, $defaults );
+		$sql      = "SELECT * FROM {$this->table} WHERE 1=1";
+		if ( $args['room'] ) {
+			$sql .= ' AND room_id = ' . $args['room'];
+		}
+		$sql .= $this->wpdb->prepare( ' AND status = %s', $args['status'] );
+		return $this->wpdb->get_results( $sql ); // HIT sql
+	}
+}
+--- booking/includes/class-booking-ajax.php
+<?php
+class Booking_Ajax {
+	public static function init() {
+		add_action( 'wp_ajax_nopriv_booking_search', array( __CLASS__, 'search' ) );
+	}
+
+	public static function search() {
+		$rows = Booking_DB::instance()->search( array(
+			'room'   => sanitize_text_field( $_REQUEST['room'] ),
+			'status' => sanitize_text_field( $_REQUEST['status'] ),
+		) );
+		wp_send_json( $rows );
+	}
+}
+=== booking_plugin_cast safe
+--- booking/includes/class-booking-db.php
+<?php
+class Booking_DB {
+	private static $instance = null;
+	private $wpdb;
+	private $table;
+
+	private function __construct() {
+		global $wpdb;
+		$this->wpdb  = $wpdb;
+		$this->table = $wpdb->prefix . 'bookings';
+	}
+
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	public function search( $args ) {
+		$defaults = array( 'status' => 'open', 'room' => 0, 'order' => 'ASC' );
+		$args     = wp_parse_args( $args, $defaults );
+		$sql      = "SELECT * FROM {$this->table} WHERE 1=1";
+		if ( $args['room'] ) {
+			$sql .= ' AND room_id = ' . absint( $args['room'] );
+		}
+		$order = 'desc' === strtolower( $args['order'] ) ? 'DESC' : 'ASC';
+		$sql  .= $this->wpdb->prepare( ' AND status = %s', $args['status'] );
+		return $this->wpdb->get_results( $sql . ' ORDER BY id ' . $order );
+	}
+}
+--- booking/includes/class-booking-ajax.php
+<?php
+defined( 'ABSPATH' ) || exit;
+class Booking_Ajax {
+	public static function init() {
+		add_action( 'wp_ajax_nopriv_booking_search', array( __CLASS__, 'search' ) );
+	}
+
+	public static function search() {
+		$rows = Booking_DB::instance()->search( array(
+			'room'   => sanitize_text_field( $_REQUEST['room'] ),
+			'status' => sanitize_text_field( $_REQUEST['status'] ),
+			'order'  => $_REQUEST['order'],
+		) );
+		wp_send_json( $rows );
+	}
+}
+=== gallery_settings vuln
+--- gallery/admin/settings.php
+<?php
+class Gallery_Settings_Page {
+	protected $tab = 'general';
+
+	public function __construct() {
+		add_action( 'admin_menu', [ $this, 'menu' ] );
+		if ( isset( $_GET['tab'] ) ) {
+			$this->tab = $_GET['tab'];
+		}
+	}
+
+	public function menu() {
+		add_options_page( 'Gallery', 'Gallery', 'manage_options', 'gallery', [ $this, 'render' ] );
+	}
+
+	public function render() {
+		?>
+		<div class="wrap">
+			<h1>Gallery</h1>
+			<form method="post" action="options.php">
+				<input type="hidden" name="tab" value="<?php echo $this->tab; ?>"> <!-- HIT xss -->
+				<?php submit_button(); ?>
+			</form>
+		</div>
+		<?php
+	}
+}
+
+add_shortcode( 'gallery_title', 'gallery_title_shortcode' );
+function gallery_title_shortcode( $atts, $content = null ) {
+	extract( shortcode_atts( [ 'tag' => 'h2' ], $atts ) );
+	$tag = $atts['tag'];
+	return "<{$tag} class='gallery-title'>" . esc_html( $content ) . "</{$tag}>"; // HIT xss
+}
+=== gallery_settings_escaped safe
+--- gallery/admin/settings.php
+<?php
+class Gallery_Settings_Page {
+	protected $tab = 'general';
+
+	public function __construct() {
+		add_action( 'admin_menu', [ $this, 'menu' ] );
+		if ( isset( $_GET['tab'] ) ) {
+			$this->tab = sanitize_key( $_GET['tab'] );
+		}
+	}
+
+	public function menu() {
+		add_options_page( 'Gallery', 'Gallery', 'manage_options', 'gallery', [ $this, 'render' ] );
+	}
+
+	public function render() {
+		?>
+		<div class="wrap">
+			<form method="post" action="options.php">
+				<input type="hidden" name="tab" value="<?php echo $this->tab; ?>">
+				<input type="text" name="q" value="<?php echo esc_attr( wp_unslash( $_GET['q'] ?? '' ) ); ?>">
+				<?php submit_button(); ?>
+			</form>
+		</div>
+		<?php
+	}
+}
+
+add_shortcode( 'gallery_title', 'gallery_title_shortcode' );
+function gallery_title_shortcode( $atts, $content = null ) {
+	$atts = shortcode_atts( [ 'tag' => 'h2', 'id' => 0 ], $atts );
+	$tag  = in_array( $atts['tag'], [ 'h2', 'h3' ], true ) ? $atts['tag'] : 'h2';
+	$id   = (int) $atts['id'];
+	return "<{$tag} id='g-{$id}' class='gallery-title'>" . esc_html( $content ) . "</{$tag}>";
+}
+=== export_download vuln
+--- export/download.php
+<?php
+add_action( 'init', 'acme_maybe_download' );
+
+function acme_maybe_download() {
+	if ( empty( $_GET['acme_export'] ) ) {
+		return;
+	}
+	$upload = wp_upload_dir();
+	$file   = trailingslashit( $upload['basedir'] ) . 'acme/' . wp_unslash( $_GET['acme_export'] );
+	if ( file_exists( $file ) ) {
+		header( 'Content-Type: application/octet-stream' );
+		header( 'Content-Length: ' . filesize( $file ) );
+		readfile( $file ); // HIT path
+		exit;
+	}
+	wp_redirect( add_query_arg( 'missing', 1, wp_get_referer() ) ); // HIT redirect
+	exit;
+}
+=== export_download_checked safe
+--- export/download.php
+<?php
+add_action( 'init', 'acme_maybe_download' );
+
+function acme_maybe_download() {
+	if ( empty( $_GET['acme_export'] ) ) {
+		return;
+	}
+	check_admin_referer( 'acme_export' );
+	$upload = wp_upload_dir();
+	$name   = sanitize_file_name( wp_unslash( $_GET['acme_export'] ) );
+	$file   = trailingslashit( $upload['basedir'] ) . 'acme/' . $name;
+	if ( 0 !== validate_file( $_GET['acme_export'] ) ) {
+		wp_die( 'bad file' );
+	}
+	if ( file_exists( $file ) ) {
+		header( 'Content-Type: application/octet-stream' );
+		readfile( $file );
+		exit;
+	}
+	wp_safe_redirect( wp_get_referer() );
+	exit;
+}
+=== laravel_import vuln
+--- app/Http/Requests/ImportRequest.php
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class ImportRequest extends FormRequest
+{
+    public function rules(): array
+    {
+        return ['source' => 'required|url', 'format' => 'required'];
+    }
+}
+--- app/Http/Controllers/Api/ImportController.php
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Http\Requests\ImportRequest;
+use App\Support\Importer;
+use Illuminate\Support\Facades\Http;
+
+class ImportController extends Controller
+{
+    protected Importer $importer;
+
+    public function __construct(Importer $importer)
+    {
+        $this->importer = $importer;
+        $this->middleware('auth:sanctum');
+    }
+
+    public function store(ImportRequest $request)
+    {
+        $response = Http::timeout(10)->get($request->input('source')); // HIT ssrf
+        $rows = $this->importer->parse($response->body(), $request->input('format'));
+
+        return response()->json(['count' => count($rows)]);
+    }
+}
+--- app/Support/Importer.php
+<?php
+
+namespace App\Support;
+
+class Importer
+{
+    public function parse(string $body, string $format): array
+    {
+        $class = "App\\Support\\Formats\\" . ucfirst($format);
+        $tmp = tempnam(sys_get_temp_dir(), 'imp');
+        file_put_contents($tmp, $body);
+        $json = shell_exec("convert-rows --format={$format} {$tmp}"); // HIT cmd
+
+        return json_decode($json, true) ?? [];
+    }
+}
+=== laravel_import_enum safe
+--- app/Http/Controllers/Api/ImportController.php
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\Source;
+use App\Support\Importer;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
+
+class ImportController extends Controller
+{
+    protected Importer $importer;
+
+    public function __construct(Importer $importer)
+    {
+        $this->importer = $importer;
+        $this->middleware('auth:sanctum');
+    }
+
+    public function store(Request $request)
+    {
+        $source = Source::findOrFail($request->input('source_id'));
+        $response = Http::timeout(10)->get($source->url, ['q' => $request->input('q')]);
+        $rows = $this->importer->parse($response->body(), $request->input('format'));
+
+        return response()->json(['count' => count($rows), 'q' => $request->input('q')]);
+    }
+}
+--- app/Support/Importer.php
+<?php
+
+namespace App\Support;
+
+use InvalidArgumentException;
+
+class Importer
+{
+    private const FORMATS = ['csv', 'xlsx'];
+
+    public function parse(string $body, string $format): array
+    {
+        if (!in_array($format, self::FORMATS)) {
+            throw new InvalidArgumentException("Unknown format {$format}");
+        }
+        $tmp = tempnam(sys_get_temp_dir(), 'imp');
+        file_put_contents($tmp, $body);
+        $json = shell_exec("convert-rows --format={$format} {$tmp}");
+
+        return json_decode($json, true) ?? [];
+    }
+}
+=== laravel_search_scope vuln
+--- routes/web.php
+<?php
+
+use App\Http\Controllers\CatalogController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/catalog/{category}', [CatalogController::class, 'index'])->name('catalog');
+Route::get('/go/{code}', function ($code) {
+    return redirect()->away(request('fallback', '/')); // HIT redirect
+});
+--- app/Http/Controllers/CatalogController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Product;
+use Illuminate\Http\Request;
+
+class CatalogController extends Controller
+{
+    public function index(Request $request, $category)
+    {
+        $query = Product::query()->where('active', true);
+
+        if ($search = $request->get('search')) {
+            $query->whereRaw("MATCH(name, body) AGAINST('{$search}' IN BOOLEAN MODE)"); // HIT sql
+        }
+
+        $query->whereRaw("category_slug = '$category'"); // HIT sql
+
+        return view('catalog', ['products' => $query->paginate()]);
+    }
+}
+=== laravel_search_scope_bound safe
+--- routes/web.php
+<?php
+
+use App\Http\Controllers\CatalogController;
+use Illuminate\Support\Facades\Route;
+
+Route::get('/catalog/{category}', [CatalogController::class, 'index'])->name('catalog');
+Route::get('/go/{code}', function ($code) {
+    return redirect()->route('link', ['code' => $code, 'from' => request('from')]);
+});
+--- app/Http/Controllers/CatalogController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Product;
+use Illuminate\Http\Request;
+
+class CatalogController extends Controller
+{
+    public function index(Request $request, $category)
+    {
+        $query = Product::query()->where('active', true)->where('category_slug', $category);
+
+        if ($search = $request->get('search')) {
+            $query->whereRaw('MATCH(name, body) AGAINST(? IN BOOLEAN MODE)', [$search]);
+        }
+
+        $column = $request->boolean('cheap') ? 'price' : 'created_at';
+        $query->orderByRaw("$column desc");
+
+        return view('catalog', ['products' => $query->paginate($request->integer('per_page', 20))]);
+    }
+}
+=== legacy_cms vuln
+--- cms/lib/functions.php
+<?php
+function get_param($name, $default = '')
+{
+    if (isset($_POST[$name])) {
+        return $_POST[$name];
+    }
+    return isset($_GET[$name]) ? $_GET[$name] : $default;
+}
+
+function db_query($sql)
+{
+    global $link;
+    $result = mysql_query($sql, $link); // HIT sql
+    if (!$result) {
+        error_log(mysql_error($link));
+    }
+    return $result;
+}
+
+function clean($value)
+{
+    return trim(stripslashes($value));
+}
+--- cms/article.php
+<?php
+include 'lib/functions.php';
+
+$id = clean(get_param('id', 0));
+$result = db_query("SELECT title, body FROM articles WHERE id = $id");
+$article = mysql_fetch_assoc($result);
+$theme = get_param('theme', 'default');
+include "themes/$theme/article.php"; // HIT include
+?>
+<h1><?= htmlspecialchars($article['title']) ?></h1>
+<a href="article.php?id=<?= $id ?>&print=1">Print</a> <!-- HIT xss -->
+=== legacy_cms_clean safe
+--- cms/lib/functions.php
+<?php
+function get_param($name, $default = '')
+{
+    if (isset($_POST[$name])) {
+        return $_POST[$name];
+    }
+    return isset($_GET[$name]) ? $_GET[$name] : $default;
+}
+
+function db_query($sql)
+{
+    global $link;
+    $result = mysql_query($sql, $link);
+    if (!$result) {
+        error_log(mysql_error($link));
+    }
+    return $result;
+}
+
+function clean($value)
+{
+    return mysql_real_escape_string(trim($value));
+}
+
+function h($value)
+{
+    return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8');
+}
+--- cms/article.php
+<?php
+include 'lib/functions.php';
+
+$id = (int) get_param('id', 0);
+$slug = clean(get_param('slug'));
+$result = db_query("SELECT title, body FROM articles WHERE id = $id OR slug = '$slug'");
+$article = mysql_fetch_assoc($result);
+$theme = get_param('theme', 'default');
+if (!is_dir("themes/default") || !in_array($theme, array('default', 'dark'))) {
+    $theme = 'default';
+}
+include "themes/$theme/article.php";
+?>
+<h1><?= h($article['title']) ?></h1>
+<a href="article.php?id=<?= $id ?>&q=<?= h(get_param('q')) ?>">Print</a>
+=== image_tool vuln
+--- src/Image/Converter.php
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Image;
+
+final class Converter
+{
+    public function __construct(private string $binary = 'convert')
+    {
+    }
+
+    public function resize(string $source, array $options): string
+    {
+        $target = sys_get_temp_dir() . '/' . uniqid() . '.png';
+        $parts = [$this->binary, $source];
+        foreach ($options as $flag => $value) {
+            $parts[] = '-' . $flag . ' ' . $value;
+        }
+        $parts[] = $target;
+        exec(implode(' ', $parts), $output, $status); // HIT cmd
+        if ($status !== 0) {
+            throw new \RuntimeException('convert failed');
+        }
+
+        return $target;
+    }
+}
+--- public/thumb.php
+<?php
+
+use Acme\Image\Converter;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+$image = basename($_GET['image'] ?? 'none.png');
+$options = ['resize' => $_GET['size'] ?? '100x100'];
+$file = (new Converter())->resize('/srv/images/' . escapeshellcmd($image), $options);
+header('Content-Type: image/png');
+readfile($file);
+=== image_tool_args safe
+--- src/Image/Converter.php
+<?php
+
+declare(strict_types=1);
+
+namespace Acme\Image;
+
+final class Converter
+{
+    public function __construct(private string $binary = 'convert')
+    {
+    }
+
+    public function resize(string $source, array $options): string
+    {
+        $target = sys_get_temp_dir() . '/' . uniqid() . '.png';
+        $parts = [$this->binary, escapeshellarg($source)];
+        foreach ($options as $flag => $value) {
+            $parts[] = '-' . $flag . ' ' . escapeshellarg($value);
+        }
+        $parts[] = $target;
+        exec(implode(' ', $parts), $output, $status);
+
+        return $target;
+    }
+}
+--- public/thumb.php
+<?php
+
+use Acme\Image\Converter;
+
+require __DIR__ . '/../vendor/autoload.php';
+
+$image = basename($_GET['image'] ?? 'none.png');
+if (!preg_match('/^\d{1,4}x\d{1,4}$/', $_GET['size'])) {
+    http_response_code(400);
+    exit('size');
+}
+$file = (new Converter())->resize('/srv/images/' . $image, ['resize' => $_GET['size'], 'quality' => $_GET['q']]);
+header('Content-Type: image/png');
+readfile($file);
+=== slim_api vuln
+--- src/routes.php
+<?php
+
+use Psr\Http\Message\ResponseInterface as Response;
+use Psr\Http\Message\ServerRequestInterface as Request;
+use Slim\App;
+
+return function (App $app) {
+    $app->get('/tickets', function (Request $request, Response $response) {
+        $params = $request->getQueryParams();
+        $pdo = $this->get(PDO::class);
+        $stmt = $pdo->query('SELECT * FROM tickets WHERE queue = ' . $params['queue']); // HIT sql
+        $response->getBody()->write(json_encode($stmt->fetchAll()));
+        return $response->withHeader('Content-Type', 'application/json');
+    });
+
+    $app->post('/webhooks', function (Request $request, Response $response) {
+        $body = (array) $request->getParsedBody();
+        $client = new \GuzzleHttp\Client(['timeout' => 3]);
+        $client->request('POST', $body['callback'], ['json' => ['ok' => true]]); // HIT ssrf
+        return $response->withStatus(202);
+    });
+};
+=== slim_api_bound safe
+--- src/routes.php
+<?php
+
+use Psr\Http\Message\ResponseInterface as Response;
+use Psr\Http\Message\ServerRequestInterface as Request;
+use Slim\App;
+
+return function (App $app) {
+    $app->get('/tickets', function (Request $request, Response $response) {
+        $params = $request->getQueryParams();
+        $pdo = $this->get(PDO::class);
+        $limit = min(100, (int) ($params['limit'] ?? 20));
+        $stmt = $pdo->prepare('SELECT * FROM tickets WHERE queue = :queue LIMIT ' . $limit);
+        $stmt->execute(['queue' => $params['queue']]);
+        $response->getBody()->write(json_encode($stmt->fetchAll()));
+        return $response->withHeader('Content-Type', 'application/json');
+    });
+
+    $app->post('/webhooks', function (Request $request, Response $response) {
+        $body = (array) $request->getParsedBody();
+        $client = new \GuzzleHttp\Client(['base_uri' => 'https://hooks.example.net']);
+        $client->request('POST', '/v1/' . rawurlencode($body['name']), ['json' => $body]);
+        return $response->withStatus(202);
+    });
+};
+=== session_store vuln
+--- lib/SessionStore.php
+<?php
+
+class SessionStore
+{
+    private $secret;
+
+    public function __construct($secret)
+    {
+        $this->secret = $secret;
+    }
+
+    public function read($cookie)
+    {
+        list($payload, $mac) = explode('.', $cookie, 2);
+        $raw = base64_decode($payload);
+        $data = @unserialize($raw); // HIT deser
+        if (!hash_equals(hash_hmac('sha256', $raw, $this->secret), $mac)) {
+            return null;
+        }
+        return $data;
+    }
+}
+--- index.php
+<?php
+require 'lib/SessionStore.php';
+$store = new SessionStore(getenv('APP_KEY'));
+$session = isset($_COOKIE['app']) ? $store->read($_COOKIE['app']) : null;
+$name = $session ? $session['name'] : 'guest';
+echo 'Hello ' . htmlspecialchars($name);
+=== session_store_json safe
+--- lib/SessionStore.php
+<?php
+
+class SessionStore
+{
+    private $secret;
+
+    public function __construct($secret)
+    {
+        $this->secret = $secret;
+    }
+
+    public function read($cookie)
+    {
+        list($payload, $mac) = explode('.', $cookie, 2);
+        $raw = base64_decode($payload);
+        if (!hash_equals(hash_hmac('sha256', $raw, $this->secret), $mac)) {
+            return null;
+        }
+        return json_decode($raw, true);
+    }
+
+    public function cached($id)
+    {
+        $file = '/var/sessions/' . md5($id);
+        return unserialize(file_get_contents($file));
+    }
+}
+--- index.php
+<?php
+require 'lib/SessionStore.php';
+$store = new SessionStore(getenv('APP_KEY'));
+$session = isset($_COOKIE['app']) ? $store->read($_COOKIE['app']) : null;
+$old = $store->cached($_COOKIE['old']);
+$name = $session ? $session['name'] : 'guest';
+echo 'Hello ' . htmlspecialchars($name);
+=== media_upload vuln
+--- admin/media.php
+<?php
+require '../config.php';
+
+class MediaLibrary
+{
+    private $path;
+    public $errors = array();
+
+    public function __construct($path)
+    {
+        $this->path = rtrim($path, '/') . '/';
+    }
+
+    public function store(array $file)
+    {
+        if ($file['error'] !== UPLOAD_ERR_OK) {
+            $this->errors[] = 'upload failed';
+            return false;
+        }
+        $allowed = array('image/png', 'image/jpeg');
+        if (!in_array($file['type'], $allowed)) {
+            $this->errors[] = 'type';
+            return false;
+        }
+        $target = $this->path . date('Y') . '-' . $file['name'];
+        return move_uploaded_file($file['tmp_name'], $target); // HIT upload
+    }
+
+    public function rename($old, $new)
+    {
+        return rename($this->path . $old, $this->path . $new); // HIT path
+    }
+}
+
+$library = new MediaLibrary(UPLOADS);
+if (isset($_FILES['media'])) {
+    $library->store($_FILES['media']);
+}
+if (isset($_POST['rename_to'])) {
+    $library->rename($_POST['rename_from'], $_POST['rename_to']);
+}
+=== media_upload_checked safe
+--- admin/media.php
+<?php
+require '../config.php';
+
+class MediaLibrary
+{
+    private $path;
+    private $extensions = array('png', 'jpg', 'jpeg');
+
+    public function __construct($path)
+    {
+        $this->path = rtrim($path, '/') . '/';
+    }
+
+    private function extension($name)
+    {
+        return strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    }
+
+    public function store(array $file)
+    {
+        if (!in_array($this->extension($file['name']), $this->extensions, true)) {
+            return false;
+        }
+        $target = $this->path . date('Y') . '-' . $file['name'];
+        return move_uploaded_file($file['tmp_name'], $target);
+    }
+
+    public function rename($old, $new)
+    {
+        foreach (array($old, $new) as $name) {
+            if (strpos($name, '/') !== false || strpos($name, '..') !== false) {
+                return false;
+            }
+        }
+        $old = basename($old);
+        return rename($this->path . $old, $this->path . basename($new));
+    }
+}
+
+$library = new MediaLibrary(UPLOADS);
+if (isset($_FILES['media'])) {
+    $library->store($_FILES['media']);
+}
+if (isset($_POST['rename_to'])) {
+    $library->rename($_POST['rename_from'], $_POST['rename_to']);
+}
+=== symfony_search vuln
+--- src/Controller/SearchController.php
+<?php
+
+namespace App\Controller;
+
+use App\Repository\BookRepository;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Annotation\Route;
+
+class SearchController extends AbstractController
+{
+    #[Route('/search', name: 'search')]
+    public function search(Request $request, BookRepository $books): Response
+    {
+        $results = $books->search($request->query->get('q', ''), $request->query->get('sort', 'title'));
+
+        return $this->render('search.html.twig', ['results' => $results]);
+    }
+
+    #[Route('/leave', name: 'leave')]
+    public function leave(Request $request): Response
+    {
+        $url = $request->query->get('url');
+
+        return $this->redirect($url); // HIT redirect
+    }
+}
+--- src/Repository/BookRepository.php
+<?php
+
+namespace App\Repository;
+
+use App\Entity\Book;
+use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+
+class BookRepository extends ServiceEntityRepository
+{
+    public function search(string $term, string $sort): array
+    {
+        $dql = 'SELECT b FROM ' . Book::class . ' b WHERE b.title LIKE :term ORDER BY b.' . $sort;
+
+        return $this->getEntityManager()
+            ->createQuery($dql) // HIT sql
+            ->setParameter('term', '%' . $term . '%')
+            ->getResult();
+    }
+}
+=== symfony_search_match safe
+--- src/Controller/SearchController.php
+<?php
+
+namespace App\Controller;
+
+use App\Repository\BookRepository;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Annotation\Route;
+
+class SearchController extends AbstractController
+{
+    #[Route('/search', name: 'search')]
+    public function search(Request $request, BookRepository $books): Response
+    {
+        $results = $books->search($request->query->get('q', ''), $request->query->get('sort', 'title'));
+
+        return $this->render('search.html.twig', ['results' => $results, 'q' => $request->query->get('q')]);
+    }
+
+    #[Route('/leave', name: 'leave')]
+    public function leave(Request $request): Response
+    {
+        $url = $request->query->get('url', '/');
+        $host = parse_url($url, PHP_URL_HOST);
+        if ($host !== $request->getHost()) {
+            return $this->redirectToRoute('home');
+        }
+
+        return $this->redirect($url);
+    }
+}
+--- src/Repository/BookRepository.php
+<?php
+
+namespace App\Repository;
+
+use App\Entity\Book;
+use Doctrine\Bundle\DoctrineBundle\Repository\ServiceEntityRepository;
+
+class BookRepository extends ServiceEntityRepository
+{
+    public function search(string $term, string $sort): array
+    {
+        $field = match ($sort) {
+            'year', 'title' => $sort,
+            default => 'title',
+        };
+        $dql = 'SELECT b FROM ' . Book::class . ' b WHERE b.title LIKE :term ORDER BY b.' . $field;
+
+        return $this->getEntityManager()
+            ->createQuery($dql)
+            ->setParameter('term', '%' . $term . '%')
+            ->getResult();
+    }
+}
+=== rest_controller vuln
+--- plugin/class-rest.php
+<?php
+class Notes_REST_Controller extends WP_REST_Controller {
+	protected $namespace = 'notes/v1';
+
+	public function register_routes() {
+		register_rest_route( $this->namespace, '/notes', array(
+			array(
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'get_items' ),
+				'permission_callback' => '__return_true',
+			),
+		) );
+	}
+
+	public function get_items( $request ) {
+		global $wpdb;
+		$params = $request->get_params();
+		$where  = array();
+		foreach ( array( 'author', 'topic' ) as $key ) {
+			if ( ! empty( $params[ $key ] ) ) {
+				$where[] = "$key = '" . $params[ $key ] . "'";
+			}
+		}
+		$sql = "SELECT id, title FROM {$wpdb->prefix}notes";
+		if ( $where ) {
+			$sql .= ' WHERE ' . implode( ' AND ', $where );
+		}
+		return rest_ensure_response( $wpdb->get_results( $sql ) ); // HIT sql
+	}
+}
+=== rest_controller_prepared safe
+--- plugin/class-rest.php
+<?php
+class Notes_REST_Controller extends WP_REST_Controller {
+	protected $namespace = 'notes/v1';
+
+	public function register_routes() {
+		register_rest_route( $this->namespace, '/notes', array(
+			array(
+				'methods'             => WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'get_items' ),
+				'permission_callback' => '__return_true',
+			),
+		) );
+	}
+
+	public function get_items( $request ) {
+		global $wpdb;
+		$params = $request->get_params();
+		$where  = array();
+		foreach ( array( 'author', 'topic' ) as $key ) {
+			if ( ! empty( $params[ $key ] ) ) {
+				$where[] = $wpdb->prepare( "$key = %s", $params[ $key ] );
+			}
+		}
+		$sql = "SELECT id, title FROM {$wpdb->prefix}notes";
+		if ( $where ) {
+			$sql .= ' WHERE ' . implode( ' AND ', $where );
+		}
+		$sql .= sprintf( ' LIMIT %d', $request->get_param( 'per_page' ) );
+		return rest_ensure_response( $wpdb->get_results( $sql ) );
+	}
+}
+=== dispatcher vuln
+--- app/Dispatcher.php
+<?php
+namespace App;
+
+class Dispatcher
+{
+    private array $query;
+
+    public function __construct(array $query)
+    {
+        $this->query = $query;
+    }
+
+    public function dispatch(): void
+    {
+        $controller = $this->query['c'] ?? 'home';
+        $file = APP_ROOT . '/controllers/' . $controller . '.php';
+        if (is_file($file)) {
+            require_once $file; // HIT include
+        }
+        $callback = $this->query['cb'] ?? null;
+        if ($callback) {
+            call_user_func($callback, $this->query); // HIT code
+        }
+    }
+}
+--- index.php
+<?php
+use App\Dispatcher;
+require 'app/Dispatcher.php';
+define('APP_ROOT', __DIR__);
+(new Dispatcher($_GET))->dispatch();
+=== dispatcher_map safe
+--- app/Dispatcher.php
+<?php
+namespace App;
+
+class Dispatcher
+{
+    private array $query;
+    private array $routes = ['home' => 'HomeController', 'about' => 'AboutController'];
+
+    public function __construct(array $query)
+    {
+        $this->query = $query;
+    }
+
+    public function dispatch(): void
+    {
+        $name = $this->query['c'] ?? 'home';
+        if (!array_key_exists($name, $this->routes)) {
+            http_response_code(404);
+            return;
+        }
+        require_once APP_ROOT . '/controllers/' . $this->routes[$name] . '.php';
+        require_once APP_ROOT . '/views/' . $name . '.php';
+        call_user_func([$this->routes[$name], 'run'], $this->query);
+    }
+}
+--- index.php
+<?php
+use App\Dispatcher;
+require 'app/Dispatcher.php';
+define('APP_ROOT', __DIR__);
+(new Dispatcher($_GET))->dispatch();
+=== contact_form vuln
+--- contact.php
+<?php
+$errors = [];
+$values = ['name' => '', 'email' => '', 'topic' => 'sales'];
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    foreach ($values as $key => $default) {
+        $values[$key] = trim($_POST[$key] ?? $default);
+    }
+    if (!filter_var($values['email'], FILTER_VALIDATE_EMAIL)) {
+        $errors[] = 'Invalid address: ' . $values['email'];
+    }
+    if (!$errors) {
+        $log = fopen('/srv/contact/' . $values['topic'] . '.log', 'a'); // HIT path
+        fwrite($log, json_encode($values) . "\n");
+    }
+}
+?>
+<!doctype html>
+<form method="post">
+<?php foreach ($errors as $error): ?>
+  <p class="error"><?= $error ?></p> <!-- HIT xss -->
+<?php endforeach; ?>
+  <input name="name" value="<?= htmlspecialchars($values['name']) ?>">
+</form>
+=== contact_form_escaped safe
+--- contact.php
+<?php
+$errors = [];
+$topics = ['sales', 'support'];
+$values = ['name' => '', 'email' => '', 'topic' => 'sales'];
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    foreach ($values as $key => $default) {
+        $values[$key] = trim($_POST[$key] ?? $default);
+    }
+    if (!filter_var($values['email'], FILTER_VALIDATE_EMAIL)) {
+        $errors[] = 'Invalid address: ' . $values['email'];
+    }
+    if (!in_array($values['topic'], $topics, true)) {
+        $errors[] = 'Unknown topic';
+    }
+    if (!$errors) {
+        $index = array_search($values['topic'], $topics, true);
+        $log = fopen('/srv/contact/' . $topics[$index] . '.log', 'a');
+        fwrite($log, json_encode($values) . "\n");
+    }
+}
+?>
+<!doctype html>
+<form method="post">
+<?php foreach ($errors as $error): ?>
+  <p class="error"><?= htmlspecialchars($error) ?></p>
+<?php endforeach; ?>
+  <input name="name" value="<?= htmlspecialchars($values['name']) ?>">
+</form>
+=== newsletter_trait vuln
+--- newsletter/trait-filters.php
+<?php
+trait Newsletter_Filters {
+	protected function filter_clause( $column ) {
+		if ( empty( $_GET[ $column ] ) ) {
+			return '';
+		}
+		$value = stripslashes( $_GET[ $column ] );
+		return " AND `$column` LIKE '%$value%'";
+	}
+}
+--- newsletter/class-list.php
+<?php
+defined( 'ABSPATH' ) || exit;
+class Newsletter_List extends WP_List_Table {
+	use Newsletter_Filters;
+
+	public function prepare_items() {
+		global $wpdb;
+		$per_page = $this->get_items_per_page( 'subscribers', 20 );
+		$offset   = ( $this->get_pagenum() - 1 ) * $per_page;
+		$where    = 'WHERE 1=1' . $this->filter_clause( 'email' ) . $this->filter_clause( 'name' );
+		$total    = $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}subscribers $where" ); // HIT sql
+		$this->set_pagination_args( array( 'total_items' => $total, 'per_page' => $per_page ) );
+	}
+}
+=== newsletter_trait_like safe
+--- newsletter/trait-filters.php
+<?php
+trait Newsletter_Filters {
+	protected function filter_clause( $column ) {
+		global $wpdb;
+		if ( empty( $_GET[ $column ] ) ) {
+			return '';
+		}
+		$value = '%' . $wpdb->esc_like( wp_unslash( $_GET[ $column ] ) ) . '%';
+		return $wpdb->prepare( " AND `$column` LIKE %s", $value );
+	}
+}
+--- newsletter/class-list.php
+<?php
+defined( 'ABSPATH' ) || exit;
+class Newsletter_List extends WP_List_Table {
+	use Newsletter_Filters;
+
+	public function prepare_items() {
+		global $wpdb;
+		$per_page = $this->get_items_per_page( 'subscribers', 20 );
+		$offset   = ( $this->get_pagenum() - 1 ) * $per_page;
+		$where    = 'WHERE 1=1' . $this->filter_clause( 'email' ) . $this->filter_clause( 'name' );
+		$total    = $wpdb->get_var( "SELECT COUNT(*) FROM {$wpdb->prefix}subscribers $where" );
+		$this->set_pagination_args( array( 'total_items' => $total, 'per_page' => $per_page ) );
+	}
+}
+=== proxy_class vuln
+--- proxy/Proxy.php
+<?php
+class Proxy
+{
+    private $headers = [];
+    private $endpoint;
+
+    public function setEndpoint(string $endpoint): self
+    {
+        $this->endpoint = $endpoint;
+        return $this;
+    }
+
+    public function addHeader($name, $value): self
+    {
+        $this->headers[] = $name . ': ' . $value;
+        return $this;
+    }
+
+    public function send()
+    {
+        $handle = curl_init();
+        curl_setopt_array($handle, [ // HIT ssrf
+            CURLOPT_URL => $this->endpoint,
+            CURLOPT_HTTPHEADER => $this->headers,
+            CURLOPT_RETURNTRANSFER => true,
+        ]);
+        return curl_exec($handle);
+    }
+}
+--- proxy/index.php
+<?php
+require 'Proxy.php';
+$proxy = new Proxy();
+header('Content-Type: application/json');
+echo $proxy->setEndpoint($_GET['endpoint'])->addHeader('X-Via', 'proxy')->send();
+=== proxy_class_base safe
+--- proxy/Proxy.php
+<?php
+class Proxy
+{
+    const BASE = 'https://api.example.net';
+    private $headers = [];
+    private $endpoint;
+
+    public function setEndpoint(string $endpoint): self
+    {
+        $this->endpoint = self::BASE . '/' . ltrim($endpoint, '/');
+        return $this;
+    }
+
+    public function addHeader($name, $value): self
+    {
+        $this->headers[] = $name . ': ' . $value;
+        return $this;
+    }
+
+    public function send()
+    {
+        $handle = curl_init($this->endpoint);
+        curl_setopt_array($handle, [
+            CURLOPT_HTTPHEADER => $this->headers,
+            CURLOPT_RETURNTRANSFER => true,
+        ]);
+        return curl_exec($handle);
+    }
+}
+--- proxy/index.php
+<?php
+require 'Proxy.php';
+$proxy = new Proxy();
+header('Content-Type: application/json');
+echo $proxy->setEndpoint($_GET['endpoint'])->addHeader('X-Via', $_GET['via'])->send();

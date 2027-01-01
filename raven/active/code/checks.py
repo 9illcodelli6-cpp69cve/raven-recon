@@ -61,10 +61,12 @@ class Checks:
             self.assume(x.value, truth, st, depth + 1)
         elif kind is ir.Many and x.items:
             self.assume(x.items[-1], truth, st, depth + 1)
-        elif kind in (ir.Name, ir.Attr):
+        elif kind in (ir.Name, ir.Attr, ir.Index):
             v = st.env.get(x.id) if kind is ir.Name else None
             if v is not None and v.cond is not None and not isinstance(v.cond, ir.Name):
                 self.assume(v.cond, truth, st, depth + 1)
+            if not truth:                                          # empty: nothing of the input is left in it
+                self.clean_node(x, ALL, st)
         elif kind is ir.Cast:
             self.assume(x.value, truth, st, depth + 1)
 
@@ -375,6 +377,9 @@ class Checks:
             self._spread(t, kinds, st, origin)
             if t.pure:
                 key = (t.origin.id, t.path)
+                st.valid[key] = st.valid.get(key, frozenset()) | kinds
+            elif t.sub and t.trail is None or t.sub and isinstance(node, (ir.Attr, ir.Index)):
+                key = (t.trail or t.origin, t.path, t.sub)
                 st.valid[key] = st.valid.get(key, frozenset()) | kinds
             elif isinstance(t.origin, Sym) and (origin or "canon" in t.marks or t.trail is None):
                 key = (t.origin.id, t.path)
