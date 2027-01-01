@@ -6,6 +6,8 @@ from urllib.parse import quote
 
 from .engine import ScanReport
 
+MAX_UNTESTED = 50
+
 
 def _line(text) -> str:
     """Target text as plain Markdown text: no link, image (a tracking request in most viewers),
@@ -45,14 +47,28 @@ def to_markdown(report: ScanReport, title: str = "RAVEN active scan") -> str:
             out += [_line(f.description), ""]
         if d["reproduce"]:
             out += ["**Reproduce:**", "", _code("\n".join(d["reproduce"])), ""]
+        gaps = f.detail.get("not_tested")
+        if isinstance(gaps, (list, tuple)) and gaps:
+            out += [f"**Not covered by this finding:** {_line(' '.join(map(str, gaps[:10])))}", ""]
         if f.remediation:
             out += [f"**Fix:** {_line(f.remediation)}", ""]
     if report.signals:
         out += ["## Passive review signals", "", "| Severity | Signal | Where | Seen |", "|---|---|---|---|"]
         out += [f"| {g['severity']} | {_line(g['title'])} | {_line(g['url'][:120])} | {g['count']} |" for g in report.signals[:100]]
         out.append("")
-    if report.skipped or report.errors:
-        out += ["## Not tested", ""] + [f"- {_line(x)}" for x in (report.skipped + report.errors)[:100]] + [""]
+    cov = report.coverage
+    if cov or report.skipped or report.errors:
+        out += ["## Not tested", ""]
+        if cov:
+            out += [_line(cov.line()) + " Clean means: the check ran and every probe got a normal answer. It is not a proof of safety.", ""]
+        notes = report.skipped + report.errors
+        out += [f"- {_line(x)}" for x in notes[:100]] + ([f"- and {len(notes) - 100} more"] if len(notes) > 100 else []) + [""]
+        bare = cov.summary(MAX_UNTESTED) if cov else {"untested": []}
+        if bare["untested"]:
+            out += ["**Endpoints without a single finished test:**", ""]
+            out += [f"- {_line(u['method'])} {_span(u['endpoint'])}: {_line(u['outcome'].replace('_', ' '))}, {_line(u['reason'])}" for u in bare["untested"]]
+            more = bare["endpoints_untested"] - len(bare["untested"])
+            out += ([f"- and {more} more"] if more else []) + [""]
     return "\n".join(out)
 
 
@@ -74,5 +90,9 @@ def to_sarif(report: ScanReport) -> dict:
                         "locations": [{"physicalLocation": {"artifactLocation": {
                             "uri": quote(f.url, safe="%/:?#[]@!$&'()*+,;=-._~", errors="replace")}}}],
                         "properties": {"confidence": f.confidence, "severity": f.severity, "param": f.param}})
+    notes = ([report.coverage.line()] if report.coverage else []) + report.skipped[:100] + report.errors[:100]
+    ran = {"executionSuccessful": not report.stopped, "toolExecutionNotifications": [
+        {"level": "note", "message": {"text": _plain(n)}} for n in notes]}
     return {"version": "2.1.0", "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-            "runs": [{"tool": {"driver": {"name": "RAVEN active", "rules": list(rules.values())}}, "results": results}]}
+            "runs": [{"tool": {"driver": {"name": "RAVEN active", "rules": list(rules.values())}},
+                      "invocations": [ran], "results": results}]}

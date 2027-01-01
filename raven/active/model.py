@@ -40,6 +40,7 @@ class CheckInfo:
     needs_oob: bool = False
     remediation: str = ""
     references: tuple = ()
+    exclusive: bool = False             # measures time: nothing else may be in flight
 
     def __post_init__(self):
         if self.scope not in SCOPES or self.risk not in RISKS or self.severity not in SEVERITIES:

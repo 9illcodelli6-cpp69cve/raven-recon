@@ -1,10 +1,13 @@
 """The active scanner: seeds in, verified candidate findings out.
 
-Order of work: host checks (once per origin), then for every distinct request the request
-checks and the point checks on each insertion point. Requests that could change data
-(POST, PUT, PATCH, DELETE) are left alone unless ``state_changing`` was allowed. Every live
-exchange is also handed to RAVEN's passive analyzers, so one scan yields both verified
-findings and review signals.
+Order of work: breadth first. Every distinct request gets its normal answer and the cheap checks
+with the strongest signal (``STAGES``) before any request gets the expensive ones, hosts and inputs
+take turns, and checks that measure time run at the very end, one at a time. So a budget that runs
+out leaves much tested a little, not little tested much; what it left out is in ``ScanReport.coverage``.
+
+Requests that could change data (POST, PUT, PATCH, DELETE) are left alone unless ``state_changing``
+was allowed. Every live exchange is also handed to RAVEN's passive analyzers, so one scan yields
+both verified findings and review signals.
 """
 from __future__ import annotations
 
@@ -13,19 +16,31 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Iterable
+from itertools import islice, zip_longest
+from typing import Iterable, Iterator, Optional
 from urllib.parse import parse_qsl, urlsplit
 
 from ..analysis import family
 from . import registry
-from .http import Req, Resp, StopScan
-from .model import Check, Finding, insertion_points
+from .coverage import ANY, CELL, CRASH, HOST, REQUEST, SILENT, Cell, Coverage, Normal, Place, place
+from .http import Req, Resp, StopScan, is_credential
+from .model import RISKS, SEVERITIES, Check, Finding, insertion_points
 from .session import Session
 
 MAX_PASSIVE_EXCHANGES = 400
 MAX_PASSIVE_BODY = 400_000
 BATCH = 50                      # requests whose responses are held at the same time
 MAX_QUEUED = 2000               # checks waiting for a worker
+MAX_INPUTS = 1000               # inputs of one request that are at least named when they are not tested
+MAX_LISTED = 200                # lines of ``skipped`` and ``errors`` in the result
+
+# Measured on the benchmark lab, requests per harmless input: the first stage costs 3 with the strongest
+# evidence per request, the second about 9, the files every host is asked for 84 once, all the others about 35.
+STAGES = (("xss.reflected", "sqli.error", "xss.dom_params"),
+          ("redirect.open", "ssti.eval", "csti.reflected", "lfi.read", "ssrf.inband", "crlf.", "access.", "xxe.",
+           "xss.path_echo", "lfi.normalisation"),
+          ("sqli.",), ("exposure.files",))
+RARE = ("ldapi.", "xpathi.", "esi.")        # few targets have what these look for
 
 
 @dataclass
@@ -38,6 +53,7 @@ class ScanOptions:
     workers: int = 4
     max_points: int = 40                # per request
     oob_wait: float = 10.0
+    known: Optional[Coverage] = None    # an earlier run: what was clean there is not sent again
 
 
 @dataclass
@@ -52,14 +68,20 @@ class ScanReport:
     skipped: list = field(default_factory=list)
     stopped: str = ""
     elapsed_s: float = 0.0
+    coverage: Optional[Coverage] = None             # every check on every input, with its outcome
 
     def to_dict(self) -> dict:
         return {
             "findings": [f.to_dict() for f in self.findings], "signals": self.signals,
             "stats": {"requests_sent": self.requests_sent, "targets": self.targets, "points": self.points,
                       "checks": self.checks, "elapsed_s": round(self.elapsed_s, 1), "stopped": self.stopped},
-            "errors": self.errors[:200], "skipped": self.skipped[:200],
+            "errors": _listed(self.errors), "skipped": _listed(self.skipped),
+            "coverage": self.coverage.summary() if self.coverage else None,
         }
+
+
+def _listed(rows: list) -> list:
+    return rows if len(rows) <= MAX_LISTED else [*rows[:MAX_LISTED], f"... and {len(rows) - MAX_LISTED} more"]
 
 
 def origin_of(url: str) -> str:
@@ -77,6 +99,12 @@ def request_key(req: Req) -> tuple:
         else:
             names = tuple(sorted(k for k, _ in parse_qsl(req.body, keep_blank_values=True)))
     return (req.method, family(req.url), names)
+
+
+def _closed_is_normal() -> tuple:
+    """Checks to which a healthy endpoint answers 401 or 403."""
+    from .proof import _REFUSAL_IS_NORMAL
+    return (*_REFUSAL_IS_NORMAL, "exposure.")
 
 
 class PassiveObserver:
@@ -121,61 +149,338 @@ def merge_findings(findings: Iterable[Finding]) -> list:
     return sorted(best.values(), key=lambda f: f.rank)
 
 
+def stages(checks: Iterable[Check]) -> list:
+    """``checks`` in the order they are run: lists that each go over all targets before the next one starts."""
+    def stage(check):
+        i = check.info
+        named = next((n for n, ids in enumerate(STAGES) if i.id.startswith(ids)), None)
+        if i.exclusive:
+            return len(STAGES) + 2
+        return named if named is not None and i.risk == "safe" else len(STAGES) + (i.risk != "safe" or i.id.startswith(RARE))
+
+    out = [[] for _ in range(len(STAGES) + 3)]
+    for check in sorted(checks, key=lambda c: (-SEVERITIES.index(c.info.severity), c.info.id)):
+        out[stage(check)].append(check)
+    return out
+
+
+def _taking_turns(targets: list) -> list:
+    """One request of each host, then the next one of each: no host waits for another one's end."""
+    hosts: dict = {}
+    for t in targets:
+        hosts.setdefault(t.origin, []).append(t)
+    return [t for row in zip_longest(*hosts.values()) for t in row if t is not None]
+
+
+@dataclass(eq=False)
+class _Target:
+    """One distinct request, or one host (``req`` is then its start page and only host checks run)."""
+
+    req: Req
+    key: tuple
+    identity: str
+    host: bool = False
+    first: Optional[list] = None        # numbers of its inputs; None until somebody looked
+    again: list = field(default_factory=list)       # cookies and headers that an earlier request of this host has too
+    normal: Optional[Normal] = None     # what is remembered of the normal answer
+    dead: bool = False                  # no normal answer: nothing can be compared
+    base: Optional[Resp] = None         # held only while its batch runs
+    points: list = field(default_factory=list)      # likewise
+    _place: Optional[Place] = None
+
+    @property
+    def origin(self) -> str:
+        return origin_of(self.req.url)
+
+    def place(self, point: str) -> Place:
+        self._place = self._place or place(self.key, "", self.identity)
+        return self._place._replace(point=point[:200])
+
+
 class Scanner:
     def __init__(self, session: Session, options: ScanOptions = None):
         self.session, self.options = session, options or ScanOptions()
         self._findings: list = []
-        self._errors: list = []
+        self._errors: dict = {}                 # text -> how often
         self._lock = threading.Lock()
         self._stopped = ""
+        self._coverage = Coverage()
+        self._tokens: dict = {}                 # out-of-band token -> (check id, place) that sent it
+        self._seen: set = set()                 # (origin, kind, name) of cookies and headers met so far
+        self._silent: list = []
+        self._later: list = []                  # units that an earlier run settled, per phase
+        self._checks: list = []
+        self._log = session.log
 
-    def _guard(self, check: Check, fn, *args) -> None:
+    # ── one check ────────────────────────────────────────────────────────────
+    def _error(self, text: str) -> None:
+        with self._lock:
+            if text in self._errors or len(self._errors) < 10 * MAX_LISTED:
+                self._errors[text] = self._errors.get(text, 0) + 1
+
+    def _guard(self, check: Check, where: Place, normal: Normal, fn, *args) -> None:
         if self._stopped:
-            return
+            return                              # its cell is filled in at the end
+        info, cell, found = check.info, Cell(normal, (check.info.id, where)), False
+        CELL.set(cell)                          # the job has a context of its own
         try:
             for finding in fn(self.session, *args) or ():
+                found = True
                 with self._lock:
                     self._findings.append(finding)
-                self.session.log(f"[{finding.severity}/{finding.confidence}] {finding.title} {finding.url}")
+                self._log(f"[{finding.severity}/{finding.confidence}] {finding.title} {finding.url}")
+            outcome, reason = ("found", "") if found else cell.judge(info.scope, info.id.startswith(_closed_is_normal()))
         except StopScan as exc:
             self._stopped = str(exc) or "stopped"
+            outcome, reason = "found" if found else "cut", self._stopped
         except Exception as exc:
+            self._error(f"{info.id}: {type(exc).__name__}: {exc}"[:300])
+            outcome, reason = "found" if found else "error", CRASH + type(exc).__name__
+        finally:
+            CELL.set(None)
+        self._coverage.set(info.id, where, outcome, reason, normal.answer)
+
+    def _prepare(self, t: _Target) -> None:
+        """Learns the normal answer of ``t``."""
+        if self._stopped or t.dead or t.base is not None:
+            return
+        try:
+            base = self.session.baseline(t.req)
+        except StopScan as exc:
+            self._stopped = str(exc) or "stopped"
+            return
+        except Exception as exc:                # one odd request must not end the scan
+            t.dead = True
+            self._error(f"baseline {t.req.method} {t.req.url[:150]}: {type(exc).__name__}: {exc}"[:300])
+            self._all_of(t, "error", CRASH + type(exc).__name__)
+            return
+        if base is None:
+            t.dead = True
             with self._lock:
-                self._errors.append(f"{check.info.id}: {type(exc).__name__}: {exc}"[:300])
+                self._silent.append(f"no response: {t.req.method} {t.req.url}"[:300])
+            self._all_of(t, "no_answer", SILENT)
+            return
+        t.base = base.samples[0]
+        t.normal = Normal(t.base, t.req.url)    # again each time: a session can end during the scan
 
-    def run(self, seeds: Iterable) -> ScanReport:
-        """``seeds``: URLs or :class:`Req`. Out-of-scope seeds are skipped and listed."""
-        started = time.monotonic()
-        opt, ses, report = self.options, self.session, ScanReport()
-        checks = registry.select(opt.checks, opt.tags, opt.exclude, ses.allow_risk)
-        if not ses.oob.enabled:
-            dropped = [c.info.id for c in checks if c.info.needs_oob]
-            report.skipped += [f"{cid}: needs an out-of-band server" for cid in dropped]
-            checks = [c for c in checks if not c.info.needs_oob]
-        report.checks = [c.info.id for c in checks]
-        report.errors += [f"module {k}: {v}" for k, v in registry.errors().items()]
+    def _all_of(self, t: _Target, outcome: str, reason: str) -> None:
+        self._coverage.fill(self._ids("request", "point"), [t.place(ANY)], outcome, reason)
 
-        targets, seen = [], set()
+    def _ids(self, *scopes: str) -> list:
+        return [c.info.id for c in self._checks if c.info.scope in scopes]
+
+    # ── what to run, in which order ──────────────────────────────────────────
+    def _points(self, t: _Target) -> list:
+        """The inputs of ``t``. At the first look they are sorted into new ones and repeated ones, and those
+        over the limit are written down as not tested."""
+        if t.host:
+            t.first = t.first or []
+            return []
+        if t.points:
+            return t.points
+        most = self.options.max_points
+        found = insertion_points(t.req, headers=self.options.header_points, limit=max(most, MAX_INPUTS))
+        t.points = list(found[:most])
+        if t.first is None:
+            t.first = []
+            for i, p in enumerate(t.points):
+                name = (t.origin, p.kind, p.name)
+                (t.again if p.kind in ("cookie", "header") and name in self._seen else t.first).append(i)
+                self._seen.add(name)
+            over = [p.label() for p in found[most:]]
+            if getattr(found, "unlisted", 0) or len(found) >= MAX_INPUTS:
+                over.append("(more inputs than were listed)")
+            self._coverage.fill(self._ids("point"), map(t.place, over), "cut", f"over the limit of {most} inputs per request")
+        return t.points
+
+    def _units(self, targets: list, hosts: list, order: list) -> Iterator[tuple]:
+        """``(target, input number or None, checks)``, lazily: a big import has millions of them. Within a
+        stage all first inputs come before any second one. A cookie or header that was already tested on this
+        host comes after all other inputs."""
+        for repeated in (False, True):
+            for checks in order:
+                by = {s: [c for c in checks if c.info.scope == s] for s in ("host", "request", "point")}
+                if by["host"] and not repeated:
+                    yield from ((h, None, by["host"]) for h in hosts)
+                alive, turn = targets, 0
+                while alive:
+                    more = []
+                    for t in alive:
+                        if turn == 0 and by["request"] and not repeated:
+                            yield t, None, by["request"]
+                        if t.first is None:
+                            self._points(t)
+                        numbers = (t.again if repeated else t.first) if by["point"] else []
+                        if turn < len(numbers):
+                            yield t, numbers[turn], by["point"]
+                            more.append(t)
+                    alive, turn = more, turn + 1
+        # The passive analyzers want every page, also one that no check had a use for.
+        yield from ((t, None, []) for t in targets if not t.normal and not t.dead)
+
+    def _where(self, unit: tuple) -> tuple:
+        t, number, _ = unit
+        point = self._points(t)[number] if number is not None else None
+        return point, t.place(HOST if t.host else REQUEST if point is None else point.label())
+
+    def _todo(self, unit: tuple) -> list:
+        """The checks of ``unit`` that an earlier run has not settled."""
+        t, _, checks = unit
+        if not self.options.known:
+            return checks
+        _, where = self._where(unit)
+        old = {c: self.options.known.settled(c.info.id, where, t.normal.answer if t.normal else None) for c in checks}
+        if t.normal:
+            self._reuse(where, old)
+        return [c for c, mark in old.items() if not mark]
+
+    def _reuse(self, where: Place, old: dict) -> None:
+        for check, mark in old.items():
+            if mark:
+                self._coverage.put(check.info.id, where, mark)
+                self._coverage.reused += 1
+
+    def _work(self, units: Iterator[tuple], submit, drain, alone: bool, later: Optional[list] = None) -> None:
+        """Runs ``units`` in batches, which get smaller towards the end of the budget: requests for a normal
+        answer are wasted when nothing is left to compare with it. ``later`` takes the units that an earlier run
+        settled completely: new ground comes first, then a look whether their answer changed."""
+        client = self.session.client
+        while not self._stopped:
+            batch = list(islice(units, max(1, min(BATCH, max(self.options.workers, client.remaining // 20)))))
+            if not batch:
+                return
+            if later is not None and self.options.known:
+                fresh = [bool(u[0].normal or not u[2] or self._todo(u)) for u in batch]
+                later += [u for u, new in zip(batch, fresh) if not new]
+                batch = [u for u, new in zip(batch, fresh) if new]
+            for t in {u[0]: None for u in batch if not u[0].normal}:
+                submit(self._prepare, t)
+            drain()
+            todo = [(u, checks) for u in batch if u[0].normal and (checks := self._todo(u))]
+            for t in {u[0]: None for u, _ in todo if not u[0].host}:
+                submit(self._prepare, t)        # an answer that was let go after an earlier batch
+            drain()
+            for unit, checks in todo:
+                t = unit[0]
+                if not t.host and t.base is None:
+                    continue                    # stopped meanwhile, or the target fell silent
+                point, where = self._where(unit)
+                for check in checks:
+                    call = (check.run_host, t.req.url) if t.host else (check.run_request, t.req, t.base) if point is None \
+                        else (check.run_point, point, t.base)
+                    submit(self._guard, check, where, t.normal, *call)
+                    if alone:
+                        drain()
+            drain()
+            for t in {u[0]: None for u in batch}:
+                t.base, t.points = None, []
+
+    # ── the scan ─────────────────────────────────────────────────────────────
+    def _targets(self, seeds: Iterable, skipped: list) -> list:
+        ses, out, seen, outside = self.session, [], set(), 0
         for seed in seeds:
             req = seed if isinstance(seed, Req) else Req(str(seed))
             if not ses.client.allows(req.url):
-                report.skipped.append(f"out of scope: {req.url}"[:300])
+                outside += 1
+                if outside <= MAX_LISTED:
+                    skipped.append(f"out of scope: {req.url}"[:300])
                 continue
             key = request_key(req)
             if key not in seen:
                 seen.add(key)
-                targets.append(req)
+                own = [k for k, v in req.headers if v] + [k for k, _ in ses.client.headers if ses.client.sends_credentials(req.url)]
+                signed = any(map(is_credential, own)) or ses.client.keeper is not None and ses.client.sends_credentials(req.url)
+                out.append(_Target(req, key, "session" if signed else "anonymous"))
+        if outside > MAX_LISTED:
+            skipped.append(f"out of scope: {outside - MAX_LISTED} more")
+        return out
+
+    def _select(self, skipped: list) -> list:
+        """The checks to run. Those that the risk classes or a missing callback server leave out are told."""
+        opt, ses = self.options, self.session
+        wanted = registry.select(opt.checks, opt.tags, opt.exclude, RISKS)
+        everywhere = Place(ANY, ANY, "", ANY, ANY)
+        out, closed = [], {}
+        for check in wanted:
+            cid, risk = check.info.id, check.info.risk
+            if risk not in ses.allow_risk:
+                closed.setdefault(risk, []).append(cid)
+                self._coverage.set(cid, everywhere, "not_run", f"needs --allow {risk.replace('_', '-')}")
+            elif check.info.needs_oob and not ses.oob.enabled:
+                skipped.append(f"{cid}: needs an out-of-band server")
+                self._coverage.set(cid, everywhere, "not_run", "needs an out-of-band server")
+            else:
+                out.append(check)
+        skipped += [f"{len(ids)} checks not run, risk class {risk} is not allowed: {', '.join(ids)}" for risk, ids in closed.items()]
+        return out
+
+    def _watch(self):
+        """Counts every exchange and every remark of a check into its cell. Returns the undo."""
+        ses, client, log, record, new = self.session, self.session.client, self.session.log, self.session.client.record, self.session.oob.new
+
+        def count(req, resp):
+            if cell := CELL.get():
+                cell.saw(req, resp)
+
+        def raw(req, resp):                     # sent past the observers: smuggling, WebSocket handshakes
+            count(req, resp)
+            if record:
+                record(req, resp)
+
+        def remark(text):
+            if cell := CELL.get():
+                cell.notes.append(str(text)[:200])
+            log(text)
+
+        def token(*args, **kw):
+            handle = new(*args, **kw)
+            if handle and (cell := CELL.get()):
+                self._tokens[handle.token] = cell.at
+            return handle
+
+        client.observers.append(count)
+        client.record, ses.log, ses.oob.new = raw, remark, token
+
+        def undo():
+            client.observers.remove(count)
+            client.record, ses.log = record, log
+            del ses.oob.new
+        return undo
+
+    def run(self, seeds: Iterable) -> ScanReport:
+        """``seeds``: URLs or :class:`Req`. Out-of-scope seeds are skipped and listed."""
+        started = time.monotonic()
+        opt, ses, report = self.options, self.session, ScanReport(coverage=self._coverage)
+        checks = self._checks = self._select(report.skipped)
+        report.checks = [c.info.id for c in checks]
+        report.errors += [f"module {k}: {v}" for k, v in registry.errors().items()]
+        targets = self._targets(seeds, report.skipped)
         report.targets = len(targets)
+        origins = {(t.origin, t.identity): None for t in targets}
+        hosts = [_Target(Req(base), ("GET", base, ()), who, host=True, normal=Normal()) for base, who in origins]
+
+        ready, held = [], 0
+        for t in targets:
+            if t.req.state_changing and not ses.allows_risk("state_changing"):
+                held += 1
+                if held <= MAX_LISTED:
+                    report.skipped.append(f"may change data (allow state_changing to test): {t.req.method} {t.req.url}"[:300])
+                self._all_of(t, "held", "may change data")
+            else:
+                ready.append(t)
+        if held > MAX_LISTED:
+            report.skipped.append(f"may change data (allow state_changing to test): {held - MAX_LISTED} more requests")
+        ready = _taking_turns(ready)
 
         observer = PassiveObserver() if opt.passive else None
         if observer:
             ses.client.observers.append(observer)
-        by = {s: [c for c in checks if c.info.scope == s] for s in ("host", "request", "point")}
+        undo = self._watch()
         jobs = []
         pool = ThreadPoolExecutor(max_workers=max(1, min(opt.workers, 16)), thread_name_prefix="raven-active")
 
         def submit(fn, *args):
-            if len(jobs) >= MAX_QUEUED:          # a big import times all checks is millions of entries
+            if len(jobs) >= MAX_QUEUED:
                 drain()
             jobs.append(pool.submit(contextvars.copy_context().run, fn, *args))
 
@@ -184,70 +489,54 @@ class Scanner:
                 jobs.pop().result()
 
         try:
-            origins = list(dict.fromkeys(origin_of(t.url) for t in targets))
-            for base in origins:
-                for check in by["host"]:
-                    submit(self._guard, check, check.run_host, base)
-            drain()
-            live: list = []
-
-            def prepare(req):
-                if self._stopped:
-                    return
-                try:
-                    base = ses.baseline(req)
-                except StopScan as exc:
-                    self._stopped = str(exc) or "stopped"
-                    return
-                except Exception as exc:         # one odd request must not end the scan
-                    with self._lock:
-                        self._errors.append(f"baseline {req.method} {req.url[:150]}: {type(exc).__name__}: {exc}"[:300])
-                    return
-                with self._lock:
-                    if base is None:
-                        report.skipped.append(f"no response: {req.method} {req.url}"[:300])
-                    else:
-                        live.append((req, base.samples[0]))
-
-            ready = []
-            for req in targets:
-                if req.state_changing and not ses.allows_risk("state_changing"):
-                    report.skipped.append(f"may change data (allow state_changing to test): {req.method} {req.url}"[:300])
-                    continue
-                ready.append(req)
-            order = {id(t): i for i, t in enumerate(ready)}
-            for start in range(0, len(ready), BATCH):
-                if self._stopped:
-                    break
-                live.clear()
-                for req in ready[start:start + BATCH]:
-                    submit(prepare, req)
-                drain()
-                live.sort(key=lambda t: order[id(t[0])])
-                for req, resp in live:
-                    for check in by["request"]:
-                        submit(self._guard, check, check.run_request, req, resp)
-                    points = insertion_points(req, headers=opt.header_points, limit=opt.max_points)
-                    report.points += len(points)
-                    for point in points:
-                        for check in by["point"]:
-                            submit(self._guard, check, check.run_point, point, resp)
-                drain()
+            *parallel, exclusive = stages(checks)
+            for order, alone in ((parallel, False), ([exclusive], True)):
+                later: list = []
+                self._later.append(later)
+                self._work(self._units(ready, hosts, order), submit, drain, alone, later)
+                self._work(iter(later), submit, drain, alone)
             self._collect_oob()
         except KeyboardInterrupt:
             ses.client.stop.set()
             self._stopped = "interrupted"
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
+            undo()
             if observer:
                 ses.client.observers.remove(observer)
+        if self._stopped:
+            self._fill(ready, hosts, self._stopped)
+        report.points = sum(len(t.first or ()) + len(t.again) for t in ready if t.normal)
         report.findings = merge_findings(self._findings)
         report.signals = observer.signals() if observer else []
-        report.errors += self._errors
-        report.skipped = [n for n in [ses.client.withheld_note()] if n] + report.skipped
+        report.errors += [text + (f" ({n} times)" if n > 1 else "") for text, n in self._errors.items()]
+        again = f"{self._coverage.reused} tests not repeated: clean in an earlier run" if self._coverage.reused else ""
+        told, ses.notes = ses.notes, []
+        report.skipped = [*filter(None, [ses.client.withheld_note()]), *self._coverage.gaps(told), *filter(None, [again]),
+                          *told, *report.skipped, *self._silent]
         report.requests_sent, report.stopped = ses.client.sent, self._stopped
         report.elapsed_s = time.monotonic() - started
         return report
+
+    def _fill(self, targets: list, hosts: list, reason: str) -> None:
+        """A cell for everything that the end of the scan left undone."""
+        cov, inputs = self._coverage, self._ids("point")
+        for t, number, checks in (u for part in self._later for u in part):     # not looked at again: still what it was
+            _, where = self._where((t, number, checks))
+            self._reuse(where, {c: self.options.known.settled(c.info.id, where) for c in checks if not cov.get(c.info.id, where)})
+            t.points = []
+        cov.fill(self._ids("host"), [h.place(HOST) for h in hosts], "cut", reason)
+        for t in targets:
+            if t.normal is None:
+                if not t.dead:
+                    self._all_of(t, "cut", reason)
+                continue
+            cov.fill(self._ids("request"), [t.place(REQUEST)], "cut", reason)
+            cov.fill(inputs, [t.place(p.label()) for p in self._points(t)], "cut", reason)
+            t.points = []
+        blind = {c.info.id for c in self._checks if c.info.needs_oob}       # nobody waited for their callbacks
+        for check, where in [(c, w) for c, w, m in cov.rows() if c in blind and m.outcome == "clean"] if blind else ():
+            cov.set(check, where, "cut", "the scan ended before its callbacks could arrive")
 
     def _collect_oob(self) -> None:
         oob = self.session.oob
@@ -266,6 +555,8 @@ class Scanner:
                 with self._lock:
                     if f not in self._findings:
                         self._findings.append(f)
+                if handle.token in self._tokens:
+                    self._coverage.set(*self._tokens[handle.token], "found")
             left = deadline - time.monotonic()
             if left <= 0 or self.session.client.stop.wait(min(left, 2.0)):
                 return
