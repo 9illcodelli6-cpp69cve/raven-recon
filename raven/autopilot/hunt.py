@@ -343,6 +343,9 @@ class Hunt:
                     continue
                 if not self.guard.refuses(url):
                     self.surface.add(Req(url))
+            for req in out.requests[:1000]:          # a write waits for its permission like any other
+                if not self.guard.refuses(req.url):
+                    self.surface.add(req)
             for skill in skills:
                 self._ran.setdefault(skill, set()).add(name)
         return self._step(title, work, urls=urls, requests=quota, skills=skills, risk=risk, tags=(name,), why=module.HELP, take=take)
@@ -495,6 +498,7 @@ class Hunt:
         data = self._tool_data.setdefault("crawl", {"skipped_dangerous": [], "external_hosts": []})
         data["skipped_dangerous"] += res.skipped_dangerous[:200]
         data["external_hosts"] += res.external_hosts[:200]
+        self.result.not_tested += [clean(note, 400) for note in res.not_read[:20]]
         for url in res.skipped_dangerous[:20]:
             self.result.not_tested.append(f"{url}: looks like a log-out or a deletion, not requested"[:400])
 

@@ -329,13 +329,18 @@ def _scan(args, session, log) -> ScanReport:
     _bind(args, session, [s if isinstance(s, str) else s.url for s in seeds])
     if session.login:                        # a capture's old cookie must not override the new session
         seeds = [s if isinstance(s, str) else session.login.strip(s) for s in seeds]
+    left_out: list = []
     if args.crawl:
         from .tools.crawl import crawl
-        seeds += crawl(session, [s if isinstance(s, str) else s.url for s in seeds]).requests
+        crawled = crawl(session, [s if isinstance(s, str) else s.url for s in seeds])
+        seeds += crawled.requests
+        left_out = [f"crawl: {note}" for note in crawled.not_read] + ([f"crawl stopped: {crawled.stopped}"] if crawled.stopped else [])
     log(f"{len(seeds)} seed requests")
-    return Scanner(session, ScanOptions(
+    report = Scanner(session, ScanOptions(
         checks=tuple(args.check), tags=tuple(args.tag), exclude=tuple(args.skip), header_points=args.headers_too,
         passive=not args.no_passive, workers=args.workers, oob_wait=max(0.0, args.oob_wait))).run(seeds)
+    report.skipped = left_out + report.skipped
+    return report
 
 
 def main(argv=None) -> int:
