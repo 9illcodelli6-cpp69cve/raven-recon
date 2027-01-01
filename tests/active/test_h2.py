@@ -1,4 +1,6 @@
+import contextlib
 import json
+import threading
 import time
 
 import pytest
@@ -434,6 +436,33 @@ def test_tool_refuses_or_adapts(pem):
     for bad in ({"count": 31}, {"count": 2}, {"rounds": 0}):
         with pytest.raises(ValueError):
             race(pem, shop, **bad)
+
+
+@pytest.mark.parametrize("safe", [False, True])
+def test_group_of_different_requests_over_one_packet(pem, safe):
+    """Two codes, one allowed per cart: each endpoint call is fine alone, together both are taken."""
+    carts, lock = {}, threading.Lock() if safe else contextlib.nullcontext()
+
+    def code(r):
+        cart = carts.setdefault(r.form["cart"], [])
+        with lock:
+            if cart:
+                return 409, {}, "one code per cart"
+            time.sleep(0.05)
+            cart.append(r.form["code"])
+        return 200, {}, "ok"
+    with H2Lab({"/code": code}, pem=pem) as lab:
+        def one(cart, name, host="127.0.0.1"):
+            return (f"POST https://{host}:{lab.port}/code HTTP/1.1\nHost: x\nContent-Type: application/x-www-form-urlencoded\n\n"
+                    f"cart=cart-{cart}&code={name}\n")
+        text = "\n###\n".join(one(i, "AAAA") + "\n###+\n" + one(i, "BBBB") for i in range(5))
+        s = lab.session(allow=("state_changing",))
+        result = h2race.run(s, coerce_params(h2race, {"request": text}))
+        assert [(f.check_id, f.confidence) for f in result.findings] == ([] if safe else [("race.multi_endpoint", "firm")])
+        assert result.data["transport"].startswith("HTTP/2") and s.client.sent <= 1 + 2 * 5 + 2
+        before = s.client.sent
+        mixed = h2race.run(s, coerce_params(h2race, {"request": one(8, "AAAA") + "\n###+\n" + one(8, "BBBB", "localhost"), "limit": 1}))
+        assert not mixed.data["ran"] and s.client.sent == before
 
 
 def test_partial_result_after_a_stop(pem):

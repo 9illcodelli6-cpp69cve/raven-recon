@@ -46,7 +46,7 @@ from ..model import SEVERITIES, Finding, _json_paths, insertion_points, json_pat
 from ..session import Param, ToolResult
 from .authz import _cred_field, _cred_header
 from .crawl import _STATIC, crawl, dangerous
-from .race import parse_requests
+from .race import SCHEME, never_left, no_connection, parse_requests
 
 NAME = "stored"
 HELP = "find where your own stored input shows up, and prove stored XSS, template and CSV injection (writes data)"
@@ -59,6 +59,7 @@ PARAMS = (
     Param("reader", "label of the second account that only reads (default: the first --identity given)"),
     Param("max_writes", "write requests, restoring included (2 to 20)", kind="int", default=6),
     Param("max_requests", "requests in all", kind="int", default=80),
+    SCHEME,
 )
 MAX_FIELDS, MAX_PAGES, MAX_WATCH, CRAWL_PAGES, MAX_PLANS = 20, 30, 8, 25, 3
 RESERVE = 3                 # requests kept for restoring and checking it
@@ -88,6 +89,10 @@ _INFO = {
 
 class _Spent(Exception):
     """The tool's own limit is reached: stop testing, restore, report."""
+
+
+class _Lost(Exception):
+    """The server cannot be reached, so nothing was written."""
 
 
 # ── fields ───────────────────────────────────────────────────────────────────
@@ -177,7 +182,8 @@ class Job:
     req: Req
     fields: list
     sent: int = 0
-    accepted: int = 0
+    accepted: int = 0               # writes that were stored or may have been
+    flying: bool = False            # a write is on its way: when the run is cut off now, it may arrive
     replaced: bool = False          # a new write made the old marker disappear
     added: bool = False             # old and new markers stand side by side
     created: bool = False           # a write was answered with 201
@@ -236,8 +242,16 @@ class StoredRun:
         row = {"method": req.method, "url": req.url, "status": 0, "accepted": False,
                "values": {names[i]: clean(v, 400) for i, v in values.items()}}
         self.writes.append(row)         # before sending: a write that is cut off may still have arrived
-        job.sent += 1
-        resp = self._send(req, final=final)
+        job.sent, job.flying = job.sent + 1, True
+        try:
+            resp = self._send(req, final=final)
+            if never_left(resp):
+                raise _Lost(no_connection(req, resp))
+        except (_Spent, _Lost, StopScan):       # all three mean: this write was not sent
+            self.writes.pop()
+            job.sent, job.flying = job.sent - 1, False
+            raise
+        job.flying = False
         where = resp.header("location")
         login = 300 <= resp.status < 400 and _LOGIN.search(where) and not _LOGIN.search(urlsplit(req.url).path)
         accepted = resp.ok and resp.status < 400 and not login
@@ -487,7 +501,7 @@ class StoredRun:
             return
         try:
             _, resp, accepted = self.write(job, {}, final=True)
-        except _Spent as exc:
+        except (_Spent, _Lost) as exc:
             job.restored = f"NOT restored, {exc}: {url} still holds test data ({', '.join(job.markers[-3:])})"
             return
         if not accepted:
@@ -526,9 +540,13 @@ class StoredRun:
             else:
                 self.jobs.append(Job(req, fields))
                 self.left_out[name] = left
+        dead: set = set()
         for job in self.jobs:
             if self.max_writes - len(self.writes) < 2 or self.limit - self.used < 2 * RESERVE:
                 self.notes.append(f"not tested, the limit is used up: {job.req.method} {job.req.url}"[:300])
+                continue
+            if origin_of(job.req.url) in dead:
+                self.notes.append(f"not tested, no connection: {job.req.method} {job.req.url}"[:300])
                 continue
             try:
                 fields = self.first_round(job)
@@ -538,6 +556,9 @@ class StoredRun:
                 self.proof_rounds(job, fields)
             except _Spent as exc:
                 self.notes.append(str(exc) + ": testing stopped early")
+            except _Lost as exc:
+                dead.add(origin_of(job.req.url))
+                self.notes.append(str(exc))
             except StopScan:
                 raise
             except Exception as exc:        # whatever went wrong, the operator's data comes first
@@ -560,8 +581,9 @@ class StoredRun:
         lines += [f"{f.label}: not seen on any page read" for job in self.jobs if job.accepted for f in job.fields if not f.sinks]
         for job in self.jobs:
             if job.sent:
-                lines.append(job.restored or f"NOT restored, the run was stopped: {job.req.method} {job.req.url} still holds test data ("
-                             + ", ".join(job.markers[:12]) + ")")
+                lines.append(job.restored or (
+                    f"NOT restored, the run was stopped: {job.req.method} {job.req.url} still holds test data ("
+                    + ", ".join(job.markers[:12]) + ")" if job.accepted or job.flying else "nothing to clean up: no write was accepted"))
         lines += list(dict.fromkeys(self.notes))
         lines += [f"[{f.severity}/{f.confidence}] {f.title}: {f.param} -> {f.url}" for f in self.findings]
         return ToolResult(findings=self.findings, lines=lines, data={
@@ -624,7 +646,7 @@ def report(f: Field) -> list:
 
 
 def run(session, params: dict) -> ToolResult:
-    reqs = parse_requests(params["request"])
+    reqs = parse_requests(params["request"], params.get("scheme") or "auto")
     if not session.allows_risk("state_changing"):
         text = "nothing sent: this tool writes test data, allow state_changing (--allow state-changing) and use your own test account"
         return ToolResult(data={"ran": False, "reason": text}, lines=[text])

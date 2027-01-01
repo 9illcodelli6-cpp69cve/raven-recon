@@ -410,8 +410,15 @@ def test_anonymous_data_safe_twin_and_no_identity():
     srv = Server("open")
     res = go(srv)
     assert "unauth_data" not in ids(res) and {r["field"] for r in res.data["authorization"]} >= {"me", "users", "user"}
+
+
+def test_anonymous_run_reports_personal_data_as_a_lead():
+    """Without a session nobody can say whose data it is; without a refusal anywhere the whole API may be public."""
     res = go(Server("open", leaky=True), headers=None)
-    assert "unauth_data" not in ids(res) and any("skipped" in line for line in res.lines)
+    rows = [f for f in res.findings if f.check_id == "graphql.unauth_data"]
+    assert {f.param for f in rows} == {"users", "user"} and {f.confidence for f in rows} == {"tentative"}
+    assert "ana@lab.test" not in json.dumps(res.to_dict()) and any("comparison: skipped" in line for line in res.lines)
+    assert "unauth_data" not in ids(go(Server("open"), headers=None))
 
 
 def test_second_identity_is_used_when_the_session_has_none():
@@ -507,3 +514,141 @@ def test_fingerprint(answers, engine):
     with srv.lab.session() as s:
         got = tool.fingerprint(tool.Api(s, srv.lab.url("/graphql"), 10))
     assert got["engine"] == engine and len(srv.lab.hits) == 3
+
+
+# ── two accounts ─────────────────────────────────────────────────────────────
+
+EXTRA = {
+    "Query": {"myOrders": ("[Order]", {}), "order": ("Order", {"id": "ID!"}), "invoice": ("Invoice", {"id": "ID!"}), "myInvoices": ("[Invoice]", {}),
+              "product": ("Product", {"id": "ID!"}), "products": ("[Product]", {"first": "Int"}), "ticket": ("Ticket", {"id": "ID!"}),
+              "myTickets": ("[Ticket]", {}), "customers": ("[User]", {"first": "Int"}), "team": ("Team", {"id": "ID"}), "parcel": ("Parcel", {"id": "ID!"})},
+    "User": {"id": ("ID!", {}), "email": ("String", {}), "orders": ("[Order!]", {})},
+    "Order": {"id": ("ID!", {}), "total": ("Float", {}), "customerEmail": ("String", {}), "street": ("String", {})},
+    "Invoice": {"id": ("ID!", {}), "amount": ("Float", {}), "customerEmail": ("String", {})},
+    "Ticket": {"id": ("ID!", {}), "title": ("String", {}), "contactEmail": ("String", {}), "uploadToken": ("String", {})},
+    "Product": {"id": ("ID!", {}), "title": ("String", {}), "price": ("Float", {})},
+    "Parcel": {"id": ("ID!", {}), "street": ("String", {})}, "Team": {"id": ("ID!", {}), "name": ("String", {})},
+    "Mutation": {"deleteEverything": ("Boolean", {})},
+}
+MAIL = {"ana": "ana@widgets-lab.io", "ben": "ben@parts-lab.io"}
+
+
+class TwoAccounts(Server):
+    """Ana ("good") and Ben ("other"). ``holes``: order (no owner check), ticket (one field without a check), customers (anonymous list)."""
+
+    def __init__(self, *holes, mode="open"):
+        super().__init__(mode)
+        self.holes, self.who, self.errors = set(holes), None, []
+        shared = {"ana": 0, "ben": 1}
+        self.mine = {t: {u: {"id": str(n + k), "customerEmail": MAIL[u], "contactEmail": MAIL[u], "total": 129.55 + k, "amount": 88.25 + k,
+                             "street": f"Lindenweg {40 + k}", "title": f"Broken lamp number {k}",
+                             "uploadToken": f"tk{k}-91xb77qz"} for u, k in shared.items()}
+                     for t, n in (("Order", 51000), ("Invoice", 61000), ("Ticket", 71000), ("Parcel", 81000))}
+
+    def handle(self, r):
+        self.who = {"Bearer good": "ana", "Bearer other": "ben"}.get(r.headers.get("authorization"))
+        return super().handle(r)
+
+    def run(self, doc, auth):
+        self.errors = []
+        out = super().run(doc, auth)
+        return {**out, "errors": self.errors} if self.errors and "data" in out else out
+
+    def refuse(self):
+        self.errors.append({"message": "Not authorized", "extensions": {"code": "FORBIDDEN"}})
+
+    def root(self, name, args, auth):
+        def own(kind, checked=True):
+            obj = next(((u, o) for u, o in self.mine[kind].items() if o["id"] == args["id"]), None)
+            if obj and self.who and (not checked or obj[0] == self.who):
+                return obj[1]
+            return self.refuse()
+        users = [{"id": f"u-{u}", "email": m, "orders": []} for u, m in MAIL.items()]
+        if name in ("myOrders", "myInvoices", "myTickets"):
+            return [self.mine[name[2:-1]][self.who]] if self.who else self.refuse()
+        if name == "ticket":
+            out = own("Ticket", "ticket" not in self.holes)
+            if out and out is not self.mine["Ticket"][self.who]:
+                self.refuse()
+                return {"id": out["id"], "contactEmail": out["contactEmail"], **({"uploadToken": out["uploadToken"]} if "token" in self.holes else {})}
+            return out
+        if name == "products":
+            return [{"id": str(900 + i), "title": f"Lamp number {i}", "price": 10.5 + i} for i in range(args.get("first", 5))]
+        if name == "customers":
+            return users if "customers" in self.holes else self.refuse()
+        return {"me": lambda: next((u for u in users if u["id"] == f"u-{self.who}"), None) or self.refuse(),
+                "order": lambda: own("Order", "order" not in self.holes), "invoice": lambda: own("Invoice"),
+                "parcel": lambda: own("Parcel", "parcel" not in self.holes), "team": lambda: None,
+                "product": lambda: {"id": args["id"], "title": "Lamp number 0", "price": 10.5} if args["id"].startswith("90") else None}[name]()
+
+
+@pytest.fixture
+def two(monkeypatch):
+    monkeypatch.setitem(globals(), "TYPES", EXTRA)
+    return lambda *holes, mode="open", b="Bearer other", **kw: go(TwoAccounts(*holes, mode=mode), session_kw={
+        "identities": {"ben": {"Authorization": b}}}, **kw)
+
+
+def own_lab_words(res):
+    return json.dumps(res.to_dict())
+
+
+@pytest.mark.parametrize("mode", ["open", "suggest"])
+def test_object_by_id_of_the_other_account(two, mode):
+    res = two("order", mode=mode)
+    (f,) = [f for f in res.findings if f.check_id == "authz.bola"]
+    assert (f.param, f.confidence, f.severity, f.point) == ("order(id)", "confirmed", "high", "graphql")
+    assert {r["query"]: r["cells"]["ben"] for r in res.data["accounts"]} == {
+        "order(id)": "exposed", "invoice(id)": "soft-denied", "ticket(id)": "soft-denied", "product(id)": "public"}
+    assert "unauth_data" not in ids(res) and "field_read" not in ids(res)
+    assert not any(w in own_lab_words(res) for w in ("widgets-lab", "parts-lab", "Lindenweg", "Bearer good", "Bearer other"))
+
+
+def test_correct_twin_with_two_accounts(two):
+    res = two()
+    assert set(ids(res)) <= {"introspection", "field_suggestions"} and not res.data["field_access"]
+    assert [r["id_only_in_your_lists"] for r in res.data["accounts"] if r["query"] == "product(id)"] == [False]
+    assert any("parcel(id): your account was given no id of type Parcel" in line for line in res.lines)
+    assert any("1 mutations (deleteEverything)" in line and "never sends" in line for line in res.lines)
+
+
+def test_ids_named_by_the_operator(two):
+    assert "bola" in ids(two("parcel", ids=["Parcel=81000"])) and "bola" not in ids(two(ids=["Parcel=81000"]))
+    with pytest.raises(ValueError, match="Order=1001"):
+        two(ids=["81000"])
+
+
+def test_single_field_of_a_refused_object(two):
+    res = two("ticket")
+    f = ids(res)["field_read"]
+    assert (f.param, f.confidence, f.severity) == ("ticket(id)", "confirmed", "medium") and "bola" not in ids(res)
+    assert f.detail["paths"] == ["ticket.contactEmail"] and f.detail["withheld"] == ["ticket.title", "ticket.uploadToken"]
+    assert any("field-level read gap: ticket(id) as ben gives ticket.contactEmail but not ticket.title" in line for line in res.lines)
+    assert "widgets-lab" not in own_lab_words(res) and "Bearer" not in json.dumps(f.to_dict())
+    worse = two("ticket", "token")
+    assert ids(worse)["field_read"].severity == "high" and "91xb77qz" not in own_lab_words(worse)
+
+
+def test_anonymous_list_of_people_is_high(two):
+    """The signed-in answer holds more than the anonymous one, which does not make the anonymous part less public."""
+    srv = TwoAccounts("customers")
+    inner = srv.root
+    srv.root = lambda name, args, auth: [{**u, "orders": [srv.mine["Order"]["ana"]] if srv.who == "ana" and "ana" in u["id"] else []}
+                                         for u in inner(name, args, auth)] if name == "customers" else inner(name, args, auth)
+    res = go(srv)
+    f = ids(res)["unauth_data"]
+    assert (f.param, f.severity, f.confidence) == ("customers", "high", "confirmed") and "2 people" in f.evidence
+    row = next(r for r in res.data["authorization"] if r["field"] == "customers")
+    assert row["sensitive_values_as_identity"] > row["sensitive_values_anonymous"] == 2 and not row["same"]
+
+
+def test_same_account_twice_and_dead_second_account(two):
+    res = two("order", b="Bearer good")
+    assert "bola" not in ids(res) and any("make sure they are two accounts" in line for line in res.lines)
+    res = two("order", b="Bearer expired")
+    assert "bola" not in ids(res) and any("session may be expired" in line for line in res.lines)
+
+
+def test_account_comparison_stays_in_the_budget(two):
+    res = two("order", max_requests=45)
+    assert res.data["requests"] <= 45 and any("request limit reached" in line for line in res.lines)
