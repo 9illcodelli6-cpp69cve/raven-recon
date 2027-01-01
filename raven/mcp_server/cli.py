@@ -108,7 +108,7 @@ def prepare(args):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = _mine(folder)
     here = Path.cwd().resolve()
-    inside = [f for f in (profile, args.policy, args.session) if f and here in f.expanduser().resolve().parents]
+    inside = [f for f in (profile, args.policy, args.session) if f and here != Path(here.anchor) and here in f.expanduser().resolve().parents]
     return Setup(rules, folder, home / "scopes", args.mode, access, args.allow_private, args.oob_server, tuple(
         f"{f} lies in the folder the agent works in: it could change your limits for the next start. Keep it elsewhere" for f in inside))
 
