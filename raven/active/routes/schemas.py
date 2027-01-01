@@ -171,7 +171,7 @@ def binding(s, a: int, b: int):
                 if made and name not in _PLAIN:
                     return j - 1, name
                 if name == "Object.assign":          # Object.assign(user, req.body)
-                    target = s.args(j)[0]
+                    target = (s.args(j) or [(i, i + 1)])[0]
                     owner = t[target[0]] if target[1] - target[0] == 1 and target[0] != i else "res"
                 if (last in _SINKS or name.rpartition(".")[2] in _SINKS) and owner not in _PLAIN and (owner or s.lang == "php"):
                     parts = name.split(".")

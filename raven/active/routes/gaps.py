@@ -65,7 +65,7 @@ def _missing(s, i: int) -> int:
     later = args[at + 1:]
     if strong:
         return paren - 1 if any(_handler(s, a, b) for a, b in later) else -1
-    if at > 1 or last.lower() not in _CALLEE or s.lang == "go" and last[:1].islower() and last in _SHORT:
+    if at > 1 or last.lower() not in _CALLEE or last in _SHORT and (s.lang == "go" or s.lang == "py" and t[first - 1] != "@"):       # dict.get("/x", default)
         return -1
     owner = callee.split(".")[0].lower()
     if t[first - 1] == "@":

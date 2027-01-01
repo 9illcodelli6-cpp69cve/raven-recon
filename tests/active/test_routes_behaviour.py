@@ -313,9 +313,10 @@ for p, w in [("/c", v)]:
 def test_what_was_not_understood_is_counted_and_listed(tmp_path):
     (tmp_path / "a.go").write_text('package a\nfunc r(x *Strange) {\n\tx.handle("GET /a/{id}", list)\n\tx.register("/b", save)\n\tlog.Printf("GET /nope %s", x)\n\tclient.Get("/c", opts)\n}\n')
     (tmp_path / "b.js").write_text('weird.post("/w", (req, res) => 1); axios.get("/no", cb); fetch("/no2", o); router2.get("/file.css", h);\nimport { Hono } from "hono";\n')
+    (tmp_path / "c.py").write_text('page.get("/Parent", Null())\nRoute("/known", endpoint=cors(h))\n')
     r = tool.run(None, coerce_params(tool, {"path": str(tmp_path)}))
-    assert [(m["file"], m["line"]) for m in r.data["not_understood"]] == [("a.go", 3), ("a.go", 4), ("b.js", 1)]
-    assert "3 calls look like a route registration" in " ".join(r.lines) and any("hono is used" in n for n in r.data["notes"])
+    assert [(m["file"], m["line"]) for m in r.data["not_understood"]] == [("a.go", 3), ("a.go", 4), ("b.js", 1), ("c.py", 2)]
+    assert "4 calls look like a route registration" in " ".join(r.lines) and any("hono is used" in n for n in r.data["notes"])
 
 
 # ── WordPress ────────────────────────────────────────────────────────────────
@@ -577,6 +578,7 @@ app.put("/u/:id", async (req,res) => { await User.findByIdAndUpdate(req.params.i
 app.patch("/u/:id", async (req,res) => { const data = req.body; Object.assign(user, { ...data }); });
 app.post("/ok", async (req,res) => { const { name } = req.body; await User.create({ name }); });
 app.post("/ok2", async (req,res) => { log(req.body); cache.set("x", req.body); });
+app.post("/ok3", async (req,res) => { Object.assign(req.body); });
 app.post("/tag", async (req,res) => { await Tag.create(req.body); });''',
                 "user.js": 'const s = new mongoose.Schema({ name: String, role: { type: String }, isAdmin: Boolean }); module.exports = mongoose.model("User", s);',
                 "tag.js": 'module.exports = mongoose.model("Tag", new mongoose.Schema({ label: String }));'})
