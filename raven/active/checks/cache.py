@@ -234,6 +234,10 @@ class UnkeyedParam(_Poisoning):
                 return
 
 
+# What is worth having even in the frame around every page: a mail address, a token for the session's requests.
+_TELLING = re.compile(r"[\w.+-]+@[\w-]+\.\w|csrf|xsrf|token", re.I)
+
+
 @register
 class CacheDeception(Check):
     info = CheckInfo(
@@ -282,6 +286,10 @@ class CacheDeception(Check):
             again = self._fetch(ctx, url(), secret)
             if again is None or not again[1] <= again[2]:
                 return
+            if not _TELLING.search("\n".join(again[1])):        # a menu for signed-in visitors is on every page and tells nothing
+                nowhere = ctx.send(req.with_(url=urlunsplit((*urlsplit(req.url)[:2], "/" + tag(), "", ""))))
+                if again[1] <= page_lines(nowhere):
+                    return
             yield self.finding(
                 url=req.url, confidence="confirmed", response=again[3],
                 request=again[0].with_(headers=tuple((k, "<session>") for k in session)),

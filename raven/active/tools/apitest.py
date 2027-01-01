@@ -44,6 +44,7 @@ from ..compare import Baseline
 from ..http import CREDENTIAL_HEADERS, Req, Resp
 from ..model import SEVERITIES, Finding
 from ..session import Param, ToolResult
+from .authz import wrong_secret
 
 NAME = "apitest"
 HELP = "test a live API against its OpenAPI/Swagger description"
@@ -904,6 +905,12 @@ class _Runner:
             row["auth"] = "not conclusive: unstable or catch-all answer"
             return
         ignored = same(bogus)
+        # A signed or PIN-protected address is a sign-in of its own, as long as a wrong value is refused.
+        forged = wrong_secret(req)
+        unsigned = forged is not None and same(self.send(forged, who=[]))
+        if forged is not None and not unsigned:
+            row["auth"] = "enforced by the secret in the address"
+            return
         types = [t for t in scan_pii(anon.body).personal_types
                  if t.category in ("contact", "identity", "financial", "credentials") and t.confidence >= 0.5]
         personal = sorted({t.pii_type for t in types})
@@ -913,7 +920,7 @@ class _Runner:
             or anon.header("age", "0") not in ("", "0")
         row["auth"] = "not enforced"
         # Nothing personal came back: the description may simply be wrong. That is one question for the whole API.
-        plain = not write and not personal and not optional
+        plain = not write and not personal and not optional and not unsigned
         if plain and (first := self.open_reads.get(op.base)):
             more = first.detail["same_for"]
             more.append(op.label)
@@ -922,12 +929,13 @@ class _Runner:
             return
         self.report(
             op.label, "api.auth_not_enforced", "Operation answers without the credentials its description requires",
-            "high" if write or any(t.category != "contact" for t in types) else "medium" if personal else "info" if optional else "low",
+            "high" if write or any(t.category != "contact" for t in types) else "medium" if personal or unsigned else "info" if optional else "low",
             "tentative" if cached or not self.signed_in else "firm" if optional or plain else "confirmed", req, anon,
             f"{op.label} declares security ({', '.join(op.security[0])}). Anonymous request: HTTP {anon.status}, "
             + ("same answer as with the tester's credentials" if self.signed_in else "data returned (no tester credentials to compare with)")
             + f", repeated. Invalid credential: HTTP {bogus.status}" + (" with the same answer" if ignored else "") + "."
             + (f" Personal data types in the answer: {', '.join(personal)}." if personal else "" if write else
+               " The secret in the address is not checked either: a wrong one of the same shape gets the same answer." if unsigned else
                " Nothing personal was recognised in the answer: it may be public on purpose and the description wrong.")
             + (" The answer came from a cache, so the origin may still check." if cached else ""),
             cwe="CWE-306", references=(_REF_AUTH,), steps=[] if write else [req.with_header(*self.garbage(op)[0])],

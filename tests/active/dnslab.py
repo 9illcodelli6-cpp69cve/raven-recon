@@ -9,6 +9,8 @@ import socket
 import struct
 import threading
 
+from .lab import hangup
+
 TYPES = {"A": 1, "NS": 2, "CNAME": 5, "SOA": 6, "MX": 15, "TXT": 16, "AAAA": 28, "CAA": 257}
 
 
@@ -58,13 +60,14 @@ class DnsLab:
         return self
 
     def __exit__(self, *exc):
-        self.udp.close()
-        self.tcp.close()
+        hangup(self.udp, self.tcp)
 
     def _udp_loop(self):
         while True:
             try:
                 data, addr = self.udp.recvfrom(4096)
+                if addr is None:                 # hung up
+                    return
                 self.ports.append(addr[1])
                 for out in self._answer(data, False):
                     self.udp.sendto(out, addr)

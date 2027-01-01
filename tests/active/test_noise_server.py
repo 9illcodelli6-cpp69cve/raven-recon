@@ -30,7 +30,7 @@ from raven.active.raw import make_raw_sender
 from raven.active.session import Session
 from raven.scope import Scope
 
-from .lab import Lab
+from .lab import Lab, hangup
 
 HTML, TEXT, JSON = ({"Content-Type": t} for t in ("text/html; charset=utf-8", "text/plain", "application/json"))
 KEY = b"Zk2-9fQ7_x81LmPq0sVw34tRbYc6HdJe"
@@ -383,7 +383,7 @@ def framing_scan(answer):
         session = Session(client, scope, allow_risk=("safe", "intrusive"), raw_send=make_raw_sender(scope, True, 2, client))
         return list(framing.Framing().run_host(session, f"http://127.0.0.1:{port}/")), client.sent
     finally:
-        listener.close()
+        hangup(listener)
 
 
 OK = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"

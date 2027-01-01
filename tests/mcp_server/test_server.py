@@ -99,7 +99,11 @@ def test_every_output_line_is_one_ascii_message(lab, tmp_path):
         for line in c.lines:
             line.decode("ascii")
             assert json.loads(line)["jsonrpc"] == "2.0"
-        c.until(lambda: b"stray\n" in c.stderr and b"child\n" in c.stderr)
+        said = lambda: b"".join(list(c.stderr))
+        try:
+            c.until(lambda: {b"stray", b"child"} <= set(said().split()))
+        except AssertionError:
+            raise AssertionError(f"not on standard error: {said()[-2000:]!r}") from None
 
 
 # ── limits are the operator's ────────────────────────────────────────────────

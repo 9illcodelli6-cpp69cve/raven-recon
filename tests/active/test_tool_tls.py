@@ -13,6 +13,7 @@ from raven.active.session import Session, coerce_params
 from raven.active.tools import tls
 from raven.scope import Scope
 
+from .lab import hangup
 from .test_raw import server
 
 DAY = datetime.timedelta(days=1)
@@ -63,7 +64,7 @@ def tls_server(pem, *, low=ssl.TLSVersion.TLSv1_2, high=ssl.TLSVersion.TLSv1_3, 
     try:
         yield ls.getsockname()[1], hits
     finally:
-        ls.close()
+        hangup(ls)
 
 
 def session(port, *, private=True, include=("localhost", "127.0.0.1", "*.example.test"), budget=500, send=None):
