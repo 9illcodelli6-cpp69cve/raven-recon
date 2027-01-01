@@ -88,6 +88,8 @@ PY = [
     ("from odoo import models\nclass A(models.Model):\n    _name = 'a'\n    def _find(self, name):\n        self.env.cr.execute(\"select id from a where name = '%s'\" % name)\n", ""),
     ("import os\ndef v(request):\n    os.system(request.args['a'])\n", ""),
     ("import os, sys\nos.system('ls ' + sys.argv[1])\n", ""),
+    ("import os\nfrom flask import request\nclass Run:\n    def __call__(self, line): os.system(line)\nrun = Run()\ndef v(): run(request.args['d'])", "cmd"),
+    ("import os\nfrom flask import request\nclass Run:\n    def __call__(self, line): os.system('ls ' + str(int(line)))\nrun = Run()\ndef v(): run(request.args['d'])", ""),
 ]
 
 
@@ -174,6 +176,12 @@ JS = [
     ("window.addEventListener('message', (e) => { if (e.origin !== 'https://a.example.net') return; document.body.textContent = e.data.html; });", ""),
     ("import { z } from 'zod';\nconst S = z.object({ id: z.string().uuid(), n: z.string() });\nexport async function POST(request) { const b = S.parse(await request.json()); await sql.unsafe('select * from t where id = ' + b.id); }", ""),
     ("import { z } from 'zod';\nconst S = z.object({ id: z.string().uuid(), n: z.string() });\nexport async function POST(request) { const b = S.parse(await request.json()); await sql.unsafe('select * from t where id = ' + b.n); }", "sql"),
+    ("const inside=require('path-is-inside');const fs=require('fs');const path=require('path');\nmodule.exports=(request,response)=>{const f=path.join('/v',request.url); if(!inside(f,'/v')) return; fs.createReadStream(f);};", ""),
+    ("const fs=require('fs');const path=require('path');\nmodule.exports=(request,response)=>{const f=path.join('/v',request.url); fs.createReadStream(f);};", "path"),
+    ("const cp=require('child_process');\nrequire('http').createServer((request,response)=>{let b='';request.on('data',(c)=>{b+=c;}).on('end',()=>{cp.exec(JSON.parse(b).name);});});", "cmd"),
+    ("const cp=require('child_process');\nrequire('http').createServer((request,response)=>{let b='';request.on('data',(c)=>{b+=c;}).on('end',()=>{cp.exec('ls '+Number(b));});});", ""),
+    ("const fs=require('fs');const path=require('path');const B='/v';\nconst inside=(f)=>f.startsWith(B+path.sep);\nfunction rem(n){const f=path.resolve(B,n); if(!inside(f)) return; fs.rmSync(f);}\napp.get('/',(req,res)=>{rem(req.query.n)});", ""),
+    ("const fs=require('fs');const path=require('path');const B='/v';\nconst inside=(f)=>f.startsWith(B+path.sep);\nfunction rem(n){const f=B+'/'+n; if(!inside(f)) return; fs.rmSync(f);}\napp.get('/',(req,res)=>{rem(req.query.n)});", "path"),
 ]
 
 PHP = [

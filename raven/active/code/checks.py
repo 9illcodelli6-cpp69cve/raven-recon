@@ -258,8 +258,8 @@ class Checks:
             self.clean_node(args[0], frozenset(("redirect", "ssrf")), st)
         elif name in ("some", "any", "every", "all") and truth:
             self._some(x, name, st, depth)
-        elif name in ("validate_file",) and args and not truth:
-            self.clean_node(args[0], frozenset(("path", "include")), st)
+        elif name in ("validate_file",) and args and not truth or full.partition(".")[0] in ("path-is-inside", "is-path-inside") and len(args) > 1 and truth:
+            self.clean_node(args[0], frozenset(("path", "include")), st, origin=True)
 
     def _some(self, x, name, st, depth):
         """``ALLOWED.some(d => host === d)``, ``any(x == d for d in ALLOWED)``, ``all(c in SAFE for c in x)``."""
