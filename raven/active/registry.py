@@ -7,14 +7,14 @@ import threading
 from .model import Check
 
 CHECK_MODULES = (
-    "sqli", "nosqli", "ssti", "cmdi", "xss", "lfi", "xxe", "redirect", "ssrf", "injection_headers",
-    "cors_probe", "cache", "exposure", "access_bypass", "jwt_active", "state_writes", "framing", "websocket",
-    "oauth", "ldapi", "xpathi", "evali", "esi", "csrf", "storage", "apiver",
+    "sqli", "nosqli", "ssti", "cmdi", "xss", "lfi", "xxe", "redirect", "ssrf", "injection_headers", "cors_probe",
+    "cache", "exposure", "access_bypass", "jwt_active", "state_writes", "framing", "websocket", "oauth", "ldapi",
+    "xpathi", "evali", "esi", "csrf", "storage", "apiver",
 )
 TOOL_MODULES = (
-    "apitest", "authz", "browser", "chains", "code", "contract", "crawl", "discover", "fingerprint", "graphql", "grpc",
-    "h2race", "history", "jsrecon", "llm", "mcp", "mobile", "oob_listen", "params", "ports", "race", "routes",
-    "stored", "subs", "templates", "tls", "upload", "verify",
+    "apitest", "authz", "browser", "chains", "code", "contract", "crawl", "discover", "fingerprint", "graphql",
+    "grpc", "h2race", "history", "jsrecon", "llm", "mcp", "mobile", "oob_listen", "params", "patchdiff", "ports",
+    "race", "routes", "stored", "subs", "templates", "tls", "upload", "verify",
 )
 
 _CHECKS: dict = {}
