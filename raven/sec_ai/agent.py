@@ -149,6 +149,8 @@ MAX_ADDRESS = 16384 * MB        # address space of one process; some runtimes re
 MAX_FILE = 256 * MB
 MAX_DISK = 512 * MB             # growth of /work
 MAX_ENTRIES = 50_000            # new files in /work
+MAX_WORK = 2048 * MB            # what the commands of one run may leave in /work together
+MAX_WORK_ENTRIES = 200_000
 MAX_TMP = 256 * MB
 MAX_OUTPUT = 64 * MB
 # Set inside the sandbox, by a fixed script that gets the command as an argument. A limit that is lower already stays.
@@ -277,6 +279,9 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
                              "UNIX sockets); refusing to share the network without it"}
     t = time.time()
     had, had_entries = _disk(workdir)
+    # A full folder takes no more, but a command that clears it still runs.
+    most = had + max(MB, min(MAX_DISK, MAX_WORK - had))
+    most_entries = had_entries + max(20, min(MAX_ENTRIES, MAX_WORK_ENTRIES - had_entries))
     try:
         # A bare environment: --clearenv empties the command's, but /proc/1/environ in there still shows bwrap's own.
         proc = subprocess.Popen(sandbox_argv(workdir, command, network=network, seccomp_fd=seccomp_fd, seconds=timeout),
@@ -312,9 +317,10 @@ def run_sandboxed(workdir: Path, command: str, timeout: int = SHELL_TIMEOUT,
             return f"it started more than {MAX_PROCESSES} processes"
         if memory > MAX_MEMORY:
             return f"it used more than {MAX_MEMORY // MB} MB of memory"
-        size, entries = _disk(workdir, had + MAX_DISK)
-        if size > had + MAX_DISK or entries > had_entries + MAX_ENTRIES:
-            return f"it wrote more than {MAX_DISK // MB} MB or {MAX_ENTRIES} files"
+        size, entries = _disk(workdir, most)
+        if size > most or entries > most_entries:
+            return f"it wrote more than {(most - had) // MB} MB or {most_entries - had_entries} files" + (
+                "" if most - had == MAX_DISK else f": /work is full ({MAX_WORK // MB} MB for a run), delete what you do not need")
         return ""
 
     readers = [threading.Thread(target=_drain, args=(proc.stdout, "out"), daemon=True),

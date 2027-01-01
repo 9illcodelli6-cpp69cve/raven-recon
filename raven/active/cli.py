@@ -199,6 +199,7 @@ def build_session(args, log, scope=None, allow=()) -> Session:
     from ..sec_ai.cli import make_sender
     from .dns import Resolver
     from ..security.redaction import register_secret
+    from .evidence import _Mask
     from .http import is_credential
     scope = scope or _scope(args)
     stop = threading.Event()
@@ -210,8 +211,9 @@ def build_session(args, log, scope=None, allow=()) -> Session:
     for label, (name, value) in args.identity:
         identities.setdefault(label, {})[name] = value
     for name, value in [*args.header, *(h for hs in identities.values() for h in hs.items())]:
-        if is_credential(name):
-            register_secret(value)
+        if is_credential(name):              # a page shows one cookie, never the whole header
+            for part in _Mask._parts(name, value):
+                register_secret(part)
     kw = {}
     kw["raw_send"] = BoundRawSender(scope, args.allow_private, args.timeout, client)
     kw["dns"] = Resolver(servers=args.resolver or None)

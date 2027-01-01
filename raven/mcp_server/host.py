@@ -322,4 +322,4 @@ class Host:
 def scope_id(rules: Rules) -> str:
     """One name per scope, whatever the order of its entries."""
     import hashlib
-    return hashlib.sha256(json.dumps([sorted(rules.include), sorted(rules.ports)]).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps([sorted(set(rules.include)), sorted(set(rules.ports))]).encode()).hexdigest()[:16]

@@ -237,8 +237,12 @@ class Resp:
         i = text.find(needle) if needle else 0
         if i < 0:
             return ""
-        cut = text[max(0, i - around): i + len(needle) + around] if needle else text[:around * 2]
-        return redact(" ".join(cut.split()))[:400]
+        if not needle:
+            return redact(" ".join(text[:around * 2 + 500].split()))[:min(400, around * 2)]
+        # Masked before it is cut: half a session value would not be recognised any more.
+        end = i + len(needle)
+        before, after = redact(text[max(0, i - around - 500): i]), redact(text[end: end + around + 500])
+        return redact(" ".join((before[-around:] + needle + after[:around]).split()))[:400]
 
     @classmethod
     def from_result(cls, r: Mapping) -> "Resp":

@@ -118,6 +118,15 @@ def test_a_command_that_uses_too_much_is_stopped(work, command, why):
 
 
 @linux
+def test_many_commands_cannot_fill_the_disk_together(work, monkeypatch):
+    monkeypatch.setattr(sec, "MAX_WORK", 30 << 20)
+    write = "for i in $(seq 40); do head -c 1000000 /dev/zero > f$RANDOM$i; sleep .05; done"
+    assert "/work is full" in sec.run_sandboxed(work, write, timeout=25)["limit"]
+    assert "/work is full" in sec.run_sandboxed(work, write, timeout=25)["limit"] and sec._disk(work)[0] < 50 << 20
+    assert sec.run_sandboxed(work, "rm f*; sleep .5")["exit_code"] == 0 and sec.run_sandboxed(work, "echo a > b; sleep .5")["exit_code"] == 0
+
+
+@linux
 def test_one_file_and_one_process_are_limited(work):
     sec.run_sandboxed(work, "head -c 300000000 /dev/zero > x")
     assert (work / "x").stat().st_size == sec.MAX_FILE
