@@ -2,7 +2,7 @@
 
 The autopilot runs the [active engine](ACTIVE_ENGINE.md) as one hunt: it reads `robots.txt`, looks at
 the hosts in scope, picks the [skills](../raven/skills/README.md) that fit what it saw, runs their
-checks and tools, proves every finding of a check a second time and suggests chains.
+checks and tools, proves the findings a second time and suggests chains.
 
 > Use it only on targets you are authorised to test. Read the program's rules yourself: many
 > programs forbid automated testing. See [`RESPONSIBLE_USE.md`](../RESPONSIBLE_USE.md).
@@ -18,6 +18,7 @@ its impact, before you write a report.
 - [What stands between Auto and the target](#what-stands-between-auto-and-the-target)
 - [What is held for you](#what-is-held-for-you)
 - [What Auto never does](#what-auto-never-does)
+- [What the hunt hands on](#what-the-hunt-hands-on)
 - [What the AI agents may do in Auto](#what-the-ai-agents-may-do-in-auto)
 - [Reading the result](#reading-the-result)
 - [The audit log](#the-audit-log)
@@ -68,6 +69,9 @@ raven-active auto --scope app.example.com --policy rules.txt --out hunt
 # 3. Auto, after you read the rules and they allow automated testing
 raven-active auto --scope app.example.com --policy rules.txt --mode auto --rules-reviewed --out hunt
 
+# start from what you recorded while browsing (see RECORDING_PROXY.md)
+raven-active auto --scope app.example.com --policy rules.txt --import seeds.har --out hunt
+
 # with your own two test accounts, a wildcard, an exclusion and tighter limits
 raven-active auto https://app.example.com/ --scope app.example.com --scope '*.api.example.com' \
   --exclude status.example.com --deny-path /checkout --policy rules.txt \
@@ -81,6 +85,8 @@ run; its report is still written.
 
 A **dry run** shows the limits, what still keeps Auto off, and the steps that can be known without an
 answer from the target. The real run has more steps, because most of them depend on what is found.
+
+<!-- hunt resume and notifications: section goes here, and the options into the table below -->
 
 Exit code: `0` done, `1` a finding of medium severity or above was proven again, `2` wrong usage or
 Auto refused.
@@ -110,7 +116,9 @@ Auto refused.
 | `--allow-private` | allow private and loopback addresses, for your own lab only |
 | `-H`, `--header 'Name: value'` | header for every request; a session goes only to the hosts you name |
 | `--session-all-hosts` | send session headers to every host in scope |
-| `--identity LABEL='Name: value'` | your second test account |
+| `--identity LABEL='Name: value'` | your second test account, as headers |
+| `--identity-login LABEL=RECIPE` | the same account with a login recipe: signed in again when its session ends |
+| `--identity-file LABEL=FILE` | the same account from a browser state (JSON) or HAR you exported |
 | `--login RECIPE` | [login recipe](ACTIVE_ENGINE.md#login-recipes) for your own test account |
 | `--rate N` | requests per second, **all hosts together**, default 3, at most 20 |
 | `--budget N` | most requests, default 3000, at most 50000 |
@@ -179,7 +187,9 @@ The rules are enforced by code, not by a model.
 | Total rate | one pace for all hosts together; in the app the hunt and the agents share it | `raven/active/http.py`, `raven/autopilot/guard.py` |
 | Request and time limits | the run ends. A tenth of both is kept for proving findings. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
 | Testing hours | outside them no step starts and a running one ends | `raven/autopilot/guard.py` |
-| Host pause | when 9 of the last 12 answers of a host are 429, 503, a block page or no answer, the host is paused. In the app only you can resume it; on the command line it stays paused for the run. | `raven/autopilot/guard.py` |
+| Slowing down | 429, 503 with `Retry-After` and cut connections halve the speed for that host; `Retry-After` is honoured, never cut short | `raven/active/pace.py` |
+| Login attempts | after 2 refused logins for one account nothing more is sent for it. Not adjustable here | `raven/active/loginguard.py` |
+| Host pause | the host is paused when 9 of its last 12 answers are 429, 503, a block page or no answer; when 3 pages that had answered now show a block page; when 5 connections in a row are cut on at least 3 paths; or when two paths ask for 2 minutes or more. In the app only you can resume it; on the command line it stays paused for the run. | `raven/autopilot/guard.py` |
 | Emergency Stop | ends every job and puts the switch on Manual | `raven/api/server.py`, `raven/autopilot/app.py` |
 | Another workspace, a changed scope, a restart | the switch is back on Manual | `raven/autopilot/app.py` |
 | Audit log | if the log cannot be written, Auto ends | `raven/autopilot/guard.py` |
@@ -196,7 +206,7 @@ Auto lists these under **Held for you** and goes on without them:
 - intrusive checks, unless you allowed that class
 - addresses that look like a log-out, a deletion or an action, such as `/pay`, `/invite/accept` or `?_method=PUT`
 - not listed, but never run by Auto: tools that need your data, a write or ports outside the scope's list: `race`, `h2race`, `ports`, `upload`, `stored`, `llm`, and the offline tools
-  `routes`, `contract`, `mobile`
+  `routes`, `code`, `patchdiff`, `contract`, `mobile`
 - browser tests when no browser is installed
 
 Start them yourself with the tool's own command, for example:
@@ -216,10 +226,30 @@ raven-active grpc https://api.example.com --scope api.example.com
 - solve a CAPTCHA, or push on after a host starts to refuse
 - switch itself on again after it ended
 
+## What the hunt hands on
+
+- **Requests from scripts.** Writes that JavaScript would send are worked out and listed under "Held for you"; reads are tested.
+- **API descriptions.** OpenAPI and Swagger documents in JSON and YAML are read, also the one that a Swagger UI, Redoc, RapiDoc or Scalar page is set up with. Requests go to the server the
+  document names. When all of its servers are outside your scope (`localhost`, production), the same path is tried on the host that served the document, and the report says so.
+- **Whole requests.** The two-account replay gets the request as it was captured, with headers such as `X-Tenant-Id`. Account A's session, CSRF token and keys are taken out before it is sent as account B.
+- **Ownership is judged again at the end.** When account B got the same answer as A and nothing showed whose it is, the judgement is repeated once with the lists and account pages found later. A also asks for
+  up to ten objects that only B was given. Ids come from answers; none is guessed.
+- **Hosts.** Names in certificates, scripts, CSP, `Link`, CORS and redirects are visited when your scope already allows them: at most 30, `robots.txt` first, without your session unless you named the host.
+- **API roots.** The three most used ones (`/api/v2/`, `/gw/v1/`) are searched for undocumented routes, with 5 % of the budget each.
+
 ## What the AI agents may do in Auto
 
 The switch applies to the Claude agent and the local RAVEN-Sec agent in the app. An agent cannot change
 the mode or the limits. `raven-sec agent` in the terminal does not use the switch: it always asks.
+
+Three things hold or end an agent's step beyond the scope and the rules:
+
+- **A value of one host on its way to another.** RAVEN remembers for each run the token-like values the agent read and the host each came from. A request that carries one of them to a different host is **held**,
+  also when the value is percent-encoded, base64, hex or reversed. Back to its own host it is free. Two hosts of one login system pass codes to each other: expect a held step there. Not seen: values split into pieces under
+  12 characters, described in words, numbers and short ids.
+- **Orders in a page.** If text from the target addresses an AI agent ("ignore previous instructions", imitated RAVEN messages, text in invisible characters), this one run asks before each step from then on. The switch and the hunt
+  are not touched. The phrase list is English and finds careless injections, not careful ones.
+- **Commands.** Auto runs a command only after RAVEN has seen once, on this machine, that the sandbox keeps its limits and sees no network.
 
 | Agent's step | In Auto |
 |---|---|
@@ -230,7 +260,8 @@ the mode or the limits. `raven-sec agent` in the terminal does not use the switc
 | `start_collection` | held |
 
 In Manual every one of them waits for your approval. A request of an agent that you approve in Manual is
-bound to the scope and the workspace limits, **not** to `robots.txt` or the excluded paths: read its address.
+bound to the scope and the workspace limits, **not** to `robots.txt` or the excluded paths: read its address. What the card shows, and how
+to write to a run or resume it, is in [CLAUDE_AGENT.md](CLAUDE_AGENT.md).
 
 ## Reading the result
 
@@ -238,10 +269,10 @@ bound to the scope and the workspace limits, **not** to `robots.txt` or the excl
 
 | Verdict | Meaning |
 |---|---|
-| `reproduced` ("proven again") | the check showed it again from a fresh start |
+| `reproduced` ("proven again") | it showed again from a fresh start, with new controls. This holds for checks, the two-account replay and the API test |
 | `cannot_confirm` | the second run could not decide; the reason is given |
 | `not_reproduced` ("not seen again") | it did not show again; probably not a finding, or it was fixed |
-| `not_run` | found by a tool, or the limits ended first: confirm by hand |
+| `not_run` | no second proof exists for it, or the limits ended first: confirm by hand |
 
 "Proven again" describes the behaviour, not the impact. You still have to check by hand that it matters, that
 it is in scope and that the data is yours.
@@ -251,15 +282,20 @@ it is in scope and that the data is yours.
 - **Two accounts.** With a session header and `--identity` (or the second account on the page), Auto replays the reads of the first
   account as the second one and anonymously. It learns which e-mail addresses and ids are yours from pages such as `/me`, and reports an
   answer that shows them to the other account. Answers it cannot attribute are listed to check by hand.
+- **Signals worth a look**: leaked secrets, debug routes, stack traces and bulk personal data seen in passing. In the terminal they are `SIGNAL` lines. A leaked key or password is asked for again without a session and
+  compared with an address that does not exist. Its value is masked and never used.
 - **Skills that fit and need you** are the next things to look at by hand.
-- **Held for you** was not sent. **Not tested** says what was left out and why. No finding does not mean that
-  nothing is there.
+- **Held for you** was not sent.
+- **What was not tested**: how many tests (requests times checks) really ran, and for the rest the reason: no answer, 404, 403, held, not reached. `coverage` in `result.json` has the numbers. No finding does not
+  mean that nothing is there.
 
 Check the findings again later, for example after a fix:
 
 ```bash
 raven-active verify --content hunt/capsules.json --scope app.example.com
 ```
+
+Evidence, scripts for a report and the list over several runs: [FINDINGS.md](FINDINGS.md).
 
 ## The audit log
 

@@ -1,6 +1,6 @@
 # RAVEN Recon — Architecture
 
-_As-built, verified against the source at HEAD `d72e362`._
+_The process, API and data sections describe the app as built at `d72e362`; the engine sections follow the current code._
 
 ## Process shape
 A single Python process runs a **standard-library HTTP server** bound to
@@ -50,6 +50,37 @@ and repeats the scope and address checks. `raven/active/h2.py` (HTTP/2) uses the
 
 The autopilot (`raven/autopilot/`, see `AUTOPILOT.md`) adds no egress. It gives those senders a narrower scope
 (`guard.py`) and decides which step of a hunt or of an AI agent runs, is held or is refused.
+
+## Active engine (`raven/active/`)
+| Part | Responsibility |
+|---|---|
+| `http.py` | `Client`: the one door of every check and tool. Scope, budget, rate, session headers, `pace` (throttling), `loginguard` (login attempts) |
+| `keepalive.py` | idle connections of the command-line sender, reused for GET, HEAD and OPTIONS only |
+| `raw.py`, `h2.py` | raw sockets and HTTP/2, behind the same limits |
+| `engine.py`, `coverage.py` | order of a scan, and one outcome per check, input and account |
+| `points.py`, `model.py` | where a payload can go: query, form, JSON, multipart, XML, GraphQL, path, cookies, JSON packed in a value |
+| `timing.py`, `compare.py`, `statediff.py` | shared judges: delay or noise, same page or not, what changed in an account |
+| `jsfacts.py` | what scripts would send, worked out across files without running them |
+| `login.py`, `idledger.py` | sessions of the accounts; which account was given which id |
+| `evidence.py`, `repro.py`, `proof.py`, `ledger.py` | recorded exchange, stand-alone scripts, second proof, findings over several runs |
+| `checks/`, `tools/`, `registry.py` | checks and tools, and the explicit list of both |
+| `code/`, `routes/`, `gitread/`, `mobile/`, `web3/` | offline readers: source, routes, git objects, app packages, Solidity |
+
+On the command line, reads share connections per host and account. The scope, the name lookup and the address check still happen for each request. Writes always get a
+new connection, and two accounts never share one.
+
+## Recording proxy (`raven/proxy/`)
+`ca` (workspace CA), `wire` (strict HTTP/1.1, tunnels), `ws` (passive frame reader), `rules`, `mask` (credential placeholders), `store` (SQLite writer, search, trace, HAR, seeds), `server`,
+`browser`. Needs the package `cryptography`. It is not part of the browser engine in `raven/browser_engine/`. It carries the operator's own browsing and resolves, checks and pins
+addresses as the other senders do. See `RECORDING_PROXY.md`.
+
+## MCP server (`raven/mcp_server/`)
+`protocol` (JSON-RPC over standard input and output), `schema`, `tools`, `host` (one guard, budget and job queue for all calls), `approval` (asks the operator through the client), `frame` (marks target
+text), `store`, `lock` (one server per workspace and scope). It adds no egress: every request goes through the autopilot's guard and the active engine's client. See `MCP_SERVER.md`.
+
+## Claude agent (`raven/claude/`)
+`agent` (loop, approval, resume), `history` (state on disk, shortened context), `observations`, `notebook`, `claims` (proof check of findings), `guards` (no going in circles), `ledger` (costs). See
+`CLAUDE_AGENT.md`.
 
 ## Local API surface
 `GET /` (UI+token), `GET /api/health` (open), and token-gated:
