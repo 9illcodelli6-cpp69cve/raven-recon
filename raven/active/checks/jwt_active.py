@@ -18,7 +18,9 @@ How false positives are kept out
 Cost: gate 4 requests (1 or 2 when the token does not matter), then at most: alg_none 5,
 signature 2, weak_secret 3, kid_path 5, expired 2, key_confusion 5 (+5 per origin for the key
 set), embedded_jwk 3. Some need an HMAC token and some an RSA one, so a route costs at most 26
-(7 to 16 in practice). Only the first ``MAX_ROUTES`` routes per origin and token are tested.
+(7 to 16 in practice). Only the first ``MAX_ROUTES`` routes per origin and token are tested, and one more in each of
+the next ``MAX_AREAS`` folders of the site root: ``/media`` and ``/print`` are often other services behind one
+gateway, each with its own code that reads the token.
 When a test cannot start (public page, ended session, changing page, no key set ...) the report says why.
 
 Key set: two usual paths, else the ``jwks_uri`` of the discovery document on the tested origin (also below the
@@ -53,6 +55,7 @@ from ..registry import register
 
 MAX_TOKENS = 2          # different JWTs looked at per request
 MAX_ROUTES = 3          # routes fully tested per origin and token
+MAX_AREAS = 6           # first folders with one route of their own beyond that
 MAX_TRIES = 15          # routes on which the gate is tried per origin and token
 EXPIRY_LEEWAY = 300
 JWKS_PATHS = ("/.well-known/jwks.json", "/jwks.json")
@@ -211,10 +214,15 @@ def _why(ctx, req: Req, reason: str) -> None:
 
 
 def _open_gate(ctx, req: Req, full: Req, token: str, jwt: DecodedJwt, where: str) -> Optional[Gate]:
-    state, group = _state(ctx), (_origin(req.url), token)
-    if state.tries[group] >= MAX_TRIES or state.routes[group] >= MAX_ROUTES:
-        return None             # enough routes were tested, or enough notes written
-    state.tries[group] += 1
+    state, group, path = _state(ctx), (_origin(req.url), token), urlsplit(req.url).path
+    area = (*group, path.split("/")[1]) if path.count("/") > 1 else group
+    with state.lock:
+        if state.tries[group] >= MAX_TRIES or state.routes[group] >= MAX_ROUTES:
+            extra = sum(k[:2] == group and len(k) > 2 for k in state.tries)
+            if area == group or state.routes[area] or state.tries[area] >= MAX_ROUTES or not state.tries[area] and extra >= MAX_ROUTES + MAX_AREAS:
+                return None     # enough routes were tested, or enough notes written
+        for key in {group, area}:
+            state.tries[key] += 1
     learned = ctx.baseline(req)
     if learned is None or not learned.stable_status:
         return _why(ctx, req, "the status of the page changes by itself")
@@ -235,7 +243,9 @@ def _open_gate(ctx, req: Req, full: Req, token: str, jwt: DecodedJwt, where: str
                     "text that is no token at all gets the same answer, so nothing reads the token here")
     if is_expired(jwt) and _shape(learned.samples[0]) and _shape(learned.samples[0]) == _shape(gate.last):
         return _why(ctx, req, ended)        # the same error object with another code: the expired token was refused too
-    state.routes[group] += 1
+    with state.lock:
+        for key in {group, area}:
+            state.routes[key] += 1
     if jwt.segments[2]:
         head = f"{jwt.segments[0]}.{jwt.segments[1]}."
         gate.damaged = gate.accepts(head + damaged_signature(jwt.segments[2]))

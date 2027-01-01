@@ -6,7 +6,7 @@ import time
 import pytest
 
 from raven.active import coverage, engine, registry
-from raven.active.coverage import ANY, HOST, NOTHING, REQUEST, Coverage, Mark, Place
+from raven.active.coverage import ANY, HOST, NOTHING, PROVEN, REQUEST, Coverage, Mark, Place
 from raven.active.engine import Scanner, ScanOptions, request_key, stages
 from raven.active.http import Client, Req
 from raven.active.model import Check, CheckInfo
@@ -380,3 +380,44 @@ def test_cli_coverage_file(use, tmp_path, capsys):
     assert main(args) == 2 and path.read_text() == "{}"
     assert main([*args[:-3], "--retest", args[-1]]) == 2 and "--retest needs --coverage" in capsys.readouterr().err
     assert Mark("clean") == ("clean", "", "", "", "")
+
+
+def test_what_is_proven_is_not_measured_again(use):
+    """A delay test costs half a minute of waiting. Where a check of the same kind has confirmed the flaw it says nothing new."""
+    measured = []
+
+    def prove(confidence):
+        def run(self, ctx, point, baseline):
+            if point.name == "a":
+                yield self.finding(url=point.request.url, point=point, confidence=confidence, evidence="x")
+        return run
+
+    def timed(self, ctx, point, baseline):
+        measured.append((self.info.id, point.name))
+        return ()
+
+    for confidence, expected in (("confirmed", [("t.time", "b"), ("u.time", "a"), ("u.time", "b")]),
+                                 ("firm", [("t.time", "a"), ("t.time", "b"), ("u.time", "a"), ("u.time", "b")])):
+        measured.clear()
+        use(check("t.echo", prove(confidence)), check("t.time", timed, exclusive=True), check("u.time", timed, exclusive=True))
+        report = scan(offline(), ["http://in.test/p?a=1&b=2"])
+        assert sorted(measured) == expected
+        rows = {(c, w.point): m for c, w, m in report.coverage.rows()}
+        if confidence == "confirmed":
+            assert (rows["t.time", "query:a"].outcome, rows["t.time", "query:a"].reason) == ("not_run", PROVEN + "t.echo")
+            assert not any("already confirmed" in line for line in report.skipped)
+
+
+def test_a_callback_that_came_during_the_scan_spares_the_measurement(use):
+    class Server(Oob):
+        def poll(self):
+            return [Interaction(t, "dns") for t, h in self.handles.items() if h.finding and h.finding.param == "a"]
+    measured = []
+
+    def blind(self, ctx, point, baseline):
+        handle = ctx.oob.new()
+        handle.finding = self.finding(url=point.request.url, evidence="e", confidence="tentative", point=point)
+        return ()
+    use(check("t.oob", blind, needs_oob=True), check("t.time", lambda self, ctx, point, baseline: measured.append(point.name) or (), exclusive=True))
+    report = scan(offline(oob=Server("oob.test")), ["http://in.test/p?a=1&b=1"])
+    assert measured == ["b"] and [(f.param, f.confidence) for f in report.findings] == [("a", "confirmed")]

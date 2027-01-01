@@ -249,3 +249,15 @@ def test_group_that_drops_the_connection_is_noted_and_skipped():
         out = mine(s, Req(lab.url("/x")), ["boom", *FILLER, "q"])
     assert set(rows(out)) == {"q"} and not out["stopped"]
     assert out["untested"] > 0 and "no answer" in out["notes"][0]
+
+
+def test_a_one_time_code_in_the_redirect_is_no_answer_to_the_parameter():
+    """An authorization endpoint gives a new code each time: without a parameter too."""
+    import secrets
+
+    def authorize(r):
+        where = "/admin" if "debug" in r.query else "/partners/callback"
+        return 302, {"Location": f"{where}?code={secrets.token_urlsafe(18)}&state=s1"}, ""
+    out, lab = run(authorize)
+    assert rows(out) == {"debug": {"location"}}
+    assert rows(run(lambda r: (302, {"Location": f"/done/{secrets.token_urlsafe(18)}"}, ""))[0]) == {}

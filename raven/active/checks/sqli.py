@@ -41,6 +41,7 @@ from urllib.parse import quote, quote_plus, urlsplit
 
 from ...analyzers.error_leak import scan_errors
 from ..compare import MAX_COMPARE, Baseline, lines as _lines, normalise
+from ..evidence import writes
 from ..http import Req, Resp
 from ..model import Check, CheckInfo
 from ..registry import register
@@ -69,7 +70,7 @@ def may_widen(req: Req) -> bool:
     """Whether a payload may match more records than the original value: only where the request just reads."""
     path = urlsplit(req.url).path
     return not _WRITES.search(path) and (
-        not req.state_changing or (req.method == "POST" and bool(_READS.search(path))))
+        not req.state_changing or (req.method == "POST" and (bool(_READS.search(path)) or not writes(req))))     # a GraphQL query
 
 
 # ── comparing pages (also used by nosqli) ────────────────────────────────────

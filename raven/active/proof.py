@@ -17,8 +17,8 @@ fresh baseline and the check's own random markers and controls:
 * ``cannot_confirm``  anything else, with the reason: login page, refusal, rate limit, changed answer,
   no answer, missing session, risk class not allowed, some rounds only, a blind check without callback.
 
-Requests per round: 2 for the baseline, what the check sends (1 to 25 for most, about 100 for
-``exposure.files``, never more than ``MAX_ROUND`` through the client plus the check's own raw
+Requests per round: 2 for the baseline, what the check sends (1 to 25 for most; a check that asks a host for a
+list of paths asks for the one of the finding only), never more than ``MAX_ROUND`` through the client plus the check's own raw
 requests, at most 23), 1 to see that the endpoint still answers.
 
 A finding made by a tool (authz, apitest, graphql ...) has no check to run again. Its capsule holds the
@@ -482,8 +482,9 @@ def _callbacks(session, mine: dict, wait: float) -> list:
 def _round(session, cap: dict, check, req: Req) -> tuple:
     """``(row, finding)``. ``row["problem"]`` says why silence in this round proves nothing."""
     client, notes = _Fresh(session.client), []
-    ctx = replace(session, client=client, log=notes.append, notes=[], partial=None, _baselines=OrderedDict(), _lock=threading.Lock())
     before, scope, info = session.client.sent, cap["scope"], check.info
+    ctx = replace(session, client=client, log=notes.append, notes=[], partial=None, _baselines=OrderedDict(), _lock=threading.Lock(),
+                  only_path=urlsplit(cap["url"]).path if scope == "host" else "")
     calm = info.id.startswith(_REFUSAL_IS_NORMAL)
     row = {"level": "", "problem": "", "evidence": "", "request": None, "response": None}
     shown: list = []

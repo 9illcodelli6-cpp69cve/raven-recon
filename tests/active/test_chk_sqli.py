@@ -588,3 +588,35 @@ def test_probes_of_a_writing_request_stay_with_its_record(path, method):
         sent = [r.query["v"] for r in lab.hits]
         assert len(sent) > 5 and not any("%" in v for v in sent)
         assert all(re.match(rf"(?:\(CASE WHEN .* THEN )?{value}(?!\d)", v) for v in sent), sent
+
+
+# ── a GraphQL query is sent with POST and still only reads ───────────────────
+
+def gql(sql, args=lambda s: ()):
+    def route(r):
+        doc = r.json
+        term = str((doc.get("variables") or {}).get("s", ""))
+        try:
+            rows = run(sql.replace("{}", term), args(term))
+        except sqlite3.Error:
+            return 200, {"Content-Type": "application/json"}, '{"errors":[{"message":"internal error"}]}'
+        return 200, {"Content-Type": "application/json"}, json.dumps({"data": {"people": [{"id": r[0], "name": r[1]} for r in rows]}})
+    return route
+
+
+def graphql_scan(route, operation="query"):
+    lab = Lab({"/graphql": route})
+    body = json.dumps({"query": operation + "($s:String){people(search:$s){id name}}", "variables": {"s": "li"}})
+    with lab.session(allow=("safe", "state_changing")) as s:
+        return run_check(s, sqli.SqlBoolean(), Req(lab.url("/graphql"), "POST", {"Content-Type": "application/json"}, body)), lab
+
+
+def test_boolean_finds_an_argument_of_a_graphql_query():
+    found, _ = graphql_scan(gql("select * from t where score > 5 and name like '%{}%'"))
+    assert [(f.confidence, f.param, f.detail["context"]) for f in found] == [("confirmed", found[0].param, "LIKE pattern")]
+    assert graphql_scan(gql("select * from t where score > 5 and name like '%'||?||'%'", lambda s: (s,)))[0] == []
+
+
+def test_a_graphql_mutation_gets_no_wildcard():
+    found, lab = graphql_scan(gql("select * from t where score > 5 and name like '%{}%'"), "mutation")
+    assert found == [] and not any("%" in str(h.json["variables"]) for h in lab.hits)

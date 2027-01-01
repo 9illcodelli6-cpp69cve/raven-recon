@@ -1012,7 +1012,8 @@ class _Crawler:
         for call in self.writes:
             self.list_write(call)
         res = self.res
-        good = [u for u, ok in self.visited.items() if ok and u not in self.probes]
+        # One request stands for all of its shape: rather one with a value of the site than one with a made-up value.
+        good = sorted((u for u, ok in self.visited.items() if ok and u not in self.probes), key=self.sampled.__contains__)
         open_ = [u for u in self.depth if u not in self.visited and u not in self.dangerous
                  and self.failures[origin_of(u)] < 3]
         seen = set()

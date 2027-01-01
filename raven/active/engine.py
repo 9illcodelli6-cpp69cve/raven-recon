@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from ..analysis import family
 from . import registry
-from .coverage import ANY, CELL, CRASH, HOST, REQUEST, SILENT, Cell, Coverage, Normal, Place, place
+from .coverage import ANY, CELL, CRASH, HOST, PROVEN, REQUEST, SILENT, Cell, Coverage, Normal, Place, place
 from .http import Req, Resp, StopScan, is_credential
 from .model import RISKS, SEVERITIES, Check, Finding, body_shape, insertion_points
 from .session import Session
@@ -101,6 +101,11 @@ def _closed_is_normal() -> tuple:
     """Checks to which a healthy endpoint answers 401 or 403."""
     from .proof import _REFUSAL_IS_NORMAL
     return (*_REFUSAL_IS_NORMAL, "exposure.")
+
+
+def _kind(check_id: str) -> str:
+    """``sqli`` of ``sqli.time``: checks that look for the same flaw with other means."""
+    return check_id.partition(".")[0]
 
 
 def group_signal(rows: dict, row: dict) -> None:
@@ -216,6 +221,7 @@ class Scanner:
         self._lock = threading.Lock()
         self._stopped = ""
         self._coverage = Coverage()
+        self._proven: dict = {}                 # (kind of check, place) -> the check that confirmed it there
         self._tokens: dict = {}                 # out-of-band token -> (check id, place) that sent it
         self._seen: set = set()                 # (origin, kind, name) of cookies and headers met so far
         self._silent: list = []
@@ -239,6 +245,8 @@ class Scanner:
                 found = True
                 with self._lock:
                     self._findings.append(finding)
+                if finding.confidence == "confirmed":
+                    self._proven.setdefault((_kind(info.id), where), info.id)
                 self._log(f"[{finding.severity}/{finding.confidence}] {finding.title} {finding.url}")
             outcome, reason = ("found", "") if found else cell.judge(info.scope, info.id.startswith(_closed_is_normal()))
         except StopScan as exc:
@@ -377,6 +385,10 @@ class Scanner:
                     continue                    # stopped meanwhile, or the target fell silent
                 point, where = self._where(unit)
                 for check in checks:
+                    if alone and (by := self._proven.get((_kind(check.info.id), where))):
+                        # A measurement takes half a minute of waiting here and would only say the same again.
+                        self._coverage.set(check.info.id, where, "not_run", PROVEN + by)
+                        continue
                     call = (check.run_host, t.req.url) if t.host else (check.run_request, t.req, t.base) if point is None \
                         else (check.run_point, point, t.base)
                     submit(self._guard, check, where, t.normal, *call)
@@ -502,11 +514,13 @@ class Scanner:
         try:
             *parallel, exclusive = stages(checks)
             for order, alone in ((parallel, False), ([exclusive], True)):
+                if exclusive and alone:
+                    self._collect_oob(0)        # what a callback has proved by now needs no measurement
                 later: list = []
                 self._later.append(later)
                 self._work(self._units(ready, hosts, order), submit, drain, alone, later)
                 self._work(iter(later), submit, drain, alone)
-            self._collect_oob()
+            self._collect_oob(opt.oob_wait)
         except KeyboardInterrupt:
             ses.client.stop.set()
             self._stopped = "interrupted"
@@ -549,11 +563,11 @@ class Scanner:
         for check, where in [(c, w) for c, w, m in cov.rows() if c in blind and m.outcome == "clean"] if blind else ():
             cov.set(check, where, "cut", "the scan ended before its callbacks could arrive")
 
-    def _collect_oob(self) -> None:
+    def _collect_oob(self, wait: float) -> None:
         oob = self.session.oob
         if not oob.enabled or not oob.handles:
             return
-        deadline = time.monotonic() + self.options.oob_wait
+        deadline = time.monotonic() + wait
         while True:
             for hit in oob.poll():
                 handle = oob.handles.get(hit.token)
@@ -566,8 +580,9 @@ class Scanner:
                 with self._lock:
                     if f not in self._findings:
                         self._findings.append(f)
-                if handle.token in self._tokens:
-                    self._coverage.set(*self._tokens[handle.token], "found")
+                if at := self._tokens.get(handle.token):
+                    self._coverage.set(*at, "found")
+                    self._proven.setdefault((_kind(at[0]), at[1]), at[0])
             left = deadline - time.monotonic()
             if left <= 0 or self.session.client.stop.wait(min(left, 2.0)):
                 return

@@ -286,3 +286,14 @@ def test_tool_contract():
     text = "\n".join(out.lines)
     assert lab.base in text and "page limit reached (10)" in text and "other.example" in text and len(out.lines) < 40
     assert all(isinstance(r, dict) for r in out.data["requests"]) and isinstance(Req(lab.url("/")), Req)
+
+
+def test_a_value_of_the_site_stands_for_a_made_up_one():
+    """/items/1 is a guess from the script and answers too; the request that gets tested is the one the site links."""
+    lab = Lab({"/": lambda r: (200, {"Content-Type": "text/html"}, "<script>fetch('/items/' + id)</script><a href=/list>l</a>"),
+               "/list": lambda r: (200, {"Content-Type": "text/html"}, "<a href=/items/7731>mine</a>"),
+               "/items/*": lambda r: (200, {"Content-Type": "text/html"}, f"<p>{r.path}</p>")})
+    with lab.session() as s:
+        res = crawl(s, [lab.url("/")])
+    assert lab.url("/items/1") in res.sampled
+    assert [p for p in req_paths(lab, res) if p.startswith("/items/")] == ["/items/7731"]

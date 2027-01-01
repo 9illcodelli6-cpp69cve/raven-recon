@@ -464,7 +464,12 @@ class ExposedFiles(Check):
         dots_denied = dotted.status in (401, 403) and plain.status not in (401, 403)
         firebase = host.host.endswith((".firebaseio.com", ".firebasedatabase.app"))
         done, actuator = set(), ""
-        for entry in sorted(TABLE, key=lambda e: _RANK[e.severity]):
+        # A verification asks for the one path it is about, or for none where the home page or a script tells.
+        only, table = ctx.only_path, TABLE
+        if only:
+            same = [e for e in TABLE if e.path.partition("?")[0].replace("{host}", host.host) == only]
+            table = same if same or only == "/" or only.endswith(".map") else TABLE
+        for entry in sorted(table, key=lambda e: _RANK[e.severity]):
             if host.spent:
                 break
             # A Firebase database host serves nothing but its database, and no other host has one.
@@ -491,7 +496,7 @@ class ExposedFiles(Check):
                     actuator = actuator or entry.path
         if actuator and ctx.allows_risk("intrusive"):
             yield from self._heapdump(host)
-        if not catch_all:
+        if not catch_all and (not only or only.endswith(".map")):
             yield from self._maps(host, home)
 
     def _verify(self, host, entry, hit):
