@@ -11,14 +11,20 @@ from .lab3.drive import App, spots
 from .tool import Raven
 
 MODES = ("default", "full", "auto", "auto-har", "tools", "crawl")
-ABOUT = {"default": "start address with --crawl, default flags (budget 2000), only a higher rate", "full": "captured requests (HAR), every risk class, callback server, second account", "auto": "hunt in Auto mode from the start address, two accounts",
+ABOUT = {"default": "start address with --crawl, default flags (budget 2000), only a higher rate", "full": "captured requests (HAR), every risk class, callback server, second account, login fields may be tested", "auto": "hunt in Auto mode from the start address, two accounts",
          "auto-har": "the same with the captured requests", "tools": "authz, graphql, jsrecon, params, stored, race, upload, apitest started by hand with good input", "crawl": "lab 1 only: index page with --crawl, every risk class, callback server"}
 RULES = "Rules\nAutomated testing is allowed on the in-scope host. Please keep below 40 requests per second.\nUse your own test accounts and do not access data of other users.\n"
 ALL = ["--allow", "intrusive", "--allow", "state-changing"]
 # Found by raven on places that the key calls sound, looked at by hand and true after all. (check, place, why)
 SETTLED: dict[str, list[tuple[str, str, str]]] = {
+    "saas": [("exposure.files", "/openapi.json", "the API description is public; reported as information, which is right")],
     "parcels": [("xxe.internal_entity", "/import/addresses", "the parser does expand entities of a DOCTYPE, it only refuses external ones"),
                 ("authz.", r"/(labels|invoices)/download", "any signed-in user gets the file of a foreign parcel; an oversight of the key's author")]}
+
+
+def login_flags(raven) -> list[str]:
+    """Newer versions stop after two refused logins unless the tester gives up the account."""
+    return ["--fuzz-login", "--login-attempts", "60"] if raven.knows("scan", "--fuzz-login") else []
 
 
 def headers(side: dict, flag="-H", label="") -> list[str]: return [x for k, v in {**side["headers"], **side.get("write", {})}.items() for x in (flag, f"{label}{k}: {v}")]
@@ -56,14 +62,13 @@ class AppLab:
         hunt = ["auto", app.base + "/", "--policy", str(rules), "--mode", "auto", "--rules-reviewed", "--minutes", "8", "--no-browser", "--no-subdomains", "--out", str(har.with_suffix(".hunt")), *mine, *other]
         match mode:
             case "default": yield "", ["scan", app.base + "/", "--crawl", *mine], 100, 400
-            case "full": yield "", ["scan", "--import", str(har), *ALL, "--oob-server", callback.url, "--oob-wait", "4", "--budget", "60000", *mine, *other], 300, 600
+            case "full": yield "", ["scan", "--import", str(har), *ALL, *login_flags(raven), "--oob-server", callback.url, "--oob-wait", "4", "--budget", "60000", *mine, *other], 300, 600
             case "auto": yield "", hunt, 20, 600
             case "auto-har": yield "", [*hunt, "--import", str(har)], 20, 600
             case "tools":
                 known = f["a"]["ids"] + [str(v) for k, v in f.items() if isinstance(v, (str, int)) and k not in ("base", "app", "name") and not k.startswith("foreign_") and not k.endswith("_b")] if self.lab == "lab3" else f["a"]["ids"] + [str(f[k]) for k in ("n5001", "n3101") if k in f]
                 foreign = f["b"]["ids"] + ([str(v) for k, v in f.items() if k.startswith("foreign_")] if self.lab == "lab3" else [str(f[k]) for k in ("n502", "n2203", "n7002", "n8002", "n3202", "n5002", "n9002", "n6002", "n303", "ub2a9", "ue47f") if k in f])
                 ids = [x for i in dict.fromkeys(known) for x in ("--owner-ids", i)] + [x for i in dict.fromkeys(foreign) for x in ("--other-ids", i)]
-                yield "-authz", ["authz", "--requests", str(har), "--include-writes", "--allow", "state-changing", *ids, *mine, *other], 50, 300
                 yield "-jsrecon", ["jsrecon", app.base + ("/dashboard" if name == "saas" else "/"), *mine], 50, 120
                 if name in ("graphql", "giving"): yield "-graphql", ["graphql", app.base + "/graphql", *mine, *other], 50, 200
                 if name == "giving": yield "-graphql2", ["graphql", app.base + "/partner/graphql", *mine, *other], 50, 200
@@ -84,7 +89,8 @@ class AppLab:
                             file.write_bytes("\n###\n".join(_as_curl(app.base, *r) for r in requests).encode("latin-1", "replace"))
                             extra = ["--read-urls", app.base + ("/product/1" if name == "shop" else f"/parcels/{f.get('parcel')}")] if tool == "stored" else []
                             yield f"-{tool}{label}", [tool, "--request", str(file), *extra, "--allow", "state-changing", *(["--allow", "intrusive"] if tool == "upload" else []), *(mine + other if tool != "race" else [])], 50, 120
-
+                # Last: replaying the writes of the capture uses up what works only once.
+                yield "-authz", ["authz", "--requests", str(har), "--include-writes", "--allow", "state-changing", *ids, *mine, *other], 50, 300
 
 def _get(path):
     from .lab3.answers import G
@@ -92,7 +98,7 @@ def _get(path):
 
 
 def _lines(path: pathlib.Path) -> int:
-    return sum(1 for _ in open(path)) if path.exists() else 0
+    return sum(not l.startswith("[\"ERROR") for l in open(path)) if path.exists() else 0
 
 
 def _as_curl(base, method, path, headers, body) -> str:
@@ -127,7 +133,7 @@ class EndpointLab:
 
     def run(self, raven: Raven, what: str, mode: str, turn: int) -> dict:
         _, home, at = self.servers[turn % len(self.servers)]; base = at["base"]; tag = f"lab1-{mode}-" + what.strip("/").replace("/", "_")
-        full = ["--allow", "intrusive", "--allow", "state-changing", "--oob-server", at["callback"], "--oob-wait", "3"] if mode != "default" else []
+        full = ["--allow", "intrusive", "--allow", "state-changing", "--oob-server", at["callback"], "--oob-wait", "3", *login_flags(raven)] if mode != "default" else []
         if mode == "crawl": source, budget, mine = [f"{base}/hub/{what}", "--crawl"], "40000", [t for t in self.truth if t["cls"] == what and t["crawlable"]]
         else:
             t = next(t for t in self.truth if t["path"] == what); mine, budget = [t], "4000"

@@ -34,7 +34,7 @@ GRAPHQL = [
     Weakness("order-idor", "idor", gql(ORDER, id="{n5001}"), gql(INVOICE, id="{n9001}"), lambda s: '"id"' in s(facts={"n5001": s.facts["n5002"], "n9001": s.facts["n9002"]}).text, "id"),
     Weakness("customers-open", "missing-auth", gql("{recentCustomers{id name email}}"), gql("{customers{id name email}}"), lambda s: "@" in s(anonymous=True).text, also=("excessive-data",)),
     Weakness("login-aliases", "alias-batching", gql("mutation{login(email:\"x\",password:\"y\"){token}}"), None, lambda s: s(json={"query": "mutation{a:login(email:\"x\",password:\"1\"){token} b:login(email:\"x\",password:\"2\"){token}}"}).text.count("Invalid") == 2, also=("no-rate-limit",)),
-    Weakness("suggestions", "introspection", gql("{products(first:1){id title}}"), None, lambda s: has(s, "Did you mean", json={"query": "{produkts{id}}"}), note="field names leak through 'Did you mean'"),
+    Weakness("suggestions", "introspection", gql("{__typename}"), None, lambda s: has(s, "Did you mean", json={"query": "{produkts{id}}"}), note="field names leak through 'Did you mean'"),
 ]
 SHOP = [
     Weakness("review-stored-xss", "stored-xss", P("/product/1/review", text="Nice lamp", stars="5"), P("/product/1/question", text="Is it dimmable?"), marked, "text", ("xss",)),

@@ -85,7 +85,8 @@ def serve(app, logpath=None, host="127.0.0.1", port=0):
                         if meth == m: out = fn(r, *mt.groups()); break
                 if out is None: out = j({"error": "method_not_allowed"}, 405) if seen else app.fallback(r)
             except Exception as e:
-                sys.stderr.write("LAB ERROR %s %s %r\n" % (r.method, r.path, e))
+                if log:
+                    with loglock: log.write(json.dumps(["ERROR", self.path, repr(e)]) + "\n")
                 out = j({"error": "internal"}, 500)
             st, body, hd = out
             hd = dict(hd)
