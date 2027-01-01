@@ -30,7 +30,7 @@ an odd quote and, for MySQL, two strings side by side are used, all behind the w
 
 ``sqli.login`` is for sign-in forms that answer everything wrong, errors included, with the same page. It adds an empty row
 (``UNION SELECT NULL,NULL``) with 1 to ``MAX_COLUMNS`` columns: no account is named, so nobody is signed in. At most 13 attempts.
-SQLite has no sleep, so only these checks cover it. Not covered: second-order injection (see the ``stored`` tool).
+SQLite has no sleep, so only these checks cover it. Not covered: second-order injection.
 """
 from __future__ import annotations
 

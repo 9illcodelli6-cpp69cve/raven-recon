@@ -23,7 +23,7 @@ code context evaluates these forms as well, a hit is followed by a run of ``ssti
 template injection this check reports nothing: the flaw is listed there, so keep both checks selected.
 
 Requests per insertion point without a finding (baselines are shared): 1 when unbalanced quotes change nothing,
-else 11; 2 more when a page computes sums; a number 1 more, and 4 when the page takes ``2*1`` for 2. A hit adds at most 3 and the up to 14 of ``ssti.eval``.
+else 6, and 6 more when text added to the value shows in the page; 2 more when a page computes sums; a number 1 more, and 4 when the page takes ``2*1`` for 2. A hit adds at most 3 and the up to 14 of ``ssti.eval``.
 Limits: only values whose result reaches the response are found, not blind evaluation; statement contexts, Lua,
 ASP and expression languages without string joining are not covered. The engine may be a sandbox: what it gives access to
 is not tested.
@@ -105,7 +105,10 @@ class CodeEval(Check):
         if _NUMBER.fullmatch(point.value) and float(point.value) and (found := self._number(differ, point)):
             yield found
             return
-        for form, quote, inside in PLAN:
+        # Inside a quoted string any text added to the value would show as well.
+        mark = _mark()
+        plan = PLAN if shows(differ.ctx.send(point.append(mark)), mark) else [p for p in PLAN if not p[2]]
+        for form, quote, inside in plan:
             _, resp, _, want = evaluates(form, quote, inside)
             if not shows(resp, want):
                 continue

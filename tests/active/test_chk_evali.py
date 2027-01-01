@@ -13,7 +13,7 @@ from .lab import Lab, run_check
 from .test_noise_injection import NAMES, ROUTES
 
 H = {"Content-Type": "text/html"}
-WORST = 2 + 13
+WORST = 2 + 14
 STRING = r"(?:'([^'\"]*)'|\"([^'\"]*)\")"
 
 
@@ -192,3 +192,9 @@ def sums_only(code):
 def test_a_number_that_is_not_run_as_code(run):
     found, hits = scan(app(run, "({})*10"), "/p?v=2")
     assert found == [] and len(hits) <= 2 + 1 + 1 + 2 * len(evali.TRUTHS) + 11 + 6
+
+
+def test_a_lookup_costs_few_requests():
+    """The page depends on the value but never shows it: no string that is joined there could be seen."""
+    found, hits = scan(lambda r: (200, H, "<p>Town</p>" if r.query["v"] == "jena" else "<p>Nothing here</p>"), "/p?v=jena")
+    assert found == [] and len(hits) == 2 + 1 + 1 + 4
