@@ -130,7 +130,7 @@ def _tries(req: Req, file: str, page: str, cmd: _Commands, ledger=None) -> tuple
         add(88, "objects of other accounts, data without a session, a readable schema, several tries in one request", "graphql", req.url, req.url, second=True)
         hand.append("To let Auto send the plain queries of such an endpoint by itself: raven-active auto ... --allow graphql-read")
         return out, before, hand
-    if _LOGIN.search(u.path) and (every & {"password", "pass", "pwd"}) or _TOKENS.search(u.path):
+    if _LOGIN.search(u.path) and any(_words(n) & {"password", "pass", "pwd"} for n, _ in _fields(req)) or _TOKENS.search(u.path):
         if not _TOKENS.search(u.path):
             add(30, "injection into the login itself", "scan", req.url, "--import", file, "--tag", "sqli", "--tag", "nosqli", "--fuzz-login", allow=WRITE)
             before.append("Use an account that you can lose: a login may be locked after wrong tries.")
@@ -166,7 +166,8 @@ def _tries(req: Req, file: str, page: str, cmd: _Commands, ledger=None) -> tuple
         add(83, f"the server fetches an address you name ({', '.join(have(_ADDRESS)[:3])})", "scan", req.url, "--import", file, "--tag", "ssrf",
             "--oob-server", "<your interactsh server>", allow=WRITE)
     if "xml" in req.content_type:
-        add(82, "the XML parser reads files or addresses (XXE)", "scan", req.url, "--import", file, "--tag", "xxe", allow=WRITE)
+        add(82, "the XML parser reads files or addresses (XXE)", "scan", req.url, "--import", file, "--check", "xxe.internal_entity",
+            "--check", "xxe.external_file", allow=WRITE)
     if _CHAT.search(u.path):
         add(70, "the assistant follows text of others, or hands out data", "llm", req.url, "--request", file, allow=WRITE)
         before.append("Write {{prompt}} where the message goes.")
@@ -201,7 +202,7 @@ def _others(held: Iterable[dict], reads: List[str], cmd: _Commands, known: Calla
                    "commands": [cmd.line(m[1], url, *(("--url", url) if m[1] == "mcp" else (url,)))]}
         elif title == "Browser tests" and reads:
             yield {"title": title, "reason": row["reason"], "url": reads[0], "value": 45, "could_show": ["script injection that only shows in a browser (DOM XSS)"],
-                   "before": ["Install Chrome, Chromium or Edge."], "commands": [cmd.line("browser", reads[0], *reads[:5], "--mode", "domxss")]}
+                   "before": ["Install Chrome, Chromium or Edge."], "commands": [cmd.line("browser", reads[0], "--url", ",".join([u for u in reads if "," not in u][:5] or reads[:1]), "--mode", "domxss")]}
         elif title == "Tool oob-listen" and reads:
             yield {"title": "Blind tests with a callback server", "reason": "a callback server is yours to choose", "url": reads[0], "value": 48,
                    "could_show": ["blind SSRF, command injection and XXE"],

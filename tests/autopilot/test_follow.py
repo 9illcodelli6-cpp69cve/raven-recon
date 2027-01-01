@@ -10,8 +10,9 @@ from raven.autopilot import follow
 from tests.active.lab import Lab
 
 from .helpers import hunt, page, rules
-from .test_handover import access, doc, two_accounts, who
+from .test_handover import ALICE, BOB, doc, two_accounts, who
 from .test_hunt import SMALL, only, paths, skill  # noqa: F401  (``only`` is a fixture)
+from .test_resume import killed, part, whole
 
 H = "https://app.example.com"
 
@@ -164,3 +165,38 @@ def test_the_budget_goes_to_what_answers_first(only):  # noqa: F811
     _, _, run = hunt(lab, rules(lab), options={"sweep": True, "max_rounds": 1})
     worth = {k[1].rsplit("/", 1)[-1].partition("?")[0]: v for k, v in run._worth(run.surface.requests).items()}
     assert worth["leak"] > worth["plain"] >= 0 and worth.get("a", -1) < 0, worth
+
+
+# ── over a kill ──────────────────────────────────────────────────────────────
+
+WHO = dict(headers=dict(ALICE), identities=BOB, accounts={"headers": ["cookie"], "identities": ["bob"], "login": False}, options={**SMALL, "max_rounds": 2})
+ONCE = ("Ask for ", "Look at 1 host(s) as a visitor", "Try names such as")
+
+
+@pytest.mark.parametrize("at", [25, 34, 60, 90, 120])
+def test_what_was_followed_is_not_followed_again(only, tmp_path, at):  # noqa: F811
+    only(skill("js", "has:js", tools="jsrecon"), skill("idor", "has:two-accounts", tools="authz"))
+    lab = saas(True)
+    killed(lab, tmp_path, at, **WHO)
+    done = [s["title"] for s in json.loads((tmp_path / "resume" / "state.json").read_text())["result"]["steps"] if s["state"] == "done"]
+    out, h = whole(lab, tmp_path, **WHO)
+    lab.close()
+    where = {re.sub(r"\d+", "N", f["url"].partition("/api")[2].partition("?")[0]) for f in out["findings"]}
+    assert where == {"/projects/N/invoices/N", "/orders", "/billing"} and out["errors"] == [], out["steps"]
+    later = [s["title"] for s in out["steps"]][len(done):]
+    assert not [t for t in later if t.startswith(ONCE) and t in done]
+    assert {x.method for x in lab.hits} <= {"GET", "HEAD", "OPTIONS"}
+
+
+def test_what_the_answers_gave_is_kept_over_a_resume(only, tmp_path):  # noqa: F811
+    from raven.autopilot import saved
+    only(skill("js", "has:js", tools="jsrecon"), skill("idor", "has:two-accounts", tools="authz"))
+    lab = saas(True)
+    with part(lab, tmp_path, **WHO) as (h, run):
+        run()
+    with part(lab, tmp_path, **WHO) as (again, _):
+        saved.load(again, again.saved, [])
+        for name in ("_asked", "_by_script", "_id_words", "_form_at"):
+            assert getattr(h, name) and getattr(again, name) == getattr(h, name), name
+        assert +again._better == +h._better and again._better
+    lab.close()

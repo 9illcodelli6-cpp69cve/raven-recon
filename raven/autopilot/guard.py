@@ -623,7 +623,7 @@ class Guard:
     def snapshot(self) -> dict:
         auto = self.is_auto()
         return {"mode": AUTO if auto else MANUAL, "reason": self.reason, "seconds_left": self.seconds_left if auto else 0,
-                "requests": self.requests, "graphql_queries": self.queries, "max_requests": self.rules.max_requests, "paused": dict(self._paused),
+                "requests": self.requests, **({"graphql_queries": self.queries} if GRAPHQL in self.rules.allow else {}), "max_requests": self.rules.max_requests, "paused": dict(self._paused),
                 "held": len(self.held), "rules": self.rules.to_dict(), "blockers": self.rules.auto_blockers(),
                 "audit_error": self.audit.failed, "audit": {"lines": self.audit.count, "head": self.audit.head}}
 

@@ -31,7 +31,7 @@ from ..active.http import Req, is_credential
 from ..active.idledger import IdLedger, Known
 from ..active.model import Finding
 from .guard import Audit, Guard
-from .rules import Rules, restored
+from .rules import GRAPHQL, Rules, restored
 
 VERSION = 1
 MAX_FILE = 500 * 1024 * 1024
@@ -167,6 +167,8 @@ class Saved:
         requests, seconds = self._spent()
         requests = max(requests, int(state.get("requests") or 0)) or sum(row.get("event") == "request" for row in _lines(guard.audit.path or Path("-")))
         guard.carry(requests=requests, seconds=max(seconds, float(state.get("seconds") or 0)), paused=state.get("paused"), held=state.get("held") or ())
+        if GRAPHQL in guard.rules.allow:                         # the log has each one, the state only those before its last copy
+            guard.queries = sum(row.get("event") == "graphql query" for row in _lines(guard.audit.path or Path("-")))
         guard.audit.write("resumed", requests=guard.requests, auto_seconds=round(guard.auto_seconds), cut_bytes=guard.audit.cut, was=self.header.get("state"))
         self._rules(guard)
         self.header.update(state="running", why="")
