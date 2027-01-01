@@ -3,7 +3,7 @@
     rules  ->  robots.txt  ->  recon (subdomains, fingerprint, crawl)
            ->  [ facts select skills  ->  their checks on the requests they fit  ->  their tools  ->  checks on what is new ]  x rounds
            ->  the two-account replay judged again where evidence came later  ->  hosts named on the way, when in scope
-           ->  the other allowed checks, the severe ones first, with what is left of the budget
+           ->  one scan with the other allowed checks over all requests, breadth first  ->  the long list of parameter names  ->  the rest
            ->  every finding is proved again from scratch  ->  chain suggestions  ->  what is left for the operator
 
 Each line is made of *steps*. A step is offered to the guard: Auto lets it through, holds it or refuses it;
