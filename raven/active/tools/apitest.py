@@ -34,7 +34,7 @@ import secrets
 from dataclasses import dataclass, field, replace
 from itertools import islice
 from typing import Any, Iterator, Optional
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from ...analyzers.error_leak import scan_errors
 from ...analyzers.pii_scan import scan_pii
@@ -97,6 +97,69 @@ def _singular(word: str) -> str:
     if word.endswith("ies") and len(word) > 4:
         return word[:-3] + "y"
     return word[:-1] if word.endswith("s") and not word.endswith("ss") and len(word) > 2 else word
+
+
+# ── where the API is ─────────────────────────────────────────────────────────
+
+def located(spec: Any, url: str, allows=lambda url: True) -> tuple:
+    """``(document, note)``: the description that was read at ``url``, with absolute server addresses.
+
+    Relative servers and a missing Swagger host are relative to ``url``, as both standards say. Of several
+    servers those that ``allows`` accepts stay. When it accepts none (a description often names ``localhost``
+    or production), the document's own origin is used with the first server's path, and ``note`` says so."""
+    doc, home, note = dict(oas.load_spec(spec)), urlsplit(url), []
+    origin = f"{home.scheme}://{home.netloc}"
+
+    def choose(found: list) -> list:
+        good = [u for u in found if allows(u)]
+        if found and not good:
+            path = urlsplit(found[0]).path.rstrip("/")
+            note.append(f"the description names {urlsplit(found[0]).netloc}, which may not be tested: "
+                        f"{origin}{path or '/'} was tried instead")
+            good = [origin + path]
+        return good
+
+    def servers(raw) -> list:
+        found = []
+        for s in raw[:20] if isinstance(raw, list) else ():
+            if not isinstance(s, dict) or not isinstance(s.get("url"), str):
+                continue
+            known = s.get("variables") if isinstance(s.get("variables"), dict) else {}
+
+            def value(m, known=known):
+                v = known.get(m[1]) if isinstance(known.get(m[1]), dict) else {}
+                first = v["enum"][0] if isinstance(v.get("enum"), list) and v["enum"] else ""
+                return oas._text(v.get("default")) or oas._text(first) or m[0]
+            text = oas._SERVER_VAR.sub(value, s["url"].strip()[:oas.MAX_PATH_CHARS])
+            try:
+                full = urljoin(url, text or "/")
+            except ValueError:
+                continue
+            if "{" not in full and urlsplit(full).scheme in ("http", "https"):
+                found.append(full)
+        return found
+
+    paths = doc.get("paths") if isinstance(doc.get("paths"), dict) else {}
+    if oas._detect_version(doc)[0] == "swagger":
+        host, base = doc.get("host"), doc.get("basePath")
+        host = host.strip() if isinstance(host, str) and host.strip() else home.netloc
+        base = "/" + base.strip().strip("/") if isinstance(base, str) else ""
+        offered = [x for x in doc["schemes"] if x in ("https", "http")] if isinstance(doc.get("schemes"), list) else []
+        offered.sort(key=lambda x: x != home.scheme)
+        at = urlsplit(choose([f"{x}://{host}{base}" for x in offered or [home.scheme]])[0])
+        doc.update(host=at.netloc, basePath=at.path or "/", schemes=[at.scheme])
+        doc["paths"] = {p: {k: {a: b for a, b in v.items() if a != "schemes"} if isinstance(v, dict) else v for k, v in item.items()}
+                        if isinstance(item, dict) else item for p, item in paths.items()}
+        return doc, "; ".join(note)
+
+    def own(node: dict) -> dict:
+        """An operation or path with servers of its own. One that may not be tested stays as it is and is left out later."""
+        found = servers(node.get("servers"))
+        return {**node, "servers": [{"url": u} for u in sorted(found, key=lambda u: not allows(u))]} if found else node
+    doc["servers"] = [{"url": u} for u in choose(servers(doc.get("servers"))) or [origin]]
+    doc["paths"] = {p: own({k: own(v) if isinstance(v, dict) else v for k, v in item.items()}) if isinstance(item, dict) else item
+                    for p, item in paths.items()}
+    return doc, "; ".join(note)
 
 
 # ── schemas ──────────────────────────────────────────────────────────────────
@@ -389,21 +452,24 @@ class Api:
         self.ctx = oas._Context(self.doc, self.result, self.flavour == "swagger")
         self.schemes = oas._security_schemes(self.ctx)
         self.override = oas._base_url_override(base_url or None)
+        self.base_path = ""             # taken from the document although base_url names the host
         self.operations = list(islice(self._read(), oas.MAX_OPERATIONS))
 
     def _base(self, item: dict, operation: dict) -> str:
         ctx, doc = self.ctx, self.doc
         if ctx.is_v2:
             servers = oas._swagger_bases(ctx, doc, operation.get("schemes") or doc.get("schemes")) if doc.get("host") else []
-            relative = doc.get("basePath") if not servers else ""
+            path = doc.get("basePath") if not servers else urlsplit(oas._first_usable(servers)).path
         else:
             raw = operation.get("servers") or item.get("servers") or doc.get("servers")
             servers = oas._server_urls(ctx, raw)
-            relative = servers[0][0] if servers and not servers[0][1] else ""
+            path = servers[0][0] if servers and not servers[0][1] else urlsplit(oas._first_usable(servers)).path
         if not self.override:
             return oas._first_usable(servers)
-        if isinstance(relative, str) and relative.startswith("/") and not urlsplit(self.override).path:
-            return oas._usable_base(None, self.override + relative) or self.override   # relative to where the API is
+        # The operator names the host; where the API is on it, the document knows, unless a path was given too.
+        if isinstance(path, str) and path.startswith("/") and len(path) > 1 and not urlsplit(self.override).path:
+            self.base_path = path[:200]
+            return oas._usable_base(None, self.override + path) or self.override
         return self.override
 
     def _read(self) -> Iterator[Op]:
@@ -942,6 +1008,9 @@ class _Runner:
                      for o in self.api.operations)     # GET /users/{id} also answers /users/search
         if shadow:
             return
+        self.undocumented_get(op, documented, req, row)
+
+    def undocumented_get(self, op: Op, documented: set, req: Req, row: dict) -> None:
         first = self.send(req)
         if not accepted(first) or not facts(first) or _USAGE.search(first.body[:2000]):
             return
@@ -1011,6 +1080,41 @@ class _Runner:
             row["reason"] = f"no invalid requests sent: the valid one got HTTP {resp.status}"
             return
         self.check_invalid(op, row, good, resp)
+
+
+def again(session, spec: Any, finding: Finding, *, base_url: str = "", max_requests: int = 30) -> tuple:
+    """``(verdict, reason)`` for a finding of this tool: its own request is sent again through the check that made
+    it, with fresh controls. Verdicts as in ``proof.verify``. A write is not repeated."""
+    api, req = Api(spec, base_url), finding.request
+    run = _Runner(session, api, False, max_requests)
+    path = finding.param.partition(" ")[2]
+    ops = [o for o in api.operations if o.path == path and req is not None and req.url.startswith(o.base)]
+    op = next((o for o in ops if o.label == finding.param), ops[0] if ops else None)
+    if op is None or req.state_changing:
+        return "cannot_confirm", "a write is not repeated: confirm it by hand" if op else "the description no longer names this operation"
+    row = {"auth": "", "undocumented_properties": [], "statuses": {}, "undeclared_response": []}
+    try:
+        if finding.check_id == "api.server_error" and finding.steps:
+            crash = lambda r: 500 <= r.status < 600 and r.status not in (501, 503, 504)
+            got = [run.send(r) for r in (req, finding.steps[0], req)]
+            shown = crash(got[0]) and crash(got[2]) and got[1].ok and not crash(got[1])
+            return ("reproduced" if shown else "not_reproduced" if all(r.ok for r in got) else "cannot_confirm",
+                    "the invalid input answered HTTP {}, the valid one HTTP {}, the invalid one HTTP {}".format(*(r.status for r in got)))
+        if finding.check_id == "api.undocumented_method":
+            run.undocumented_get(op, {o.method for o in ops}, req, row)
+        elif finding.check_id in ("api.auth_not_enforced", "api.schema_mismatch"):
+            resp = run.send(req)
+            if not accepted(resp):
+                return "not_reproduced" if resp.status in (401, 403, 404) else "cannot_confirm", f"the request now answers HTTP {resp.status}"
+            (run.check_auth if finding.check_id == "api.auth_not_enforced" else run.check_response)(op, row, req, resp)
+        else:
+            return "cannot_confirm", "this finding has no second run"
+    except _Done as exc:
+        return "cannot_confirm", str(exc)
+    if any(f.check_id == finding.check_id for f in run.findings):
+        return "reproduced", f"shown again with fresh controls ({run.used} requests)"
+    return ("not_reproduced" if row["auth"] in ("", "enforced") else "cannot_confirm",
+            f"authorization is now: {row['auth']}" if row["auth"] else "the second run did not show it")
 
 
 def _order(op: Op) -> tuple:
@@ -1093,6 +1197,9 @@ def run_api_tests(session, spec: Any, *, base_url: str = "", include_writes: boo
     c = data["coverage"]
     lines = [f"{c['tested']} of {c['operations']} operations tested, {c['valid_accepted']} accepted the valid request, "
              f"{c['invalid_requests']} invalid requests, {run.used} requests in total"]
+    lines += [f"{f.severity}/{f.confidence}: {f.title}, {f.param}" for f in sorted(run.findings, key=lambda f: f.rank)[:10]]
+    if api.base_path:
+        lines.append(f"base path {api.base_path} taken from the description (add a path to base_url to override it)")
     lines += [f"not tested, {n} operation(s): {why}" for why, n in
               _tally(r["reason"] or r["status"] for r in table if r["status"] != "tested").items()]
     for why, n in _tally(r["reason"] for r in tested).items():

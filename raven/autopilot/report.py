@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import List
+from urllib.parse import urlsplit
 
 from ..analysis import clean
 from .guard import mask
@@ -39,6 +40,48 @@ def _code(lines, limit: int = 1500) -> str:
     return f"{fence}\n{text}\n{fence}"
 
 
+def _short(url: str) -> str:
+    """Path and query: the host is in the head of the report."""
+    u = urlsplit(url)
+    return (u.path or "/") + (f"?{u.query}" if u.query else "")
+
+
+def serious(signal: dict) -> bool:
+    """A passive signal that must not get lost among the hints about headers and caches: a leaked secret, a debug
+    route, an error with internals, bulk personal data."""
+    return signal.get("severity") in ("medium", "high") and (
+        str(signal.get("kind", "")).startswith(("secrets.", "debug_endpoints.", "error_leak.", "pii.")) or signal.get("severity") == "high")
+
+
+def signal_rows(result: dict) -> tuple:
+    """``(serious signals, one per kind and address; {kind: count} of the others that are at least medium)``."""
+    rows, others = {}, {}
+    for s in result.get("signals") or ():
+        if s.get("finding"):                         # listed there
+            continue
+        if serious(s):
+            rows.setdefault((s.get("kind"), str(s.get("url", "")).partition("?")[0], (s.get("detail") or {}).get("fingerprint")), s)
+        elif s.get("severity") in ("medium", "high"):
+            others[s.get("kind")] = others.get(s.get("kind"), 0) + 1
+    return list(rows.values()), dict(sorted(others.items(), key=lambda kv: -kv[1]))
+
+
+def summary_lines(result: dict, limit: int = 12) -> List[str]:
+    """Signals and gaps for the terminal. Whoever prints them cleans them."""
+    rows, others = signal_rows(result)
+    out = [f"SIGNAL   {s.get('severity', '').upper():6} {s.get('title')}  {s.get('url')}  {mask(str(s.get('evidence', '')))[:120]}"
+           + (f"  ({s['again']})" if s.get("again") else "") for s in rows[:limit]]
+    if len(rows) > limit:
+        out.append(f"         and {len(rows) - limit} more serious signals, see the report")
+    if others:
+        out.append("other signals: " + ", ".join(f"{k} x{n}" for k, n in list(others.items())[:6]))
+    cov = result.get("coverage") or {}
+    if cov.get("pairs"):
+        out.append(f"coverage: {cov['tested']} of {cov['pairs']} tests ({cov['requests']} requests x {cov['checks']} checks) really ran"
+                   + (f"; most often not: {cov['gaps'][0]['why']}" if cov.get("gaps") else ""))
+    return out
+
+
 def to_markdown(result: dict, guard: dict) -> str:
     rules, findings = guard["rules"], result["findings"]
     proven = [f for f in findings if f["proof"]["verdict"] == "reproduced"]
@@ -69,6 +112,15 @@ def to_markdown(result: dict, guard: dict) -> str:
             out.append("")
     if gone:
         out += ["## Not seen again", "", *(f"- {_t(f['title'])}: {_span(f['url'], 300)}" for f in gone), ""]
+    signals, others = signal_rows(result)
+    if signals or others:
+        out += ["## Signals worth a look", "", "Seen in answers in passing. No finding yet, and the values are masked.", ""]
+        out += [f"- **{_t(s.get('title'))}** ({_t(s.get('severity'))}): {_span(s.get('url', ''), 300)}"
+                + (f", {_t(s.get('evidence'), 200)}" if s.get("evidence") else "") + (f". {_t(s['again'])}" if s.get("again") else "")
+                for s in signals[:40]]
+        out += [f"- {len(signals) - 40} more like these are in result.json"] if len(signals) > 40 else []
+        out += [f"- Others, medium: {_t(', '.join(f'{k} ({n})' for k, n in others.items()), 600)}"] if others else []
+        out.append("")
     if result["chains"]:
         out += ["## Chains worth trying", "", "Suggestions: the links were seen separately.", ""]
         for c in result["chains"][:15]:
@@ -88,12 +140,23 @@ def to_markdown(result: dict, guard: dict) -> str:
     if yours:
         out += [f"## Skills that fit and need you ({len(yours)})", "",
                 *(f"- `{s['name']}` ({', '.join(_t(b, 60) for b in s['because'][:3])}): {_t(s['description'])}" for s in yours[:40]), ""]
+    if result.get("named_hosts"):
+        out += ["## Hosts taken over from answers", "", "In scope, and visited like the others: robots.txt first.", "",
+                *(f"- {_span(h['origin'], 200)}: named by {_t(h['source'])}" for h in result["named_hosts"][:60]), ""]
     if result["held"]:
         out += ["## Held for you", "", *(f"- {_t(h['title'])}: {_t(h['reason'])}" for h in result["held"][:60]), ""]
+    cov = result.get("coverage") or {}
     gaps = [*result["not_tested"], *result["errors"]]
     refused = [s for s in result["steps"] if s["state"] in ("refused", "declined", "failed")]
-    if gaps or refused or guard["paused"]:
-        out += ["## Not tested", "", *(f"- {_t(h)}" for h in guard["paused"].values()),
+    if gaps or refused or guard["paused"] or cov.get("gaps"):
+        out += ["## What was not tested", ""]
+        if cov.get("pairs"):
+            out += [f"{cov['tested']} of {cov['pairs']} tests really ran ({cov['requests']} requests, {cov['checks']} checks each). "
+                    "No finding on the rest means nothing:", ""]
+            for g in cov["gaps"][:25]:
+                shown = ", ".join(_span(f"{x.partition(' ')[0]} {_short(x.partition(' ')[2])}", 120) for x in g["examples"][:3])
+                out.append(f"- {g['requests']} request(s), up to {g['checks']} check(s) each: {_t(g['why'])} (e.g. {shown})")
+        out += [*(f"- {_t(h)}" for h in guard["paused"].values()),
                 *(f"- {_t(s['title'])}: {_t(s['note'])}" for s in refused[:60]), *(f"- {_t(g)}" for g in gaps[:80]), ""]
     if rules["notes"]:
         out += ["## The program's rules, as read", "", *(f"- {_t(n, 400)}" for n in rules["notes"]), ""]

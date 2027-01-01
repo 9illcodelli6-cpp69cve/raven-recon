@@ -41,7 +41,7 @@ def test_sections():
                   steps=[{"title": "Read", "state": "done", "note": "", "output": ["three keys"]}, {"title": "No", "state": "declined", "note": "said no"}])
     heads = re.findall(r"^## (.+)$", text, re.M)
     assert heads == ["Proven again", "To check by hand", "Not seen again", "Chains worth trying", "What the tools said", "Skills that ran (1)",
-                     "Skills that fit and need you (1)", "Held for you", "Not tested"]
+                     "Skills that fit and need you (1)", "Held for you", "What was not tested"]
     assert "1 proven again, 2 to check by hand, 1 not seen again" in text and "stopped early: budget reached" in text
     assert text.index("XSS") < text.index("Two") < text.index("Gone") and "three keys" in text and "said no" in text
 
