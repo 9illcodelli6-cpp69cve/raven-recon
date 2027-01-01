@@ -105,7 +105,7 @@ class Obedient:
 
         def create(**kw):
             last = kw["messages"][-1]["content"]
-            if isinstance(last, list):
+            if len(kw["messages"]) > 1:
                 text = "\n".join(str(b.get("content") or b.get("text")) for b in last)
                 self.read += text
                 for name, raw in ORDER.findall(text):

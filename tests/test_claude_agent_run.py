@@ -1,5 +1,6 @@
 """The agent loop when things go wrong: cut answers, API errors, crashes, circles, limits. Scripted client, loopback only."""
 import json
+import re
 import os
 import subprocess
 import sys
@@ -235,9 +236,9 @@ def test_a_crash_in_the_middle_of_a_call_never_repeats_it(tmp_path, auto):
         run = mgr.resume(shown["id"])
         until(lambda: run.state == "DONE")
         back = client.sent(0)
-        assert "HTTP 200" in back[0]["content"] and "unknown whether" in back[1]["content"] and back[2]["content"].startswith("not run")
+        assert "HTTP 200" in back[0]["content"] and "unknown whether" in back[1]["content"] and "] not run" in back[2]["content"]
         assert lab.hits == ["GET /one", "GET /two", "GET /three"]        # Auto holds the doubtful call when the model asks for it again
-        assert client.sent(1)[0]["content"].startswith("HELD") and len(auto.held) == 1
+        assert "] HELD" in client.sent(1)[0]["content"] and len(auto.held) == 1
 
 
 def test_manual_says_so_before_a_doubtful_call_is_sent_again(tmp_path):
@@ -264,7 +265,7 @@ def test_cancel_while_waiting_can_be_resumed_and_the_call_was_not_sent(tmp_path)
     client = Client(resp(text("done")))
     again = manager(tmp_path, client, ctx).resume(run.id)
     until(lambda: again.state == "DONE")
-    assert sent == [] and client.sent(0)[0]["content"].startswith("not run")
+    assert sent == [] and re.match(r"\[RAVEN \w{12}\] not run", client.sent(0)[0]["content"])
 
 
 def test_a_run_that_cannot_be_saved_leaves_no_old_state(tmp_path, monkeypatch):
@@ -290,7 +291,7 @@ def test_the_same_call_with_the_same_answer_stops(tmp_path, auto):
     run = start(tmp_path, client, ctx)
     assert len(sent) == guards.SAME_ANSWER and run.state == "INTERRUPTED" and "without a new result" in run.error
     assert len(client.calls) == 1 + guards.STOP_AFTER
-    assert client.sent(4)[0]["content"].startswith("NOT RUN") and "obs-3" in client.sent(4)[0]["content"]
+    assert "] NOT RUN" in client.sent(4)[0]["content"] and "obs-3" in client.sent(4)[0]["content"]
     assert sum("turns without a new result" in str(c["messages"][-1]["content"]) for c in client.calls) == 1
 
 
@@ -344,7 +345,7 @@ def test_old_results_become_notebook_and_overview(tmp_path):
     assert run.state == "DONE" and run.shortened == 1
     for a, b in zip(client.calls[:3], client.calls[1:4]):
         assert b["messages"][:len(a["messages"])] == a["messages"]       # before: only grows
-    new = client.calls[4]["messages"]
+    new, mark = client.calls[4]["messages"], run.tools.frame.mark
     assert [m["role"] for m in new] == ["user", "assistant", "user"] and new[0]["content"][0] == client.calls[0]["messages"][0]["content"][0]
     over = new[0]["content"][1]["text"]
     assert "look at /admin" in over and "obs-1 write_file f0" in over and "y" * 100 not in over
@@ -352,7 +353,9 @@ def test_old_results_become_notebook_and_overview(tmp_path):
     assert client.calls[5]["messages"][:3] == new                        # and grows again from there
     assert client.calls[5]["system"] == client.calls[0]["system"] and client.calls[5]["tools"] == client.calls[0]["tools"]
     (tmp_path / "two").mkdir()
-    assert long_run(tmp_path / "two")[1].calls[4]["messages"] == new     # the same run gives the same text
+    other, again = long_run(tmp_path / "two")                            # the same run gives the same text, under its own mark
+    assert json.dumps(again.calls[4]["messages"]).replace(other.tools.frame.mark, mark) == json.dumps(new)
+    assert over.index("taken out of this conversation") < over.index(f"<<target text {mark}") < over.index("look at /admin")
 
 
 def test_overflow_shortens_once_and_goes_on(tmp_path):
@@ -379,7 +382,7 @@ def test_the_operator_can_steer_between_turns(tmp_path):
     client.script[1] = lambda: run.say("also look at /b") and resp(text("first report"))
     run.run()
     assert run.state == "DONE" and run.answer == "second"                # a message that came with the report is still read
-    assert client.sent(1)[0]["type"] == "tool_result" and client.sent(1)[-1]["text"] == "Message from the operator: leave /shop alone"
+    assert client.sent(1)[0]["type"] == "tool_result" and client.sent(1)[-1]["text"] == run.tools.frame.raven("Message from the operator: leave /shop alone")
     assert client.sent(2)[-1]["text"].endswith("also look at /b")
     assert not run.say("too late") and not run.say("  ")
 
