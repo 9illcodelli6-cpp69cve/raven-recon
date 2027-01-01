@@ -32,6 +32,9 @@ RULES = {
     "mobile.webview.intent-url": (
         "WebView loads an address taken from an Intent", "low", "CWE-939", ("MASVS-PLATFORM-1", "MASVS-PLATFORM-2"),
         "Parse the address and compare scheme and host with an exact allowlist before loading it."),
+    "mobile.webview.script-injection": (
+        "Text from an Intent becomes script or HTML in a WebView", "low", "CWE-79", ("MASVS-PLATFORM-2",),
+        "Pass data as JSON through a WebMessage; never build script or HTML from a value another app controls."),
     "mobile.webview.debugging": (
         "WebView debugging is switched on", "low", "CWE-489", ("MASVS-RESILIENCE-4",),
         "Call setWebContentsDebuggingEnabled(true) only in debuggable builds."),
@@ -52,6 +55,15 @@ RULES = {
     "mobile.storage.fileprovider-paths": (
         "FileProvider shares a very wide path", "low", "CWE-22", ("MASVS-PLATFORM-1",),
         "List only the directory that has to be shared; never use root-path or path=\".\"."),
+    "mobile.storage.path-traversal": (
+        "File name from another party is joined to a directory", "low", "CWE-22", ("MASVS-STORAGE-2", "MASVS-PLATFORM-1"),
+        "Keep only the last name (File.getName()), or compare getCanonicalPath() with the directory before opening."),
+    "mobile.storage.backup-secret": (
+        "Preference that looks like a credential is part of the backup", "low", "CWE-530", ("MASVS-STORAGE-2",),
+        "Exclude the file in fullBackupContent and dataExtractionRules, or keep the value in the Android Keystore."),
+    "mobile.applink.not-verified": (
+        "App Link is not confirmed by the given assetlinks.json", "low", "CWE-939", ("MASVS-PLATFORM-1",),
+        "Publish assetlinks.json with this package and the SHA-256 digest of the certificate the store signs with."),
     "mobile.storage.log-secret": (
         "Value that looks like a credential is written to the log", "low", "CWE-532", ("MASVS-STORAGE-2",),
         "Do not log credentials; strip debug logging from release builds."),
@@ -69,6 +81,12 @@ RULES = {
     "mobile.code.exec": (
         "Command line is assembled at run time", "low", "CWE-78", ("MASVS-CODE-4",),
         "Avoid Runtime.exec; pass fixed arguments as an array."),
+    "mobile.code.dynamic-loading": (
+        "Code is loaded from a file another party can write", "medium", "CWE-94", ("MASVS-CODE-4",),
+        "Load code only from the app's own directory, after checking a signature."),
+    "mobile.intent.result-echo": (
+        "Intent of the caller is handed back with setResult", "low", "CWE-926", ("MASVS-PLATFORM-1",),
+        "Return a new Intent: the caller's own one can carry URI grant flags for a provider of this app."),
     "mobile.intent.redirection": (
         "Intent received in an extra is started by the app", "low", "CWE-926", ("MASVS-PLATFORM-1",),
         "Do not start Intents supplied by callers, or check the resolved component against an allowlist."),
@@ -118,6 +136,9 @@ _SIGNALS = (
     ("ios.url-schemes", "CWE-939", "MASVS-PLATFORM-1"), ("ios.file-sharing", "CWE-200", "MASVS-STORAGE-2"),
     ("ios.get-task-allow", "CWE-489", "MASVS-RESILIENCE-4"), ("ios.", "", "MASVS-PLATFORM-1"),
 )
+# Facts every app has some of. They are in ``components`` and the test plan; a code lead or a weak guard makes the finding.
+_INVENTORY_ONLY = frozenset({"android.exported-activity", "android.exported-activity-alias", "android.exported-receiver",
+                             "android.exported-service", "android.allow-backup"})
 PUBLISHABLE = frozenset({"google-api-key", "stripe-publishable-key", "twilio-account-sid"})
 
 
@@ -159,16 +180,19 @@ class Report:
             if (kind == "android.deeplink-activity" or s.detail.get("reason") == "google-api-key"
                     or library(s.detail.get("component", "")) or kind == "android.exported-activity" and s.detail.get("component") in launchers):
                 severity = "info"
-            if severity == "info":
-                if len(self.review) < 400:
-                    self.review.append({"kind": kind, "title": s.title, "evidence": redact(s.evidence),
-                                        "location": s.location})
+            if severity == "info" or kind in _INVENTORY_ONLY:
+                self.to_review(kind, redact(s.evidence), s.location, s.title)
                 continue
             cwe, control = next(((c, m) for p, c, m in _SIGNALS if kind.startswith(p)), ("", "MASVS-CODE-4"))
             self._add("mobile." + kind, s.title, "medium" if severity == "high" else severity,
                       "firm" if s.confidence >= 0.8 else "tentative",
                       s.detail.get("component") or s.location or "manifest", s.evidence or s.title, s.location, cwe,
                       _masvs(control) + tuple(s.references), "", dict(s.detail))
+
+    def to_review(self, kind: str, evidence: str, location: str, title: str = "") -> None:
+        """A line for the operator's eye that is no finding."""
+        if len(self.review) < 400:
+            self.review.append({"kind": kind, "title": title or RULES[kind][0], "evidence": evidence, "location": location})
 
     def finish(self) -> None:
         for rule, n in sorted(self.counts.items()):
@@ -183,10 +207,48 @@ class Report:
 _JOIN = re.compile(r"(?<=[^/?&=#])(?=https?://)")
 _GLUE = re.compile(r"/(?:home|Users|root|rustc|builds?)/[\w.-]+/")
 _GLUED_HOST = re.compile(r"(\w+://[\w.-]+?\.(?:com|net|org|io|dev|app|eu|co|ai|cloud))(?:[a-z]{6,}|[A-Z]\w*)(?=[/?#:]|$)")
-_URL = re.compile(r"(?:https?|wss?)://[A-Za-z0-9][A-Za-z0-9.-]{1,253}(?::\d{1,5})?(?:[/?#][\w.~:/?#\[\]@!$&()*+,;=%{}-]{0,600})?",
+_URL = re.compile(r"(?:https?|wss?)://(?:[^\s/?#@\"'<>]{1,200}@)?[A-Za-z0-9][A-Za-z0-9.-]{1,253}(?::\d{1,5})?(?:[/?#][\w.~:/?#\[\]@!$&()*+,;=%{}-]{0,600})?",
                   re.ASCII | re.I)
 _PATH = re.compile(r"/?(?:api|rest|graphql|oauth2?|v\d{1,2}|users?|accounts?|auth|admin|internal|private|payments?|"
                    r"orders?|wallet|mobile)(?:/(?:\{[\w.-]{1,60}\}|[\w.~-]{1,80})){1,15}/?(?:\?[\w=&{}%.-]{0,200})?\Z", re.ASCII)
+# An API path by its structure: lower-case segments and placeholders, as opposed to files, media types and dates.
+_SEGMENT = re.compile(r"(?:\{[\w.-]{1,60}\}|%(?:\d\$)?[sd]|:[a-z]\w{1,40}|[a-z0-9][\w.~-]{0,79})\Z", re.ASCII)
+_HOLE = re.compile(r"[{%:]")
+_FILES = re.compile(r"/(?:system(?:_ext)?|proc|sys|dev|sdcard|mnt|etc|vendor|product|apex|s?bin|usr|var|tmp|opt|private/var|lib(?:64)?|root|"
+                    r"cache|data/(?:data|local|app|misc|user|system|anr|media)|storage/(?:emulated|sdcard|self)|odm|oem|acct)(?:/|$)")
+_NOT_API = frozenset(
+    "application audio font image images message model multipart text video assets asset res raw drawable layout packages package lib libs "
+    "src build main test tests kotlin kotlinx androidx android java javax com org net io dalvik okhttp http https meta-inf system proc dev "
+    "data sdcard storage etc usr var tmp fonts icons webkit europe america asia africa".split())
+_NOT_FILE = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|ttf|otf|woff2?|so|dex|jar|aar|apk|dart|kt|java|jsx?|tsx?|css|html?|xml|mp[34]|ogg|wav|proto|"
+                       r"properties|txt|version|pem|crt|der|bin|dat|db|riv|glsl|frag|vert|kotlin_\w+|c|cc|cpp|h|rs|go|py|md)\Z", re.I)
+
+
+def route_strength(text: str) -> int:
+    """How much ``text`` looks like an API path: 0 no, 1 only ``a/b``, 2 a leading slash, a placeholder or a version."""
+    if len(text) > 300 or _FILES.match(text):
+        return 0
+    path, _, query = text.partition("?")
+    if query and not re.match(r"[\w=&{}%.:$-]*\Z", query, re.ASCII):
+        return 0
+    rooted = path.startswith("/")
+    parts = path.strip("/").split("/")
+    if not 2 <= len(parts) <= 16 or not all(map(_SEGMENT.match, parts)) or _NOT_FILE.search(parts[-1]):
+        return 0
+    words = [p for p in parts if not _HOLE.match(p)]
+    if not any(re.search(r"[a-z]{3}", w) for w in words) or all(re.match(r"[dmyhs]{1,4}\Z", w) for w in words):
+        return 0
+    if not rooted and (parts[0] in _NOT_API or _HOLE.match(parts[0]) or len(parts) == 2 and re.match(r"[\d.]+\Z", parts[1])):
+        return 0
+    if rooted or len(words) < len(parts) or any(re.match(r"v\d{1,2}\Z", w) for w in words):
+        return 2
+    return 1
+
+
+_SCHEME = re.compile(r"([a-z][a-z0-9+.-]{2,40})://[\w.~:/?#@!$&()*+,;=%{}-]{0,400}\Z", re.ASCII)
+_COMMON_SCHEMES = frozenset("http https ws wss file market android-app android.resource about data jar chrome res asset ftp rtsp rtmp jdbc "
+                            "geo drawable mms udp tcp tls ssl unix package".split())
+_GRAPHQL = re.compile(r"\s*(query|mutation|subscription)\b\s*(\w{0,120})\s*(?:\((?:[^()]|\([^()]*\)){0,4000}\))?\s*(?:@[\w(): ,$]{1,200})?\{\s*(?:\w|\.\.\.)")
 _NOISE = re.compile(
     r"(?:^|\.)(?:schemas\.[\w.]+|w3\.org|xmlpull\.org|xml\.org|apache\.org|ns\.adobe\.com|java\.sun\.com|example\.(?:com|org|net)|"
     r"developer\.android\.com|developer\.apple\.com|apple\.com\.dtds|developers\.google\.com|issuetracker\.google\.com|"
@@ -217,11 +279,43 @@ class Strings:
         self.endpoints: dict = {}
         self.paths: dict = {}
         self.cloud: dict = {}
+        self.others: dict = {"content_uris": {}, "app_links": {}, "graphql": {}}
         self._secrets: dict = {}
         self._left = MAX_SCAN_CHARS
 
     def looks_useful(self, text: str) -> bool:
-        return "://" in text or "/" in text and _PATH.match(text) is not None or _CLOUD_HINT.search(text) is not None
+        return "://" in text and _URL.search(text) is not None or self.is_path(text) or _CLOUD_HINT.search(text) is not None
+
+    @staticmethod
+    def is_path(text: str) -> bool:
+        """A path that starts with a word APIs use (api, v1, users ...)."""
+        return "/" in text and _PATH.match(text) is not None
+
+    def path(self, text: str, where: str) -> None:
+        if not _ERROR_CODE.match(text):
+            _note(self.paths, text, where)
+
+    def app_text(self, text: str, where: str) -> None:
+        """A string of a container that holds the app's own code (Flutter, React Native): paths by shape, own schemes, GraphQL."""
+        if "/" in text and route_strength(text) == 2:
+            self.path(text, where)
+        else:
+            self.other(text, where)
+
+    @staticmethod
+    def other_kind(text: str) -> str:
+        """``content_uris``, ``app_links`` (own schemes and intent: URIs), ``graphql`` or nothing."""
+        if "://" in text or text.startswith("intent:"):
+            m = _SCHEME.match(text)
+            if m and m[1] not in _COMMON_SCHEMES:
+                return "content_uris" if m[1] == "content" else "app_links"
+            return "app_links" if text.startswith("intent:") and "#Intent;" in text and len(text) < 2000 else ""
+        return "graphql" if "{" in text and text.rstrip().endswith("}") and _GRAPHQL.match(text) else ""
+
+    def other(self, text: str, where: str) -> None:
+        kind = self.other_kind(text)
+        if kind:
+            _note(self.others[kind], text[:4000], where)
 
     def text(self, text: str, where: str = "", paths: bool = True) -> None:
         """URLs and cloud names in one string. ``where`` is the class or file it came from."""
@@ -293,6 +387,12 @@ class Strings:
     def _in_scope(self, host: str):
         return self.scope.allows_host(host) if self.scope else None
 
+    def url_in_scope(self, url: str):
+        try:
+            return self._in_scope((urlsplit(url).hostname or "").lower())
+        except ValueError:
+            return False
+
     def finish(self) -> dict:
         """Emit the secret and cloud findings and return the inventory part."""
         for fingerprint, (s, places) in self._secrets.items():
@@ -317,7 +417,11 @@ class Strings:
             self.report.notes.append(f"endpoint list cut at {MAX_LIST} entries")
         return {"endpoints": endpoints, "hosts": dict(Counter(e["host"] for e in endpoints).most_common(500)),
                 "paths": [{"path": p, "where": list(w)} for p, w in sorted(self.paths.items())[:MAX_LIST]],
-                "cloud": [{"kind": k, "name": n} for k, n in sorted(self.cloud)[:200]]}
+                "cloud": [{"kind": k, "name": n} for k, n in sorted(self.cloud)[:200]],
+                "graphql": [{"type": m[1], "name": m[2], "text": redact(t), "where": list(w)}
+                            for t, w in sorted(self.others["graphql"].items())[:500] if (m := _GRAPHQL.match(t))],
+                **{kind: [{"uri": redact(t), "where": list(w)} for t, w in sorted(self.others[kind].items())[:500]]
+                   for kind in ("content_uris", "app_links")}}
 
 
 def _note(table: dict, key, where: str) -> None:

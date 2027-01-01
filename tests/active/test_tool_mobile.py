@@ -13,7 +13,7 @@ import zipfile
 import pytest
 
 from raven.active.engine import merge_findings
-from raven.active.mobile import android, archive, axml, dex, ios, native
+from raven.active.mobile import android, archive, axml, dex, flow, ios, native
 from raven.active.session import coerce_params
 from raven.active.tools import mobile
 
@@ -176,11 +176,38 @@ class DexBuilder:
     def new(self, reg, cls):
         return [0x22 | reg << 8, self.type(cls)]
 
-    def add(self, name, methods=(), parent="java.lang.Object", interfaces=(), constants=None):
-        """``methods``: ``(name, descriptor, [instructions])``."""
-        rows = [(self.method(name, n, d), [u for part in code for u in part]) for n, d, code in methods]
-        fields = [(self.field(name, n), self.string(v)) for n, v in (constants or {}).items()]
-        self.classes.append((self.type(name), self.type(parent), [self.type(i) for i in interfaces], sorted(rows), sorted(fields)))
+    def add(self, name, methods=(), parent="java.lang.Object", interfaces=(), constants=None, fields=(), marks=None):
+        """``methods``: ``(name, descriptor, [instructions] or None, access flags = 1)``; 8 is static. Code has 16 registers,
+        the parameters are in the last ones. ``fields``: names of instance fields. ``marks``: annotations, as
+        ``{"fields" | "methods" | "parameters": {name or (name, descriptor): [(type, {element: value})]}}``."""
+        rows = []
+        for n, d, code, *flags in methods:
+            flags = flags[0] if flags else 1
+            words = sum(2 if t in "JD" else 1 for t in flow.parameters(d)) + (not flags & 8)
+            rows.append((self.method(name, n, d), None if code is None else [u for part in code for u in part], flags, words))
+        static = [(self.field(name, n), self.string(v)) for n, v in (constants or {}).items()]
+        own = sorted(self.field(name, n) for n in fields)
+        marks = marks or {}
+        tables = ([(self.field(name, n), self._set(m)) for n, m in marks.get("fields", {}).items()],
+                  [(self.method(name, *ref), self._set(m)) for ref, m in marks.get("methods", {}).items()],
+                  [(self.method(name, *ref), [self._set(m) for m in group]) for ref, group in marks.get("parameters", {}).items()])
+        self.classes.append((self.type(name), self.type(parent), [self.type(i) for i in interfaces],
+                             sorted(rows, key=lambda r: r[0]), sorted(static), own, tables))
+
+    def _set(self, marks):
+        return [b"\x01" + self._mark(kind, values) for kind, values in marks]
+
+    def _mark(self, kind, values):
+        return leb(self.type(kind)) + leb(len(values)) + b"".join(leb(self.string(k)) + self._value(v) for k, v in values.items())
+
+    def _value(self, v):
+        if isinstance(v, bool):
+            return bytes([0x1F | v << 5])
+        if isinstance(v, str):
+            return b"\x77" + struct.pack("<I", self.string(v))
+        if isinstance(v, int):
+            return b"\x64" + struct.pack("<i", v)
+        return b"\x1c" + leb(len(v)) + b"".join(map(self._value, v))
 
     def build(self):
         counts = [len(t) for t in (self.strings, self.types, self.protos, self.fields, self.methods, self.classes)]
@@ -200,18 +227,38 @@ class DexBuilder:
         def type_list(items):
             return put(struct.pack("<I", len(items)) + struct.pack(f"<{len(items)}H", *items)) if items else 0
 
+        def mark_set(items):
+            if not items:
+                return 0
+            where = [put(item, 1) for item in items]
+            return put(struct.pack(f"<I{len(where)}I", len(where), *where))
+
+        def directory(tables):
+            if not any(tables):
+                return 0
+            plain = [[(i, mark_set(items)) for i, items in sorted(table)] for table in tables[:2]]
+            listed = []
+            for i, groups in sorted(tables[2]):
+                refs = [mark_set(items) for items in groups]
+                listed.append((i, put(struct.pack(f"<I{len(refs)}I", len(refs), *refs))))
+            return put(struct.pack("<IIII", 0, *map(len, tables)) + b"".join(struct.pack("<II", *row) for t in (*plain, listed) for row in t))
+
         protos = b"".join(struct.pack("<III", s, r, type_list(p)) for s, r, p in self.protos)
         classes = b""
-        for cls, parent, interfaces, methods, fields in self.classes:
-            body, last = leb(len(fields)) + leb(0) + leb(len(methods)) + leb(0), 0
+        for cls, parent, interfaces, methods, fields, own, tables in self.classes:
+            body, last = leb(len(fields)) + leb(len(own)) + leb(len(methods)) + leb(0), 0
             for f, _ in fields:
                 body, last = body + leb(f - last) + leb(0x19), f
             last = 0
-            for m, units in methods:
-                code = put(struct.pack("<HHHHII", 16, 0, 5, 0, 0, len(units)) + struct.pack(f"<{len(units)}H", *units))
-                body, last = body + leb(m - last) + leb(1) + leb(code), m
+            for f in own:
+                body, last = body + leb(f - last) + leb(1), f
+            last = 0
+            for m, units, flags, words in methods:
+                code = 0 if units is None else put(
+                    struct.pack("<HHHHII", 16, words, 5, 0, 0, len(units)) + struct.pack(f"<{len(units)}H", *units))
+                body, last = body + leb(m - last) + leb(flags) + leb(code), m
             static = put(leb(len(fields)) + b"".join(b"\x37" + struct.pack("<H", v) for _, v in fields)) if fields else 0
-            classes += struct.pack("<8I", cls, 1, parent, type_list(interfaces), 0xFFFFFFFF, 0, put(body), static)
+            classes += struct.pack("<8I", cls, 1, parent, type_list(interfaces), 0xFFFFFFFF, directory(tables), put(body), static)
         strings = b"".join(struct.pack("<I", put(leb(len(s)) + s.encode() + b"\0", 1)) for s in self.strings)
         head = b"dex\n035\0" + b"\0" * 24
         tables = b"".join(struct.pack("<II", c, o) for c, o in zip(counts, offsets))
@@ -293,7 +340,7 @@ def test_manifest_components_links_and_commands(utf8, names):
     assert {c["name"]: c["exported"] for c in d["components"]} == {
         "com.app.Deep$Link": True, "com.app.Inner": False, "com.app.Data": True, "com.app.Sync": True}
     links = {row["pattern"]: row for row in d["deep_links"]}
-    assert links["https://app.corp.io/*"]["verified"]
+    assert links["https://app.corp.io/*"]["verify_requested"] and links["https://app.corp.io/*"]["verified"] is None
     assert links["myapp://open/item*"]["command"] == (
         "adb shell 'am start -W -a android.intent.action.VIEW -c android.intent.category.BROWSABLE "
         "-d \"myapp://open/itemraven-test\" -n com.app/com.app.Deep\\$Link'")

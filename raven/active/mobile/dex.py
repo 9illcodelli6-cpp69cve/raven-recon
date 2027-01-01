@@ -1,9 +1,10 @@
 """DEX reader with a small linear register tracker.
 
-``Dex`` exposes the string, type, field, method and class tables. ``Dex.methods`` walks the bytecode
-once, in address order, and reports the calls the caller is interested in together with what is known
-about each argument: an ``int`` or ``str`` constant, or a :class:`Tag` saying where the value came
-from. Branches are not followed, so the result is a lead for a human and not a data-flow proof.
+``Dex`` exposes the string, type, field, method and class tables and the annotations of methods and fields.
+``Dex.methods`` walks the bytecode once, in address order, and reports the calls the caller is interested in
+together with what is known about each argument: an ``int`` or ``str`` constant, or a :class:`~.flow.Tag` saying
+where the value came from. With a :class:`~.flow.Flow` it also records what moves between methods. Branches are not
+followed, so the result is a lead for a human and not a data-flow proof.
 """
 from __future__ import annotations
 
@@ -13,30 +14,19 @@ from array import array
 from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
+from .flow import _TRACKED, TABLE, ZERO, Tag, effect_of
+
 MAX_STRING_BYTES = 65_536
 MAX_TEXT = 96_000_000
 MAX_CODE_UNITS = 60_000_000           # per scan, over all DEX files
 MAX_CLASSES = 100_000
 MAX_MEMBERS = 3_000_000              # fields and methods read per file (classes may share one table)
+MAX_ANNOTATION_ITEMS = 2_000_000      # values and references read per file
+STATIC = 0x8                          # access flag
 
 
 class DexError(ValueError):
     pass
-
-
-@dataclass(frozen=True)
-class Tag:
-    """What is known about a non-constant register."""
-
-    intent: bool = False              # read from an Intent or its URI
-    nested: bool = False              # an Intent taken out of another Intent
-    concat: bool = False              # text assembled at run time
-    fixed: str = ""                   # bytes equal in every copy of the app: "zero", "table" or "constant"
-
-
-INTENT, NESTED = Tag(intent=True), Tag(intent=True, nested=True)
-CONCAT = Tag(concat=True)
-ZERO, TABLE, FIXED = Tag(fixed="zero"), Tag(fixed="table"), Tag(fixed="constant")
 
 
 def _widths():
@@ -105,10 +95,12 @@ def _action(op):
         return 8
     if 0x32 <= op <= 0x3D or op in (0x27, 0x2B, 0x2C):
         return 9
-    if op == 0x62:
-        return 10                     # sget-object
+    if op in (0x54, 0x62):
+        return 10                     # iget-object, sget-object
     if op in (0x5B, 0x69):
         return 11                     # iput-object, sput-object
+    if op in (0x1C, 0x22):
+        return 12                     # const-class, new-instance
     return 1 if DEST[op] else 0
 
 
@@ -139,6 +131,8 @@ class Method:
     branches: int = 0                 # conditional jumps, switches and throws
     only_call: tuple = ()             # (class, name) when there is exactly one call
     returns: object = None            # constant returned by the last return, if known
+    static: bool = False
+    id: int = -1                      # in the Flow, if one is recorded
 
     @property
     def empty(self) -> bool:
@@ -150,6 +144,13 @@ class Method:
 
 
 @dataclass
+class Annotations:
+    fields: dict = field(default_factory=dict)         # name -> [(type, {element: value})]
+    methods: dict = field(default_factory=dict)        # (name, descriptor) -> the same
+    parameters: dict = field(default_factory=dict)     # (name, descriptor) -> one such list per parameter
+
+
+@dataclass
 class Class:
     name: str                         # "com.app.Main$1"
     super_name: str
@@ -157,6 +158,7 @@ class Class:
     flags: int
     data: int
     static_values: int
+    annotations: int = 0
 
 
 def dotted(descriptor: str) -> str:
@@ -196,7 +198,10 @@ class Dex:
         self._fields = self._refs("field")
         self._protos: dict = {}
         self._callees: dict = {}
+        self._class_tags: dict = {}
         self._work = MAX_MEMBERS
+        self._last: tuple = ((), ())
+        self._ann_work = MAX_ANNOTATION_ITEMS
 
     def _string(self, index) -> str:
         return self.strings[index] if index < len(self.strings) else ""
@@ -244,9 +249,9 @@ class Dex:
     def classes(self) -> Iterator[Class]:
         count, at = self._tables["class"]
         for i in range(min(count, MAX_CLASSES)):
-            cls, flags, parent, interfaces, _src, _ann, body, static = struct.unpack_from("<8I", self.data, at + 32 * i)
+            cls, flags, parent, interfaces, _src, annotations, body, static = struct.unpack_from("<8I", self.data, at + 32 * i)
             yield Class(dotted(self._type(cls)), dotted(self._type(parent)),
-                        tuple(dotted(t) for t in self._type_list(interfaces)), flags, body, static)
+                        tuple(dotted(t) for t in self._type_list(interfaces)), flags, body, static, annotations)
 
     def _leb(self, at: int) -> tuple:
         value = shift = 0
@@ -259,9 +264,11 @@ class Dex:
                 return value & 0xFFFFFFFF, at
 
     def _members(self, cls: Class) -> tuple:
-        """``(static field indexes, [(method index, code offset)])`` of a class."""
+        """``(static field indexes, instance field indexes, [(method index, code offset, flags)])`` of a class."""
         if not cls.data:
-            return [], []
+            return [], [], []
+        if self._last[0] == (cls.name, cls.data):      # asked for fields, constants and code one after the other
+            return self._last[1]
         at, counts = cls.data, []
         for _ in range(4):
             value, at = self._leb(at)
@@ -269,21 +276,21 @@ class Dex:
         self._work -= sum(counts)
         if self._work < 0:
             raise IndexError("too many members")
-        statics, methods, index = [], [], 0
+        statics, fields, methods, index = [], [], [], 0
         for n in range(counts[0] + counts[1]):
             diff, at = self._leb(at)
             _flags, at = self._leb(at)
             index = diff if n in (0, counts[0]) else index + diff
-            if n < counts[0]:
-                statics.append(index)
+            (statics if n < counts[0] else fields).append(index)
         for n in range(counts[2] + counts[3]):
             diff, at = self._leb(at)
-            _flags, at = self._leb(at)
+            flags, at = self._leb(at)
             code, at = self._leb(at)
             index = diff if n in (0, counts[2]) else index + diff
             if index < len(self._methods) and code:
-                methods.append((index, code))
-        return statics, methods
+                methods.append((index, code, flags))
+        self._last = (cls.name, cls.data), (statics, fields, methods)
+        return self._last[1]
 
     def constants(self, cls: Class) -> list:
         """``(field name, text)`` of static final strings, such as the fields of BuildConfig."""
@@ -291,7 +298,7 @@ class Dex:
             return []
         out, data = [], self.data
         try:
-            statics, _ = self._members(cls)
+            statics = self._members(cls)[0]
             count, at = self._leb(cls.static_values)
             for index in statics[:min(count, 20_000)]:
                 head = data[at]
@@ -308,38 +315,146 @@ class Dex:
             pass
         return out
 
-    def methods(self, cls: Class, wanted: Callable, budget: list) -> Iterator[Method]:
-        """Decoded methods of ``cls``. ``wanted(class, name)`` selects the calls to report;
-        ``budget[0]`` is the number of code units left."""
+    def field_names(self, cls: Class) -> list:
+        """Names of the instance fields."""
         try:
-            members = self._members(cls)[1]
+            return [self._fields[i][2] for i in self._members(cls)[1][:200] if i < len(self._fields)]
+        except IndexError:
+            return []
+
+    # ── annotations ──────────────────────────────────────────────────────────
+    def annotated(self, cls: Class) -> "Annotations":
+        """Runtime and class annotations of the fields, methods and parameters. Damaged tables give what was read."""
+        out = Annotations()
+        if not cls.annotations:
+            return out
+        try:
+            _own, *counts = struct.unpack_from("<IIII", self.data, cls.annotations)
+            at = cls.annotations + 16
+            for table, count in zip((out.fields, out.methods, out.parameters), counts):
+                for _ in range(min(count, 65_536)):
+                    index, where = struct.unpack_from("<II", self.data, at)
+                    at += 8
+                    if table is out.parameters:
+                        size = min(struct.unpack_from("<I", self.data, where)[0], 256)
+                        table[self._method_ref(index)] = [
+                            self._annotation_set(ref) for ref in struct.unpack_from(f"<{size}I", self.data, where + 4)]
+                    elif table is out.methods:
+                        table[self._method_ref(index)] = self._annotation_set(where)
+                    elif index < len(self._fields):
+                        table[self._fields[index][2]] = self._annotation_set(where)
+        except (struct.error, IndexError):
+            pass
+        return out
+
+    def _method_ref(self, index: int) -> tuple:
+        """``(name, descriptor)`` of a method."""
+        _cls, proto, name = self._methods[index]
+        return name, self._desc(proto)
+
+    def _spend(self) -> None:
+        self._ann_work -= 1
+        if self._ann_work < 0:            # many classes may point at one large set
+            raise IndexError("too many annotations")
+
+    def _annotation_set(self, at: int) -> list:
+        """``[(type, {element: value})]``."""
+        if not at:
+            return []
+        out = []
+        for where in struct.unpack_from(f"<{min(struct.unpack_from('<I', self.data, at)[0], 256)}I", self.data, at + 4):
+            self._spend()
+            if self.data[where] <= 1:     # visibility: build or runtime; 2 is the compiler's own
+                out.append(self._annotation(where + 1, 0)[0])
+        return out
+
+    def _annotation(self, at: int, depth: int) -> tuple:
+        kind, at = self._leb(at)
+        size, at = self._leb(at)
+        values = {}
+        for _ in range(min(size, 256)):
+            name, at = self._leb(at)
+            values[self._string(name)], at = self._value(at, depth + 1)
+        return (dotted(self._type(kind)), values), at
+
+    def _value(self, at: int, depth: int) -> tuple:
+        """One encoded value: text, number, boolean, list, nested annotation, or the name of a type or enum constant."""
+        self._spend()
+        if depth > 8:
+            raise IndexError("annotation nested too deep")
+        kind, size = self.data[at] & 0x1F, (self.data[at] >> 5) + 1
+        at += 1
+        if kind == 0x1C:
+            count, at = self._leb(at)
+            out = []
+            for _ in range(count):
+                item, at = self._value(at, depth + 1)
+                out.append(item)
+            return out, at
+        if kind == 0x1D:
+            return self._annotation(at, depth)
+        if kind in (0x1E, 0x1F):
+            return (size > 1 if kind == 0x1F else None), at
+        number = int.from_bytes(self.data[at:at + size], "little")
+        if kind == 0x17:
+            return self._string(number), at + size
+        if kind == 0x18:
+            return dotted(self._type(number)), at + size
+        if kind == 0x1B:
+            return (self._fields[number][2] if number < len(self._fields) else ""), at + size
+        return number, at + size
+
+    # ── code ─────────────────────────────────────────────────────────────────
+    def methods(self, cls: Class, wanted: Callable, budget: list, flow=None, bridges=frozenset()) -> Iterator[Method]:
+        """Decoded methods of ``cls``. ``wanted(class, name)`` selects the calls to report; ``budget[0]`` is the
+        number of code units left. ``flow`` records what moves between methods; ``bridges`` names those a page can call."""
+        try:
+            members = self._members(cls)[2]
         except IndexError:
             return
-        for index, code in members:
+        for index, code, flags in members:
             if budget[0] <= 0:
                 return
             _cls, proto, name = self._methods[index]
-            method = Method(cls, name, self._desc(proto))
+            method = Method(cls, name, self._desc(proto), static=bool(flags & STATIC))
             try:
-                self._walk(method, code, wanted, budget)
+                self._walk(method, code, wanted, budget, flow, (name, method.desc) in bridges)
             except (struct.error, IndexError):
                 pass                  # damaged code: keep what was read
             yield method
 
-    def _callee(self, index, wanted):
-        """Cached ``(class, name, descriptor, report?, effect)`` of a method reference."""
+    def _callee(self, index, wanted, flow):
+        """Cached ``(class, name, descriptor, report?, effect, id of an own method)`` of a method reference."""
         row = self._callees.get(index)
         if row is None:
             if index >= len(self._methods):
-                row = ("", "", "()V", False, None)
+                row = ("", "", "()V", False, None, None)
             else:
                 c, proto, name = self._methods[index]
-                cls = dotted(self._type(c))
-                row = (cls, name, self._desc(proto), bool(wanted(cls, name)), _EFFECTS.get(cls))
+                cls, desc = dotted(self._type(c)), self._desc(proto)
+                effect = effect_of(cls, name, desc) if flow else None
+                own = flow.ident(cls, name, desc) if flow and not effect and cls[:1] != "[" and flow.own(cls) else None
+                row = (cls, name, desc, bool(wanted(cls, name)), effect, own)
             self._callees[index] = row
         return row
 
-    def _walk(self, m: Method, offset: int, wanted, budget):
+    def _class_tag(self, op, index, flow):
+        """Tag of a class constant or of a new object of one of the app's own classes."""
+        key = (op, index)
+        if key not in self._class_tags:
+            name = dotted(self._type(index))
+            own = flow is not None and name[:1] != "[" and flow.own(name)
+            self._class_tags[key] = Tag(mark=("type:" if op == 0x1C else "class:") + name) if own else None
+        return self._class_tags[key]
+
+    def _followed_field(self, index):
+        """Graph node of a field whose type is worth following, else ``None``."""
+        if index >= len(self._fields):
+            return None
+        c, kind, name = self._fields[index]
+        return ("fld", dotted(self._type(c)), name) if self._type(kind) in _TRACKED else None
+
+    def _walk(self, m: Method, offset: int, wanted, budget, flow, bridge):
         size = struct.unpack_from("<I", self.data, offset + 12)[0]
         size = min(size, (len(self.data) - offset - 16) // 2, budget[0])
         budget[0] -= size + 8
@@ -347,6 +462,9 @@ class Dex:
         if sys.byteorder == "big":
             code.byteswap()
         regs: dict = {}
+        if flow:
+            registers, words = struct.unpack_from("<HH", self.data, offset)
+            regs = {registers - words + at: tag for at, tag in flow.enter(m, bridge).items() if at < words}
         result = None
         i = 0
         while i < size:
@@ -356,10 +474,12 @@ class Dex:
             if action == 0:
                 if 0x0E <= op <= 0x11:
                     m.returns = regs.get(word >> 8) if op != 0x0E else None
+                    if flow and op == 0x11 and type(m.returns) is Tag and m.returns.origins:
+                        flow.returned(m, m.returns.origins)
             elif action == 1:
                 regs.pop(word >> 8 if DEST[op] == 1 else word >> 8 & 15, None)
             elif action == 7:         # invoke
-                cls, name, desc, report, effect = self._callee(code[i + 1], wanted)
+                cls, name, desc, report, effect, own = self._callee(code[i + 1], wanted, flow)
                 m.invokes += 1
                 m.only_call = (cls, name) if m.invokes == 1 else ()
                 result = None
@@ -368,15 +488,17 @@ class Dex:
                 else:
                     n, more = word >> 12, code[i + 2]
                     args = (more & 15, more >> 4 & 15, more >> 8 & 15, more >> 12, word >> 8 & 15)[:n]
-                if report or effect or regs:
+                if report or effect or regs or own is not None:
                     values = tuple(regs.get(a) for a in args)
                     if report:
                         m.calls.append(Call(cls, name, desc, _narrow(values, desc, op in (0x71, 0x77))))
                     if len(values) > 1 and type(values[-1]) is str and type(values[-2]) is str and not effect:
                         m.pairs.append(values[-2:])
                     if effect:
-                        result = effect(name, desc, values, args, regs)
+                        result = effect((flow, m, i), name, desc, values, args, regs)
                     else:
+                        if own is not None:
+                            result = flow.call(m, i, own, desc, _narrow(values, desc, op in (0x71, 0x77)))
                         for a, v in zip(args, values):
                             if type(v) is Tag and v.fixed in ("zero", "table"):
                                 regs.pop(a, None)     # the callee may fill the array (SecureRandom.nextBytes)
@@ -428,12 +550,27 @@ class Dex:
             elif action == 9:
                 m.branches += 1
             elif action == 10:
-                regs.pop(word >> 8, None)
-                if code[i + 1] < len(self._fields):
+                to = word >> 8 if op == 0x62 else word >> 8 & 15
+                node = self._followed_field(code[i + 1]) if flow else None
+                if node and flow.own(node[1]):
+                    regs[to] = Tag(frozenset((node,)))
+                else:
+                    regs.pop(to, None)
+                if op == 0x62 and code[i + 1] < len(self._fields):
                     c, _t, name = self._fields[code[i + 1]]
                     m.fields.append((dotted(self._type(c)), name))
+            elif action == 12:
+                tag = self._class_tag(op, code[i + 1], flow)
+                if tag:
+                    regs[word >> 8] = tag
+                else:
+                    regs.pop(word >> 8, None)
             elif action == 11:
                 value = regs.get(word >> 8 if op == 0x69 else word >> 8 & 15)
+                if flow and type(value) is Tag and value.origins:
+                    node = self._followed_field(code[i + 1])
+                    if node:
+                        flow.link(value.origins, node)
                 if type(value) is str and code[i + 1] < len(self._fields):
                     m.pairs.append((self._fields[code[i + 1]][2], value))
             elif word:                # nop: 0x0100/0x0200 switch tables, 0x0300 array data
@@ -467,71 +604,3 @@ def _narrow(values, desc, static):
         out.append(values[i] if i < len(values) else None)
         i += 2 if kind in "JD" and not array_type else 1
     return tuple(out)
-
-
-# ── what library calls do to their result ────────────────────────────────────
-
-def _tag(value) -> Tag:
-    return value if type(value) is Tag else Tag()
-
-
-def _intent(name, desc, values, args, regs):
-    if name in ("getParcelableExtra", "parseUri", "parseIntent") and not (
-            name.startswith("parse") and not _tag(values[0] if values else None).intent):
-        return NESTED
-    if name in ("getStringExtra", "getData", "getDataString", "getExtras", "getBundleExtra", "getCharSequenceExtra"):
-        return INTENT
-    return None
-
-
-def _carry(name, desc, values, args, regs):
-    """Values read out of an Intent-derived object stay Intent-derived."""
-    if values and _tag(values[0]).intent and name in (
-            "getString", "getQueryParameter", "toString", "getLastPathSegment", "getPath", "getFragment", "get",
-            "getEncodedQuery", "getQuery", "getCharSequence", "decode", "valueOf", "parse", "buildUpon", "build",
-            "trim", "replace", "substring", "toExternalForm"):
-        return INTENT
-    if values and _tag(values[0]).intent and name == "getParcelable":
-        return NESTED
-    return None
-
-
-def _text(name, desc, values, args, regs):
-    if name == "concat" and len(values) == 2:
-        if any(not isinstance(v, str) for v in values):
-            return Tag(intent=any(_tag(v).intent for v in values), concat=True)
-    elif name == "format":
-        return CONCAT
-    elif name == "getBytes" and values and isinstance(values[0], str):
-        return FIXED
-    elif name == "toCharArray" and values and isinstance(values[0], str):
-        return FIXED
-    return _carry(name, desc, values, args, regs)
-
-
-def _builder(name, desc, values, args, regs):
-    if not values:
-        return None
-    mine = _tag(values[0])
-    if name in ("append", "insert", "<init>") and len(values) > 1:
-        added = values[1]
-        if name == "append" and not isinstance(added, (str, int)) or type(added) is Tag:
-            mine = Tag(intent=mine.intent or _tag(added).intent, concat=True)
-            regs[args[0]] = mine
-    return mine if mine != Tag() and name != "<init>" else None
-
-
-def _bytes(name, desc, values, args, regs):
-    """Copies and decodings of fixed bytes are fixed too."""
-    first = values[0] if values else None
-    if name in ("copyOf", "copyOfRange", "decode", "clone") and (_tag(first).fixed or name == "decode" and isinstance(first, str)):
-        return FIXED
-    return None
-
-
-_EFFECTS = {
-    "android.content.Intent": _intent, "android.net.Uri": _carry, "android.os.Bundle": _carry,
-    "android.net.Uri$Builder": _carry, "java.net.URL": _carry, "java.net.URLDecoder": _carry,
-    "java.lang.Object": _carry, "java.lang.String": _text, "java.lang.StringBuilder": _builder,
-    "java.lang.StringBuffer": _builder, "java.util.Arrays": _bytes, "android.util.Base64": _bytes,
-}
