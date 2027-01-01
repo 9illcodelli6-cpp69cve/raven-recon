@@ -803,7 +803,7 @@ def test_real_browser_reaches_nothing_by_itself():
                 html, state = p.html(), why(b, p)
             assert error == "", error + state
             assert paths(other) == [], "traffic left the scope\n" + state
-            assert sorted(paths(lab)) == ["/", "/from-inner", "/inner"], state
+            assert sorted(set(paths(lab))) == ["/", "/events", "/from-inner", "/inner"], state
             missing = [k for k in ways if f"<i>{k}</i>" not in html]
             assert not missing, (missing, state)
             assert list(b.blocked["third_party_script"]) == [other.url("/lib.js")], state

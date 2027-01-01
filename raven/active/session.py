@@ -141,7 +141,8 @@ class Session:
     _lock: Any = field(default_factory=threading.Lock)
 
     def __post_init__(self):
-        secrets = {v for headers in self.identities.values() for k, v in dict(headers).items() if v and is_credential(k)}
+        secrets = {v for headers in self.identities.values() for k, v in dict(headers).items()
+                   if v and (is_credential(k) or k.lower().startswith("x-") and len(v) >= 8)}
         if secrets and isinstance(getattr(self.client, "secrets", None), set):
             self.client.secrets |= secrets
 

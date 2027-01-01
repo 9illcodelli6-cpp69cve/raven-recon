@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from dataclasses import replace
@@ -45,6 +46,9 @@ def add_arguments(p) -> None:
     g.add_argument("--out", type=Path, metavar="DIR", help="folder for report.md, result.json, capsules.json and audit.jsonl")
 
 
+_IDENTIFIES = re.compile(r"^user-agent$|bug|bounty|hacker|h1|intigriti|yeswehack|ywh|bugcrowd|research|pentest|scan|test|purpose|contact", re.I)
+
+
 def rules_from(args) -> Rules:
     from ..active.cli import RISK_FLAGS, _scope
     scope = _scope(args) if args.scope else None
@@ -59,11 +63,13 @@ def rules_from(args) -> Rules:
               "allow": tuple(dict.fromkeys((*rules.allow, *(RISK_FLAGS[a] for a in args.allow)))),
               "deny_paths": (*rules.deny_paths, *args.deny_path)}
     change.update({k: v for k, v in (("rate", args.rate), ("max_requests", args.budget), ("max_minutes", args.minutes)) if v is not None})
+    policy = _read(args.policy, 2_000_000) if args.policy else ""
     named = {k.lower() for k, _ in rules.headers}
-    change["headers"] = (*rules.headers, *(h for h in args.header if h[0].lower().startswith(("x-", "user-agent")) and h[0].lower() not in named
-                                           and not _secret(h[0])))
+    # Sent to every host in scope, so only what tells the program who you are: any other header is your session's.
+    change["headers"] = (*rules.headers, *(h for h in args.header if h[0].lower() not in named and not _secret(h[0])
+                                           and (_IDENTIFIES.search(h[0]) or h[0].lower() in policy.lower())))
     rules = replace(rules, **change)
-    return with_policy(rules, _read(args.policy, 2_000_000)) if args.policy else rules
+    return with_policy(rules, policy) if args.policy else rules
 
 
 def _secret(name: str) -> bool:

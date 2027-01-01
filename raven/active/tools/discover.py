@@ -47,6 +47,7 @@ from .. import wordlists
 from ..compare import lines as _lines, normalise
 from ..http import Req, Resp
 from ..session import Param, ToolResult
+from .crawl import acts
 
 NAME = "discover"
 HELP = "find files, directories and API routes, filtering the target's own 'not found' answers"
@@ -305,7 +306,7 @@ def expand(words, extensions) -> list:
 
 def is_action(word: str) -> bool:
     """A plain GET on such a name may do something (end the session, delete ...)."""
-    return bool(_ACTION.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", word).lower()))
+    return bool(_ACTION.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", word).lower())) or acts("/" + quote(word.lstrip("/"), safe="/?=&%"))
 
 
 def page_words(resp: Resp, url: str, api: bool = False) -> list:

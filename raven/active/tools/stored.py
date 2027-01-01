@@ -517,7 +517,7 @@ class StoredRun:
             fields, left = text_fields(req, self.wanted)
             if not self.client.allows(req.url):
                 self.notes.append(f"left out, outside the engagement scope: {name}")
-            elif dangerous(req.url):
+            elif dangerous(req.url, not req.state_changing):
                 self.notes.append(f"left out, the URL looks destructive: {name}")
             elif not self.wanted and any(re.search(r"passw|pwd", n, re.I) for n in left):
                 self.notes.append(f"left out, it carries a password (login, registration?); name the fields to test it: {name}")

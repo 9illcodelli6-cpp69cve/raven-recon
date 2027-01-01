@@ -40,14 +40,14 @@ READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE", "PROPFIND", "REPORT
 MAX_RETRY_AFTER = 30.0
 MAX_CURL_BODY = 20_000
 RESPONSE_TIMEOUTS = 3           # a whole response may take this many read timeouts
-_SECRET_NAME = re.compile(r"auth|cookie|token|key|secret|session|csrf|xsrf|passw|credential", re.I)
+_SECRET_NAME = re.compile(r"auth|cookie|token|key|secret|session|csrf|xsrf|passw|credential|jwt|bearer|(?:^|[-_])(?:sid|sso|ticket)(?:$|[-_])", re.I)
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 
 
 def is_credential(name: str) -> bool:
     """Header names that hold a session or key, custom ones (``X-Session``) included."""
     low = name.lower()
-    return low in CREDENTIAL_HEADERS or bool(_SECRET_NAME.search(low)) and not low.startswith(("sec-", "access-control-"))
+    return low in CREDENTIAL_HEADERS or bool(_SECRET_NAME.search(low)) and not low.startswith(("sec-", "access-control-", "user-agent"))
 
 
 class _TimedReader(io.RawIOBase):
