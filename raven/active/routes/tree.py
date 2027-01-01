@@ -17,7 +17,7 @@ MAX_LEXED = 30_000_000              # characters turned into tokens
 
 _EXT = {".js": "js", ".mjs": "js", ".cjs": "js", ".jsx": "js", ".ts": "js", ".mts": "js", ".cts": "js", ".tsx": "js", ".py": "py", ".rb": "rb",
         ".php": "php", ".java": "java", ".kt": "java", ".cs": "cs", ".go": "go", ".rs": "rs"}
-_CONFIG = re.compile(r"(?:^|/)(?:application[\w.-]*\.(?:properties|ya?ml)|next\.config\.\w+|security\.ya?ml|routes\.ya?ml|package\.json)$")
+_CONFIG = re.compile(r"(?:^|/)(?:application[\w.-]*\.(?:properties|ya?ml)|next\.config\.\w+|security\.ya?ml|routes\.ya?ml|package\.json|web\.xml)$")
 _NEVER = frozenset("node_modules bower_components vendor .git .hg .svn __pycache__ .venv venv site-packages .tox .mypy_cache .gradle .idea .next "
                    ".nuxt .svelte-kit .turbo .yarn .terraform Pods DerivedData obj".split())
 _BUILT = frozenset("dist build out target coverage".split())

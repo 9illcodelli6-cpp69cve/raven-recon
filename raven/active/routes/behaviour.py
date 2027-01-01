@@ -20,7 +20,7 @@ MAX_HOPS = 2
 _WHO = frozenset("""user users uid userid session sessions token tokens auth authorization authenticated authenticate authentication principal identity jwt claims cookie cookies
     bearer credential credentials login logged loggedin signed account apikey operator subject viewer actor secret sid passport guard member subscriber""".split())
 _ROLE = frozenset("""admin admins administrator role roles permission permissions perm perms privilege privileges can scope scopes superuser staff owner ownership policy ability
-    capability capabilities cap acl moderator editor manage""".split())
+    capability capabilities cap acl moderator editor manage group groups""".split())
 _TENANT = frozenset("tenant tenants org orgs organization organisation workspace team company".split())
 _CSRF = frozenset("csrf xsrf nonce origin referer referrer forgery samesite".split())
 _INPUT = frozenset("body query params param form args json input payload formdata postform formvalue dto".split())
@@ -46,7 +46,8 @@ _WORD = re.compile(r"^(?:if|else|elif|elsif|for|foreach|while|switch|case|catch|
 @dataclass
 class Body:
     """A function body: tokens ``a`` to ``b`` of ``src``. ``mode`` says how a request gets past it: by a ``next`` call,
-    because the function returns (``falls``), because it returns true (``bool``), or unless it aborts (``gin``)."""
+    because the function returns (``falls``; ``hook`` when any answer given there ends the request), because it returns true (``bool``), unless it aborts (``gin``), or because it
+    answers at all (``page``: the handler or script itself, which may end with ``exit``)."""
 
     src: object
     a: int
@@ -100,6 +101,7 @@ class Judge:
 
     def __init__(self, resolve=None):
         self.resolve = resolve or (lambda body, i, first: None)
+        self.include = lambda body, a, b: None       # PHP: the script behind a require statement
         self.known: dict = {}
 
     def helper(self, body: Body, i: int, first: int, depth: int = 0):
@@ -113,7 +115,12 @@ class Judge:
 
     def handler(self, body: Body) -> list:
         """Guards a handler applies itself, in its own code or through a helper of the project."""
-        return body_guards(body.src, body.a, body.b, lambda i: self.helper(body, i, body.src.before(i)[1], 1))
+        found = body_guards(body.src, body.a, body.b, lambda i: self.helper(body, i, body.src.before(i)[1], 1))
+        if found and not any(g.kind == "role" for g in found):
+            verdict = self.judge(replace(body, mode="page"))
+            if verdict.kind == "role":
+                found.append(Guard("check in the handler", "handler", "role", "body", verdict.why, verdict.at))
+        return found
 
     def judge(self, body: Body, depth: int = 0) -> Verdict:
         key = (body.src.name, body.a, body.mode)
@@ -151,7 +158,7 @@ class _Walk:
         falls = self.block(b.a, min(b.b, b.a + MAX_STEPS), out)
         if b.b - b.a > MAX_STEPS:
             return Verdict("unknown", "the body is too long to follow", b.place, refuses=True)
-        if falls and b.mode in ("falls", "gin") and not self.nested:
+        if falls and b.mode in ("falls", "hook", "gin", "page") and not self.nested:
             self.passed(out, "the end is reached")
         got = out.got
         at = b.place
@@ -291,6 +298,10 @@ class _Walk:
             return end + 1, self.block(i + 2, end, out)
         if self.lang == "py" and (t[i] == "@" or x in ("def", "class") or x == "async" and t[i + 1] == "def"):
             return self.inner_def(i, b, out)
+        if self.body.mode == "page" and self.lang == "php" and (x == "function" and k[i + 1] == "i" or x in ("class", "trait", "interface", "final", "abstract")):
+            while i < b and t[i] not in ("{", ";"):  # a declaration in a script runs nothing
+                i = self.m[i] + 1 if self.m[i] > i else i + 1
+            return (self.s.end(i) + 1 if t[i] == "{" else i + 1), True
         if x == "function" and k[i + 1] == "i" and t[i + 2] == "(" or x == "async" and t[i + 1] == "function" and k[i + 2] == "i":
             paren = i + 2 + (x == "async")
             return self.inner(paren, i, b, out)
@@ -329,7 +340,7 @@ class _Walk:
         self.configured(names)
         mine = _Out()
         falls = self.block(a, b, mine)
-        if falls and self.body.mode in ("falls", "gin"):
+        if falls and self.body.mode in ("falls", "hook", "gin", "page"):
             self.passed(mine, "the end is reached")
         out.merge(mine)
         self.calls = before
@@ -549,6 +560,17 @@ class _Walk:
             if tail > 0 and self.answers(tail + 1, b, set()):        # current_user or redirect_to login_path
                 value, facets = self.truth(a, tail)
                 return self.choose(_not(value), facets, s.raw(a, tail, 80), (tail + 1, b), None, out)
+        if x in ("require", "require_once", "include", "include_once") and self.lang == "php":
+            target = self.judge.include(self.body, a, b) if self.depth < 4 else None
+            v = self.judge.judge(target, self.depth + 1) if target else None
+            if v is not None and v.protects:
+                out.add(v.kind, f"{v.at.rpartition(':')[0]}: {v.why}")
+                return False
+            if v is not None and v.flaw == "goes on after refusing":
+                out.pending = out.pending or v.why
+            elif v is not None and v.refuses or target is None and kind_of(s.raw(a + 1, b, 120).rpartition("/")[2].split(".")[0]) in ("auth", "role"):
+                out.add("opaque", f"{s.raw(a, b, 80)} was not followed")
+            return True
         if x in ("abort_if", "abort_unless", "throw_if", "throw_unless") and t[a + 1] == "(" and len(s.args(a + 1)) > 1:
             rows = s.args(a + 1)
             value, facets = self.truth(*rows[0])
@@ -626,13 +648,18 @@ class _Walk:
                 out.add("auth" if out.pending or "who" in facets | mine else "?", s.raw(a, b, 100))
                 out.pending = ""
             return False
+        if self.body.mode == "page" and (returns or stops) and not raised and not refused and "csrf" not in dict(got):
+            if x == "return" and self.follow(a, b, skip, out) is False:
+                return False
+            self.passed(out, "it answers")
+            return False
         if returns or stops or raised or rails:
             if not got:
                 if returns and x == "return":
                     followed = self.follow(a, b, skip, out)
                     if followed is False:
                         return False
-                    if self.body.mode == "falls" and not any(p[3] == start for p in nested) and not self.returns_inner(start, b):
+                    if self.body.mode in ("falls", "hook") and not any(p[3] == start for p in nested) and not self.returns_inner(start, b):
                         self.passed(out, "a plain return")
                     elif b - start > 1 and not nested and not self.returns_inner(start, b):
                         out.add("stop", f"returns without calling the handler: {s.raw(a, b, 80)}")
@@ -641,8 +668,8 @@ class _Walk:
                 elif stops or rails:
                     out.add("stop", s.raw(a, b, 80))
             return False
-        if self.lang == "js" and self.body.mode == "falls" and got and refused:
-            return False                             # Fastify: an answer given in a hook ends the request
+        if refused and (self.body.mode == "hook" or self.lang == "js" and self.body.mode == "falls"):
+            return False
         if refused:
             out.pending = out.pending or f"it answers {refused} but does not stop there"
         return self.follow(a, b, skip, out) is not False
@@ -797,7 +824,11 @@ class _Walk:
                     out.add(v.kind, f"{name}(): {v.why}")
                 continue
             kind = kind_of(name)
-            if kind in ("auth", "role") and words & _ASKS:
+            if words & _CSRF and words & _ASKS | {"check"} & words:
+                last = self.s.args(i + 1)[-1] if t[i + 1] == "(" and len(self.s.args(i + 1)) > 2 else (0, 0)
+                if t[last[0]] != "false":            # check_ajax_referer("x", "n", false) only returns an answer, which nobody reads here
+                    out.add("csrf", f"{name}()")
+            elif kind in ("auth", "role") and words & _ASKS:
                 out.add("named " + kind, f"hands over to {name}(), which is not in the tree")
                 if "next" in given:
                     return False

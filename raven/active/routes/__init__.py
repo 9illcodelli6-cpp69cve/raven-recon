@@ -12,7 +12,7 @@ from . import gaps
 from .model import Result, compose
 from .tree import Tree, TreeError, read_tree
 
-MODULES = ("js", "nest", "nextjs", "python", "django", "rails", "php", "jvm", "dotnet", "golang", "rust")
+MODULES = ("js", "nest", "nextjs", "python", "django", "rails", "php", "jvm", "dotnet", "golang", "rust", "wordpress", "odoo", "aioweb", "jaxrs", "phpfiles")
 
 
 def extract(tree: Tree) -> Result:

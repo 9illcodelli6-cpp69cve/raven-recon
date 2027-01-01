@@ -95,6 +95,10 @@ class Spring:
 
     # ── reading ──────────────────────────────────────────────────────────────
 
+    def marked(self, annos: list) -> bool:
+        """Whether a method with these annotations is a handler."""
+        return any(a[0].rpartition(".")[2] in _MAPPINGS for a in annos)
+
     def read(self, s) -> None:
         open_types: dict = {}
         i = 0
@@ -115,7 +119,7 @@ class Spring:
                 i = j + 1
                 continue
             owner = open_types.get(s.up[start])
-            if owner is None or not any(a[0].rpartition(".")[2] in _MAPPINGS for a in annos):
+            if owner is None or not self.marked(annos):
                 continue
             stop = j + 60
             while j < stop and t[j] not in ("(", ";", "{", "}", "=", ""):

@@ -43,7 +43,8 @@ _BODY_ASK = frozenset("check verify require protect authenticate authorize valid
 _JS_SESSION = frozenset(("getToken", "getSession", "currentUser"))        # next-auth, Clerk and the like
 _DENIALS = frozenset("Unauthorized Forbidden UnauthorizedError ForbiddenError UnauthorizedException ForbiddenException AccessDeniedException "
                      "PermissionDenied NotAuthenticated StatusUnauthorized StatusForbidden UNAUTHORIZED FORBIDDEN Unauthenticated "
-                     "HTTP_401_UNAUTHORIZED HTTP_403_FORBIDDEN Forbid denyAccessUnlessGranted is_authenticated isAuthenticated".split())
+                     "HTTP_401_UNAUTHORIZED HTTP_403_FORBIDDEN HTTPUnauthorized HTTPForbidden NotAuthorizedException UnauthorizedHttpException "
+                     "AccessDeniedHttpException AuthorizationException AccessError AccessDenied NotAuthorized Forbid denyAccessUnlessGranted is_authenticated isAuthenticated".split())
 
 
 @lru_cache(maxsize=8192)
@@ -318,7 +319,10 @@ class Result:
             self.dropped += 1
 
     def lead(self, kind: str, severity: str, title: str, evidence: str, src, i: int, label: str) -> None:
-        row = (kind, severity, title, evidence, src.name, src.line(i), label)
+        self.lead_at(kind, severity, title, evidence, src.name, src.line(i), label)
+
+    def lead_at(self, kind: str, severity: str, title: str, evidence: str, file: str, line: int, label: str) -> None:
+        row = (kind, severity, title, evidence, file, line, label)
         if row not in self.found and len(self.found) < 2000:
             self.found.append(row)
 

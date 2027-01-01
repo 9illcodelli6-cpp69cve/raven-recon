@@ -576,7 +576,7 @@ class Program:
 
     def mode(self, fn, fw: str) -> str:
         """A Fastify hook without ``done`` lets the request go on by returning."""
-        return "falls" if fw == "fastify" and len(fn.params) < 3 else "next"
+        return "hook" if fw == "fastify" and len(fn.params) < 3 else "next"
 
     def handler(self, f: JsFile, a: int, b: int, depth: int = 0) -> tuple:
         """``(name, file, body range or None)`` of a handler expression; wrappers such as asyncHandler(fn) are opened."""

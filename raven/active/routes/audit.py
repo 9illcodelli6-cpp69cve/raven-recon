@@ -31,8 +31,9 @@ class Lead:
 
 # The clearer the contradiction inside the project, the earlier in the list.
 _ORDER = {k: n for n, k in enumerate((
-    "guard_outlier", "guard_ineffective", "guard_not_applied", "sudo_by_id", "nonce_only", "login_only", "permission_missing", "redirect_without_exit", "mass_assignment",
-    "unguarded_sibling", "tenant_outlier", "csrf_outlier", "csrf_off", "weaker_guard", "unguarded_write", "unjudged_guard"))}
+    "guard_outlier", "guard_ineffective", "guard_not_applied", "redirect_without_exit", "sudo_by_id", "nonce_only", "login_only", "public_write",
+    "permission_missing", "mass_assignment",
+    "unguarded_sibling", "tenant_outlier", "csrf_outlier", "csrf_off", "weaker_guard", "unguarded_write", "verb_tampering", "unjudged_guard"))}
 MIN_HOLDERS, MIN_SHARE = 3, 0.75    # an outlier: this many siblings have a guard, and this part of them
 
 
@@ -81,6 +82,7 @@ def leads(res: Result) -> list:
     # routes that are open by design or could not be judged say nothing about the rule of the group
     judged = {id(v): sum(bool(_named(s)) or not (s.public or s.state == "unknown" or open_by_name(s)) for s in v) for v in tables}
     out, seen, unsure = [], set(), defaultdict(list)
+    told = {(file, line) for _, _, _, _, file, line, _ in res.found}      # an extractor said it more exactly
 
     def add(kind, severity, title, evidence, r, siblings=(), share=0.0):
         key = (kind, r.file, r.line, r.method, r.path)
@@ -89,7 +91,7 @@ def leads(res: Result) -> list:
             out.append(Lead(kind, severity, title, evidence, r.file, r.line, f"{r.method} {r.path}", r.method if r.method != ANY else "GET", tuple(siblings), share))
 
     for r in routes:
-        if r.protected or r.public or r.blind or open_by_name(r):
+        if r.protected or r.public or r.blind or open_by_name(r) or (r.file, r.line) in told:
             continue
         if r.state == "unknown":
             g = next(g for g in r.guards if g.kind == "unknown")
@@ -126,7 +128,7 @@ def leads(res: Result) -> list:
             if len(holders) < MIN_HOLDERS or len(holders) < MIN_SHARE * len(of):
                 continue
             for r in of:
-                if not any(g.kind in (kind, "unknown") for g in r.guards) and not open_by_name(r):
+                if not any(g.kind in (kind, "unknown") for g in r.guards) and not open_by_name(r) and (r.file, r.line) not in told:
                     names = [f"{s.method} {s.path} ({next(g.name for g in s.guards if g.kind == kind)})" for s in holders[:3]]
                     add(kind + "_outlier", "low" if kind == "tenant" else "info", title, f"{r.method} {r.path} -> {r.handler or '?'} has {lacks}; {len(holders)} of {len(of)} comparable routes of the "
                         "same router or class have one, e.g. " + "; ".join(names), r, names, len(holders) / len(of))
