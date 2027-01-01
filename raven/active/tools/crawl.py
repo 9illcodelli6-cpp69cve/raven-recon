@@ -66,6 +66,7 @@ PARAMS = (
 )
 
 MAX_SCRIPTS, MAX_MAPS, MAX_SITEMAPS, MAX_ORIGINS = 60, 20, 15, 10
+MAX_TESTED_SCRIPTS = 10         # plain script files among the requests to test
 SHAPE_CAP, SLUG_CAP, PATH_CAP = 3, 12, 20       # fetches per shape / per slug template / per path
 MAX_KNOWN_URLS = 20_000                         # distinct URLs remembered
 MAX_REQUESTS = 1000                             # requests returned
@@ -1017,7 +1018,10 @@ class _Crawler:
         open_ = [u for u in self.depth if u not in self.visited and u not in self.dangerous
                  and self.failures[origin_of(u)] < 3]
         seen = set()
-        for req in [*map(Req, good), *self.unsent, *map(Req, open_)]:
+        # Scripts come last: one with a query is a program that answers (JSONP), the others may hold or name what is not for everybody.
+        scripts = sorted((u for u in res.js_files if u not in self.dangerous), key=lambda u: "?" not in u)
+        scripts = [u for u in scripts if "?" in u][:MAX_SCRIPTS] + [u for u in scripts if "?" not in u][:MAX_TESTED_SCRIPTS]
+        for req in [*map(Req, good), *self.unsent, *map(Req, open_), *map(Req, scripts)]:
             key = request_key(req)
             if key not in seen and len(res.requests) < MAX_REQUESTS:
                 seen.add(key)
