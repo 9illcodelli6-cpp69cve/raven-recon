@@ -25,7 +25,7 @@ Calling a customer's URL is the feature, so an incoming request at your server p
 3. Find out when the address is checked. Do all of this with your own hosts first:
    - at creation only: create with an allowed host, then change it through the update endpoint
    - redirects: your host answers 302 to a second path of your host; does the sender follow, and does a 307 preserve method and body?
-   - name resolution: a name of yours that points to a documentation address (192.0.2.1). Immediate refusal shows validation of the resolved address
+   - name resolution: a name of yours that points to a documentation address (192.0.2.1). Immediate refusal shows validation of the resolved address; acceptance proves little, as many deny-lists leave this range out
    - scheme and port: `http://`, a high port, a URL with user information
 4. If the redirect is followed and the delivery log shows the body, describe the chain. With permission, prove it with a single internal target which the program names, for example its canary host.
 5. Customisation: user-defined headers, method, or body templates. Header values with an encoded line break, or a `Host` override, extend what can be reached. Load `crlf-response-splitting` for the technique.

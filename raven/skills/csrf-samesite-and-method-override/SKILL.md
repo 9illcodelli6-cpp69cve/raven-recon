@@ -3,8 +3,9 @@ name: csrf-samesite-and-method-override
 description: Load when a write lacks a CSRF check but the session cookie is Lax or Strict. Looks for the GET form, method override, fresh-cookie window or same-site page that still gets the cookie sent.
 pack: client
 mode: guided
-when: has:cookie+has:form, param:_method, header:x-http-method-override, tech:laravel*, tech:rails*, tech:symfony*
+when: has:cookie+has:form, param:_method, header:x-http-method-override, tech:laravel*, tech:*rails*, tech:symfony*
 cwe: CWE-352, CWE-1275
+checks: csrf.token
 ops: analyzers.cookies, analyzers.csrf_review, analyzers.redirects_chain
 ---
 # CSRF Against SameSite Cookies
@@ -18,6 +19,7 @@ SameSite stops the classic hidden form, so a missing token alone no longer wins.
 
 ## Workflow
 1. Read `Set-Cookie` for every cookie the action needs, with `toolkit_run("analyzers.cookies")`. Delete cookies one by one in a copy of the request to learn which are needed; the strictest needed one decides.
+   `csrf.token` reports a missing or unchecked token as low when it saw `Lax` or `Strict`. That report is the entry ticket for this skill, not its result.
 2. Classify each needed cookie: `None`, explicit `Lax`, `Strict`, or no attribute.
 3. Try the action as a GET with the same fields. Then try it as a GET carrying `_method=POST`, `_method=PUT` or `X-HTTP-Method=...` in the query. Frameworks that support `_method` normally read it only from a POST body, so a GET that works is a routing mistake of this application.
 4. Look for something on the same site that makes requests for you: a client-side redirect, a page that fetches an address from its query, an image or link preview rendered by the app with your URL.

@@ -28,7 +28,7 @@ ops: analyzers.rate_limit_parse_headers, analyzers.rate_limit_report, analyzers.
    - the operation wrapped in a batch or alias (`api-batch-endpoints`, `graphql-batching-and-aliases`)
    - a client-supplied `X-Forwarded-For` value: a fresh counter means that the limiter trusts it
 4. Without a counter, send up to ten wrong attempts on your own account, then the correct value. If the correct value still works, no lock applied within that number.
-5. Work out the arithmetic instead of demonstrating it: a 6-digit code, valid for 10 minutes, with n attempts per request.
+5. Work out the arithmetic instead of demonstrating it: a 6-digit code, valid for 10 minutes, with the n attempts per minute that the observed answers allow.
 
 ## Evidence to keep
 - A table of time, status, remaining counter and the one thing that changed.

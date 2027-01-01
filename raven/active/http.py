@@ -242,6 +242,7 @@ class Client:
         self._clock = clock
         self._lock = threading.Lock()
         self._next: dict = {}
+        self.total_rate = False                  # one rate for all hosts together instead of one per host
 
     def allows(self, url: str) -> bool:
         try:
@@ -316,8 +317,6 @@ class Client:
         """Count one request and wait for its slot. Raises ``StopScan``."""
         if self.keeper is not None:
             self.keeper.wait()                   # another thread is logging in again
-        if self.gate is not None:
-            self.gate(host)
         with self._lock:
             if self.stop.is_set():
                 raise StopScan("stopped")
@@ -325,11 +324,14 @@ class Client:
                 raise StopScan(f"request budget reached ({self.max_requests})")
             self.sent += 1
             now = self._clock()
-            slot = max(now, self._next.get(host, 0.0))
-            self._next[host] = slot + 1.0 / self.rate
+            keys = (host, "") if self.total_rate else (host,)
+            slot = max(now, *(self._next.get(k, 0.0) for k in keys))
+            self._next.update(dict.fromkeys(keys, slot + 1.0 / self.rate))
         delay = slot - now
         if delay > 0 and self.stop.wait(delay):
             raise StopScan("stopped")
+        if self.gate is not None:                # last, so an answer given while it waited still counts
+            self.gate(host)
 
     def back_off(self, host: str, resp: Resp) -> None:
         if resp.status not in (429, 503):

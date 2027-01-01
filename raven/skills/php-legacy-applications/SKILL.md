@@ -5,7 +5,7 @@ pack: stack
 mode: auto
 when: tech:php+path:*.php, tech:php+param:page, tech:php+param:file, tech:phpinfo, tech:phpmyadmin, tech:adminer
 cwe: CWE-98, CWE-530, CWE-698, CWE-862
-checks: lfi.read, lfi.php_filter, exposure.backup_of_page, exposure.files, sqli.error, sqli.boolean, xss.reflected
+checks: lfi.read, lfi.php_filter, exposure.backup_of_page, exposure.files, sqli.error, sqli.boolean, xss.reflected, evali.expression
 tools: crawl, discover, params
 ops: analyzers.path_traversal_review, analyzers.sql_injection_surface, analyzers.error_leak
 ---
@@ -21,7 +21,7 @@ Without a framework each `.php` file is its own entry point and must bring its o
 
 ## Workflow
 1. Crawl, then sort addresses by directory: root, `/admin/`, `/includes/`, `/ajax/`, `/cron/`, `/api/`, `/old/`. Names in forms, scripts and `archive-urls` data add scripts that are no longer linked.
-2. `active_scan` with the listed checks. `exposure.backup_of_page` asks for editor copies of scripts (`.bak`, `~`, `.swp`), which turn a black box into source review.
+2. `active_scan` with the listed checks. `exposure.backup_of_page` asks for editor copies of scripts (`.bak`, `~`, `.swp`), which turn a black box into source review. `evali.expression` covers parameters that reach `eval()`, still found in old calculators and plugin hooks.
 3. Open every script once without a session. Look at the answer, not at the status.
 
 | Answer | Reading |

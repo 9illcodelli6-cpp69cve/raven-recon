@@ -22,6 +22,7 @@ An AI feature is worth testing only where untrusted text, private data and an ef
 1. `list_endpoints(contains=...)` with `chat`, `completion`, `assistant`, `copilot`, `agent`, `conversation`, `thread`, `embed`, `ingest`, `knowledge`. If this is thin, the operator runs `raven-active jsrecon https://app.example.com/ --scope app.example.com`; AI widgets are usually lazy chunks. `raven-active crawl --url https://app.example.com/ --scope app.example.com` adds the pages that embed them.
 2. In the bundles (`analyzers.js_endpoints_extract` on a saved chunk) look for the request fields: `messages`, `role`, `system`, `model`, `temperature`, `tools`, `tool_choice`, `attachments`, `conversation_id`, `parent_message_id`, `context`, `knowledge_base_id`. Anything in that list which the browser sends is client-controlled.
 3. Ask the operator for a HAR of one short conversation per feature, covering an upload, a shared chat and a deletion if the product has them. Load it with `importers.har_import`. Streams arrive as `text/event-stream` chunks or WebSocket frames (`analyzers.websocket_inspect_messages`).
+   From the same capture save the chat request with `{{prompt}}` in place of the message. The operator's `raven-active llm` needs it, see the next skills.
 4. Fill one row per feature in the table below and save it as `ai-map.md` with `write_file`.
 5. Score it. Untrusted input from *another person* plus private context plus an outgoing effect is the top row. A bot that answers from public documentation, with no account and no tools, is the last one.
 

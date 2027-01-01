@@ -5,7 +5,7 @@ pack: stack
 mode: auto
 when: tech:spring-boot, tech:spring-boot-actuator
 cwe: CWE-489, CWE-200, CWE-915, CWE-917
-checks: exposure.files, ssti.eval, sqli.error
+checks: exposure.files, ssti.eval, sqli.error, evali.expression
 tools: fingerprint, discover
 ops: analyzers.debug_endpoints_review, analyzers.shadow_api_compare, importers.openapi_signals
 ---
@@ -38,7 +38,7 @@ Turn an actuator or a default error body into something a triager pays for, and 
 5. Spring Data REST: HAL answers with `_embedded`, `_links` and `profile`. Request the root and `/profile`. Each exported repository gives list, item, association and `/search` routes, and PUT, PATCH and DELETE unless removed. Check anonymous read, then PATCH on your own object.
 6. Paging parameters come from Spring Data: `sort=owner.password,asc` orders by a hidden property, and an unknown property name returns `No property 'x' found for type 'Y'`, which spells out the entity.
 7. Binding: form handlers with an entity as `@ModelAttribute` accept `role=`, `user.id=`, `enabled=`. JSON handlers reject unknown keys only if configured. Write to your own record and read back.
-8. Expression input: give `ssti.eval` the fields that customise messages, filters or rules. Spring Cloud Function before 3.1.7 and 3.2.3 evaluated the header `spring.cloud.function.routing-expression` (CVE-2022-22963): version evidence, no probe.
+8. Expression input: give `ssti.eval` and `evali.expression` the fields that customise messages, filters or rules. Spring Cloud Function before 3.1.7 and 3.2.3 evaluated the header `spring.cloud.function.routing-expression` (CVE-2022-22963): version evidence, no probe.
 9. CVE-2022-22965 needs Java 9 or newer, a WAR on Tomcat and Spring Framework before 5.2.20 or 5.3.18. A jar started with `java -jar` does not meet the published conditions.
 
 ## Evidence to keep

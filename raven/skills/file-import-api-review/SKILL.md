@@ -28,7 +28,7 @@ Import runs in a background worker, with a service identity, over its own code p
 7. Format-specific trust:
    | Format | Test |
    |---|---|
-   | XLSX, ODS, XML, ICS with XML parts | external entity by `xxe-in-documents` |
+   | XLSX, ODS, XML, GPX | external entity by `xxe-in-documents` |
    | ZIP | entry names, by `zip-and-archive-extraction` |
    | YAML | a harmless language-specific tag, which should be refused |
    | JSON export re-imported | edited internal fields, signatures, embedded file paths |

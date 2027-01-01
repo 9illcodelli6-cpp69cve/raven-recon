@@ -28,7 +28,7 @@ Governance owns everything else, so its flaws inherit the highest impact. Show t
    - Does any privileged contract accept a caller other than the timelock: the old deployer, a guardian with more than pause rights, a module on the multisig?
    - Can the delay be set to zero by the same batch which it should delay? `updateDelay` must only be callable by the timelock itself.
    - Reentrancy between execute and mark-as-done: this let executors of an early OpenZeppelin `TimelockController` take over (CVE-2021-39167).
-7. Payload honesty: the target's code may change between vote and execution. Before EIP-6780 a `CREATE2` contract could be destroyed and redeployed with other code, as in the Tornado Cash governance takeover of May 2023. Proxies and create-and-destroy in one transaction still make that possible, so check whether `extcodehash` is pinned.
+7. Payload honesty: the target's code may change between vote and execution. Before EIP-6780 a `CREATE2` contract could be destroyed and redeployed with other code, as in the Tornado Cash governance takeover of May 2023. Proxies, and a target address that has no code yet when the vote starts, still make that possible, so check whether `extcodehash` is pinned.
 8. Blocking: can a small holder fill the limit of active proposals, or spam cancel, so that honest changes never pass?
 
 ## Evidence to keep

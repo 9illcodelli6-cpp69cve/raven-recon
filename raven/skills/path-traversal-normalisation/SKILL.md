@@ -34,7 +34,7 @@ Here the web server itself leaves its directory, because the prefix match and th
 | `403` for `/static../`, `404` for a random name | parent exists and is reachable, listing is off |
 | Identical 400 for everything containing `..` | normalised or refused in front |
 
-Version facts: Apache httpd 2.4.49 (CVE-2021-41773) and 2.4.50 (CVE-2021-42013) decode dot segments after the check, and need `Require all denied` to be missing for the target directory. Distribution packages backport fixes without changing the visible number.
+Version facts: Apache httpd 2.4.49 (CVE-2021-41773) and 2.4.49 to 2.4.50 (CVE-2021-42013, double encoding) decode dot segments after the check, and need `Require all denied` to be missing for the target directory. Distribution packages backport fixes without changing the visible number.
 
 ## Evidence to keep
 - Two hashes: the file through its normal URL and through the climbing URL.

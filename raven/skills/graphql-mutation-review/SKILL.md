@@ -20,7 +20,7 @@ The schema lists every write the backend offers, including those the interface h
 1. Make a table from the schema: mutation, input type, id arguments, sensitive input fields, return type. Mark those that never appear in client code for your role; that is the candidate list.
 2. Probe the permission without an effect. Validation comes before execution, so the order of errors is informative:
    - omit a required argument: a validation error only shows that it exists
-   - send a well-formed but non-existent id: `NOT_FOUND` means the resolver ran without refusing your role, `FORBIDDEN` means that a role check came first
+   - send a well-formed but non-existent id: `NOT_FOUND` suggests that the resolver ran without refusing your role (a lead only: many servers hide a refusal that way), `FORBIDDEN` means that a role check came first
 3. For candidates that answer "not found", repeat with an object of account B. Ask for the smallest change (`description: "raven-test"`), then verify as B.
 4. Nested ids. Inputs such as `CreateTaskInput { projectId, assigneeId, parentId, templateId }` are often checked for the main object only. Use A's own project and B's `templateId`; if the copy contains B's content you have a read through a write.
 5. Trusted fields. Look for `role`, `status`, `price`, `createdBy`, `isInternal`, `organizationId` in input types. `UpdateInput` and `CreateInput` types generated from the database model (`UserUncheckedUpdateInput` from Prisma generators, for instance) expose far more than the form.

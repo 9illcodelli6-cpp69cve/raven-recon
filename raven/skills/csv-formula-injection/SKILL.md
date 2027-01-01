@@ -27,7 +27,8 @@ Text that begins with `=` becomes a formula once a spreadsheet opens the file. T
 | Raw cell | Verdict |
 |---|---|
 | `=7*6` or `"=7*6"` | vulnerable; CSV quoting does not prevent a formula |
-| `'=7*6`, `\t=7*6` inside quotes, or a leading space | neutralised, though an import wizard may trim it |
+| `'=7*6`, or a leading space | neutralised, though an import wizard may trim it |
+| a tab or carriage return first | OWASP counts both as formula starts: settle it in the spreadsheet program |
 | `"Name: =7*6"` | harmless |
 | `+`, `-` or `@` allowed, `=` blocked | incomplete filter, same effect |
 

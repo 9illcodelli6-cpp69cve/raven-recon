@@ -5,6 +5,7 @@ pack: recon
 mode: guided
 when: tech:*s3*, tech:*firebase*, tech:*supabase*, tech:*blob*, has:js+has:upload, has:js+has:download
 cwe: CWE-668
+checks: storage.public
 tools: jsrecon
 ops: analyzers.cloud_assets_find, analyzers.cloud_assets_classify_response
 ---
@@ -23,7 +24,7 @@ List the storage, database and function resources the application really uses, t
 2. Add DNS: a CNAME on a storage host reveals the name, and an S3 website bucket must carry the host name itself.
 3. Normalise to provider, kind, name and region. The same bucket appears as `name.s3.eu-west-1.amazonaws.com`, `s3.eu-west-1.amazonaws.com/name` and behind a CDN.
 4. Prove ownership with at least one of: the application loads from it in normal use; it is the target of an in-scope CNAME; the program lists it. A similar name is none of these.
-5. After approval, one GET, then `analyzers.cloud_assets_classify_response`.
+5. After approval, one GET, then `analyzers.cloud_assets_classify_response`. Storage links on in-scope hosts can go through `active_scan` with `storage.public` instead, which adds the random-name control.
 6. Choose the follow-up: `aws-s3-access-review`, `gcp-storage-and-firebase-projects`, `azure-blob-and-sas-tokens`, `firebase-rules-review`, `supabase-row-level-security`, `aws-cognito-review`.
 
 ## Recognising shapes

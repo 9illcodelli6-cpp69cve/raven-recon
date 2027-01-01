@@ -38,7 +38,7 @@ A self-hosted store has no provider-wide "block public access" switch, and its c
 | Answer | Meaning |
 |---|---|
 | `AccessDenied` on list, 200 on a known key | policy "download": fine for public assets, bad for private uploads |
-| `NoSuchKey` while signed out | read is allowed; the key is merely unknown |
+| `NoSuchKey` while signed out | anonymous read or list is allowed, not necessarily both: confirm with the key of your own upload. Without either right a missing key gives `AccessDenied` |
 | `SignatureDoesNotMatch` with `StringToSign` | normal S3 behaviour, no finding |
 | `ListBucketResult` | open listing: judge by key names |
 

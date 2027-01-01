@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ..security.redaction import redact
 from . import skills
 from . import toolkit_tools
 
@@ -132,7 +133,7 @@ class ToolBox:
 
     def __init__(self, ctx: Dict[str, Callable], workdir: Path, halt: Callable[[], Optional[str]]):
         self.ctx, self.workdir, self.halt = ctx, Path(workdir), halt
-        self._auto: Any = None               # the guard that let the current call through without a question
+        self._auto: Any = None               # (tool, input, guard, plan) of the one call Auto let through
 
     # ── checks that run BEFORE the operator is asked ───────────────────────────
     def precheck(self, name: str, inp: Dict[str, Any]) -> Tuple[Optional[str], List[str]]:
@@ -191,27 +192,33 @@ class ToolBox:
     # ── Auto: decided by the guard, not by the model ────────────────────────────
     def auto_judge(self, name: str, inp: Dict[str, Any]) -> Tuple[str, str]:
         """``ask`` in Manual, else the guard's ``allow`` / ``hold`` / ``deny`` with its reason."""
-        self._auto = None
+        self._auto = plan = None
         try:
             guard = self.ctx["guard"]() if "guard" in self.ctx else None
-            if guard is None:
-                return "ask", ""
+        except Exception:                    # no guard, no Auto: the operator is asked
+            guard = None
+        if guard is None:
+            return "ask", ""
+        try:
             from ..autopilot import app as autopilot
             from ..sec_ai.agent import shell_network_enabled
             plan = self.ctx["active_plan"](inp) if name == "active_scan" else None
-            verdict, reason = autopilot.agent_judge(guard, name, inp, plan=plan, send=self.ctx.get("send"),
+            verdict, reason = autopilot.agent_judge(guard, name, inp, plan=plan, send=autopilot.halting(self.ctx["send"], self.halt),
                                                     offline_shell=not shell_network_enabled())
         except Exception as exc:             # a limit was reached, or something broke: never run on a doubt
-            return "hold", f"{type(exc).__name__}: {exc}"[:300]
+            verdict, reason = "hold", f"{type(exc).__name__}: {exc}"[:300]
         if verdict == "allow":
-            self._auto = (guard, plan)
+            self._auto = (name, inp, guard, plan)
         elif verdict == "hold":
-            guard.hold(f"Agent: {describe(name, inp)}"[:300], reason)
+            guard.hold(redact(f"Agent: {describe(name, inp)}")[:300], reason)
         return verdict, reason
 
     # ── execution ──────────────────────────────────────────────────────────────
     def run(self, name: str, inp: Dict[str, Any]) -> Tuple[str, bool]:
         """(result text, is_error). Approval has already happened for gated tools."""
+        if self._auto and (self._auto[0] != name or self._auto[1] is not inp):
+            self._auto = None                # Auto's yes is for one call, with exactly this input
+            return "not run: Auto let another call through", True
         try:
             fn = getattr(self, "_t_" + name, None)
             if fn is None:
@@ -219,6 +226,8 @@ class ToolBox:
             return fn(inp)
         except Exception as exc:  # a tool failure is reported to the model, never crashes the run
             return f"tool error: {type(exc).__name__}: {exc}", True
+        finally:
+            self._auto = None
 
     def _t_get_scope(self, inp):
         return json.dumps(self.ctx["scope_dict"](), ensure_ascii=False, indent=1), False
@@ -312,7 +321,7 @@ class ToolBox:
 
     def _t_active_scan(self, inp):
         if self._auto:
-            guard, plan = self._auto
+            guard, plan = self._auto[2:]
             job = self.ctx["active_scan"](inp, guard=guard, checks=plan.checks)
         else:
             job = self.ctx["active_scan"](inp)
@@ -344,8 +353,8 @@ class ToolBox:
                      f"{r.get('elapsed_ms', '?')} ms\n{hdrs}\n\n{body[:20000]}"), False
 
     def _auto_send(self, req):
-        from ..autopilot.app import guarded_sender
-        return guarded_sender(self._auto[0], self.ctx["send"])(req)
+        from ..autopilot.app import guarded_sender, halting
+        return guarded_sender(self._auto[2], halting(self.ctx["send"], self.halt))(req)
 
     def _t_run_command(self, inp):
         from ..sec_ai.agent import run_sandboxed

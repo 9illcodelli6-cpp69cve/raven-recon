@@ -5,7 +5,7 @@ pack: stack
 mode: auto
 when: tech:apache-tomcat, tech:javaserver-faces, tech:java+path:*.do, tech:java+path:*.action, tech:java+path:*.jsp, tech:jetty, tech:undertow
 cwe: CWE-863, CWE-22, CWE-917, CWE-1104
-checks: access.bypass_403, lfi.read, exposure.files, xss.path_echo
+checks: access.bypass_403, lfi.read, exposure.files, xss.path_echo, evali.expression
 tools: crawl, discover
 ops: analyzers.deserialization_markers, analyzers.path_confusion_review, analyzers.error_leak
 ---
@@ -42,7 +42,7 @@ Classic Java applications protect addresses in `web.xml` or in a hand-written fi
 | CVE-2024-53677 | before 6.4.0, and later if the old upload interceptor is still used | an upload action |
 
 7. JSF: `javax.faces.ViewState` (or `jakarta.`). A short value such as `-123:456` is kept on the server. A long base64 that starts with `rO0` is an unprotected Java object and deserves a report; run `toolkit_run("analyzers.deserialization_markers", ...)`. Encrypted state has no readable start.
-8. Tomcat releases: partial PUT, CVE-2025-24813, was fixed in 9.0.99, 10.1.35 and 11.0.3 and needs a writable default servlet. CVE-2026-65182 is a constraint bypass up to 9.0.120, 10.1.57 and 11.0.24. Look up details with `search_trusted`.
+8. Tomcat releases: partial PUT, CVE-2025-24813, was fixed in 9.0.99, 10.1.35 and 11.0.3 and needs a writable default servlet. CVE-2026-65182 is a constraint bypass up to 9.0.120, 10.1.57 and 11.0.24; it needs a constraint for a longer path declared before a stricter one for a shorter path. Look up details with `search_trusted`.
 9. Leftovers: `/examples/`, `/docs/`, `/dwr/index.html`, `/axis2/`, `/services` and GWT `*.rpc` policies.
 
 ## Evidence to keep

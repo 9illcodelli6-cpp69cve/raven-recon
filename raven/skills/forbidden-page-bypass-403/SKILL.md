@@ -5,7 +5,7 @@ pack: access-logic
 mode: auto
 when: has:forbidden
 cwe: CWE-863, CWE-178
-checks: access.bypass_403
+checks: access.bypass_403, apiver.weaker_sibling
 ops: analyzers.path_confusion_review, reqlab.textdiff_responses
 ---
 # Access Rules on the Wrong Path
@@ -28,6 +28,7 @@ A rule such as "deny /admin" in a proxy compares text. The application behind it
    - `X-Original-URL` works: IIS rewrite conventions honoured by a framework; Symfony removed it in the fix for CVE-2018-14773
    - an address header works: the application trusts a client-written source address
 4. Repeat the winning form once by hand with `http_request`, along with the plain path in the same minute.
+   For a refused API route with a version in its path, `apiver.weaker_sibling` asks the older and internal siblings as well, at most eleven requests.
 5. Apply the one proven form to the other forbidden paths of the same host. Do not rerun the whole list.
 6. Next.js middleware has its own history here: load `nextjs-server-actions-and-middleware`.
 

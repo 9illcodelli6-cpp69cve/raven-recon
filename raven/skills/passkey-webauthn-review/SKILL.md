@@ -18,7 +18,7 @@ The cryptography is done by the authenticator and is rarely wrong. The server's 
 
 ## Workflow
 1. Save both option answers (`/register/options`, `/login/options`) and run `analyzers.webauthn_review`. Note `challenge`, `rp.id`, `userVerification`, `allowCredentials`, `excludeCredentials`, `timeout`.
-2. Decode `clientDataJSON` from the finished request. It holds `type`, `challenge`, `origin`, and is what the key has signed.
+2. Decode `clientDataJSON` from the finished request. It holds `type`, `challenge`, `origin`. At login the key signs the authenticator data plus the SHA-256 of this text.
 3. Operator tests, one each:
 
 | Test | Sound answer |
@@ -45,5 +45,5 @@ The cryptography is done by the authenticator and is rarely wrong. The server's 
 When user binding and replay are answered and adding a key was tried once. Remove the test keys.
 
 ## Common mistakes
-- Changing `clientDataJSON` itself. This breaks the signature and tests nothing else.
+- Changing `clientDataJSON` at login and reading the refusal as an origin check: the signature broke first. At registration with attestation `none` nothing signs it, so there an edited origin is accepted only if the server does not compare it, and that alone harms nobody.
 - Reporting `attestation: "none"`: it is the recommended setting for consumer sites.

@@ -29,7 +29,7 @@ Answer two questions with constants only: does the server compile my text, and w
 |---|---|---|
 | `{{5*'3'}}` | 33333 | Jinja2 (Tornado too; `{{'zq'\|upper}}` works in Jinja2 only) |
 | `{{5*'3'}}` | 15 | Twig or Nunjucks; `{{'5'+3}}` is 8 in Twig, 53 in Nunjucks |
-| `{{613*487}}` errors, `{{613\|times:487}}` computes | | Liquid |
+| `{{613*487}}` gives an error or no product, `{{613\|times:487}}` computes | 298531 | Liquid |
 | `{% widthratio 613 1 487 %}` | 298531 | Django |
 | `${5*'3'}` | 33333 | Mako |
 | `${"zq"?upper_case}` | ZQ | FreeMarker |

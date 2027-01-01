@@ -36,7 +36,7 @@ Prove that the server sends a browser to a foreign host, then spend the remainin
 | Mobile deep link | the app trusts the web host and opens what it returns |
 
 ## Reading the answers
-- `//host`, `/\host` and `https:host` are foreign for a browser even if a URL library calls them relative.
+- `//host` and `/\host` are foreign for a browser even if a URL library calls them relative. `https:host` is foreign only from an `http` page: on an `https` page it is a relative path, where `http:host` leaves the site.
 - `Location: /login?next=//x.example` stays on the site; follow one more step before judging.
 - An interstitial page ("you are leaving") is a working control, unless its button text or link can be changed.
 - A redirect for a form or JSON body value cannot be sent as a link, so its value drops.

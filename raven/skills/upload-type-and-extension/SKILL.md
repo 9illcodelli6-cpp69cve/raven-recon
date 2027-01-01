@@ -26,14 +26,15 @@ Establish which of the four signals decides acceptance: extension, part `Content
 3. Isolate the deciding signal with pairs. Same bytes and two extensions; same extension and two part types; same name and two contents.
 4. Probe name parsing where extensions are blocked: double extension `a.php.jpg` and `a.jpg.php`, upper case `.PhP`, trailing dot or space (dropped by Windows), `a.asp;.jpg` (old IIS 6), `.phtml`, `.pht`, `.phar`, `.jspx`, `.ashx`, `.cer`. Ask only for those that suit the detected stack.
 5. Check configuration names as a question of policy, not by sending active ones: is `.htaccess`, `web.config` or `.user.ini` accepted with one comment line as content? Get approval first, because such a file can break a folder.
-6. Look at the final name: kept, slugged, replaced by an id, or taken from `filename*=` (RFC 5987) while the check looked at `filename=`.
+6. Look at the final name: kept, slugged, replaced by an id, or taken from `filename*=` while the check looked at `filename=`. RFC 7578 forbids `filename*` in form uploads, yet some parsers read it.
 7. What happens when files are opened by others is the subject of `upload-storage-and-access`; conversion of pictures is in `image-processing-pipelines`.
 
 ## Reading the answers
 | Result | Interpretation |
 |---|---|
 | `.php` text file served back as `text/plain` | stored, not handled by PHP in that directory |
-| Same file returns empty or is downloaded | ask for a stack answer; do not assume execution |
+| Same text comes back as `text/html` with the headers of the site's PHP pages | PHP may handle it: it prints plain text unchanged, so nothing is proven; hand over to the operator |
+| Same file is downloaded or empty | not handled, or refused; do not assume execution |
 | `.html` or `.svg` inline from the main origin | stored XSS candidate |
 | Accepted in the API, refused in the page | validation lives in the browser |
 

@@ -20,7 +20,7 @@ Elements with an `id` or `name` become properties of `window` and, for some tags
 1. Save a probe such as `<a id=rvnclob href=https://example.com/x>` through the same field and read the delivered HTML. If the `id` is gone or prefixed (`user-content-rvnclob`), the sanitiser handles the class; close it.
 2. List candidates in the bundles with `run_command`: reads of `window.NAME ||`, `var x = window.x || {}`, `typeof CONFIG`, `document.currentScript`, `document.NAME`, and bare identifiers never declared.
 3. Keep those whose value flows to `script.src`, `import()`, `location`, `innerHTML`, `fetch`, or a feature flag checked for truthiness.
-4. Check timing. The element must exist before the code reads the name, and a real `var` or function of that name assigned later wins.
+4. Check timing and scope. The element must exist before the code reads the name. At the top level of a classic script the hoisted `var x` already hides the element, so `var x = window.x || {}` is a candidate only inside a function or module; with `let` or `const`, `window.x` stays open.
 5. Build the shape from the table, test it in a local copy of the page, then once in the operator's own document.
 
 ## Shapes
@@ -48,6 +48,6 @@ Chrome returns a collection for repeated ids that exposes members by name; Firef
 No undefined global that reaches a sink on the pages where your markup appears: record the injection at its own severity and end here.
 
 ## Common mistakes
-- Clobbering a name declared with `let` or `const`; those shadow window properties.
+- Clobbering a bare name that the page declares itself: `let`, `const` and top-level `var` all shadow the element.
 - Calling a broken page an impact.
 - Testing on a demo page that does not load the vulnerable bundle.

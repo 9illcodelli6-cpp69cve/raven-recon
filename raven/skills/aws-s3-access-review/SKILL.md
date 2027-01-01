@@ -5,6 +5,7 @@ pack: cloud-supply
 mode: guided
 when: tech:amazon*s3, header:x-amz-bucket-region, header:x-amz-request-id+has:download, param:x-amz-signature, param:x-amz-credential
 cwe: CWE-732, CWE-284, CWE-639
+checks: storage.public
 ops: analyzers.cloud_assets_find, analyzers.cloud_assets_classify_response
 ---
 # S3 Access Review
@@ -19,10 +20,10 @@ Decide what an anonymous visitor, any AWS account holder, and a user of the appl
 
 ## Workflow
 1. Collect names: `toolkit_run("analyzers.cloud_assets_find", {text, source})` on saved pages, scripts and CNAME records. Note region and style (virtual-hosted, path, website).
-2. Ask for the bucket root once: `GET /?list-type=2&max-keys=1`. Pass the response to `analyzers.cloud_assets_classify_response`.
+2. Ask for the bucket root once: `GET /?list-type=2&max-keys=1`. For a bucket host in scope the check `storage.public` on the page that links it does this with a control. Pass the response to `analyzers.cloud_assets_classify_response`.
 3. Ask for one object key that cannot exist. 404 `NoSuchKey` means the caller holds `s3:ListBucket`; 403 `AccessDenied` means it does not.
 4. Read the configuration subresources one by one, without a body: `?acl`, `?policy`, `?policyStatus`, `?versions&max-keys=1`, `?uploads&max-uploads=1`, `?website`, `?cors`.
-5. "Any AWS account" is a separate grant (`AuthenticatedUsers`, or a policy principal of `{"AWS":"*"}`). The operator can test it from their own AWS account: `aws s3api list-objects-v2 --bucket NAME --max-items 1 --page-size 1`.
+5. "Any AWS account" is a separate grant, the ACL group `AuthenticatedUsers`. In a policy, `"*"` and `{"AWS":"*"}` mean the same and include anonymous callers. The operator can test it from their own AWS account: `aws s3api list-objects-v2 --bucket NAME --max-items 1 --page-size 1`.
 6. Review the presign flow with your own upload or download. Does the client choose the key, the bucket, the content type or the ACL? Ask the API to sign a key that belongs to your second test account, and one with a changed prefix.
 7. For POST policies, decode the base64 `policy` field and read its conditions: `["starts-with","$key",""]` lets the uploader write anywhere, and a missing `content-length-range` or `Content-Type` condition is a lesser gap.
 

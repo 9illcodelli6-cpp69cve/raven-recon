@@ -19,7 +19,7 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from ..analysis import clean
 from ..api.scheduler import Cancelled, _positive_integer, _positive_number
@@ -121,6 +121,9 @@ class Plan:
     module: Any = None
     params: dict = field(default_factory=dict)
     guard: Any = None                          # raven.autopilot.guard.Guard of an agent scan in Auto
+    turn: Optional[Callable] = None            # (host, stop) under a guard: waits for the slot, asks Auto once more
+    marks: tuple = ()                          # headers the program asks for: on every request, anonymous ones too
+    keep: Any = None                           # the scope for storing, when the sending scope also leaves out paused hosts
 
 
 def _strict(payload, allowed) -> dict:
@@ -338,12 +341,19 @@ def _session(plan: Plan, control, stopped: list) -> Session:
         return StopScan(stopped[-1])
 
     def admit(host):
+        if plan.turn is not None:
+            plan.turn(host, control.job.cancel_event)
         try:
             control.rate(host)
         except Cancelled as exc:
             raise cancelled(exc) from None
 
     def send(req):
+        if plan.turn is not None:
+            plan.turn((urlsplit(req["url"]).hostname or "").lower(), control.job.cancel_event)
+        if plan.marks:
+            names = {k.lower() for k, _ in plan.marks}
+            req = {**req, "headers": {**{k: v for k, v in req["headers"].items() if k.lower() not in names}, **dict(plan.marks)}}
         # Bound per call, so a tool that starts plain threads still sends as this job.
         context, job = srv._REQUEST_CONTEXT.set(plan.context), srv._REQUEST_CONTROL.set(control)
         try:
@@ -364,7 +374,7 @@ def _session(plan: Plan, control, stopped: list) -> Session:
         urls, hosts = named_targets(plan.module, plan.params) if plan.module else ([r.url for r in plan.seeds], [])
         client.bind_credentials(urls, [*hosts, *(r for r in scope.include if not r.startswith("*."))])
     raw = _JobRawSender(scope, plan.context.allow_private, plan.context.timeout, _JobClient(client, admit))
-    raw.forced = (*plan.context.search_headers, ("User-Agent", plan.context.user_agent))
+    raw.forced = (*plan.marks, *plan.context.search_headers, ("User-Agent", plan.context.user_agent))
     return Session(client, scope, allow_risk=plan.allow, identities=plan.identities, dns=Resolver(),
                    raw_send=raw, allow_private=plan.context.allow_private,
                    log=lambda text: control.log(clean(redact(plan.mask.text(text)), 400)))
@@ -413,7 +423,7 @@ def _jsonable(out: dict, mask: _Mask) -> dict:
 
 
 def _store(plan: Plan, run_id, out: dict, urls, hosts) -> None:
-    store, scope, source = plan.context.store, plan.context.scope, f"active:{plan.kind}"
+    store, scope, source = plan.context.store, plan.keep or plan.context.scope, f"active:{plan.kind}"
     for url in urls:
         try:
             url = canonical_url(str(url))
@@ -533,10 +543,19 @@ def submit_agent_scan(params, guard=None, checks=()) -> dict:
     """``guard``: Auto is on, so its scope and limits apply to every request. ``checks``: what it left of the plan."""
     plan = plan_agent_scan(params)
     if guard is not None:
-        plan.headers = dict(guard.rules.headers)
+        plan.headers, plan.marks = dict(guard.rules.headers), guard.rules.headers
         plan.guard, plan.context = guard, replace(plan.context, scope=guard.scope)
         plan.rate = min(plan.rate, guard.rate())
         plan.checks = [c for c in plan.checks if c in checks]
+        if not plan.checks or not guard.is_auto():           # no check named would mean every check
+            raise ValueError(guard.reason or "no check is left of this scan")
+        plan.keep = guard.rules.scope
+
+        def turn(host, stop):
+            guard.pace(host, stop)
+            if not guard.is_auto():
+                raise StopScan(guard.reason)
+        plan.turn = turn
         plan.options = replace(plan.options, checks=tuple(plan.checks), tags=())
     return _submit(plan, _run_scan)
 

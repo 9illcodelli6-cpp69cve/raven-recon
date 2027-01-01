@@ -5,6 +5,7 @@ pack: cloud-supply
 mode: guided
 when: tech:azure*blob*storage, header:x-ms-blob-type, header:x-ms-version+has:download, param:sig+param:se, param:sig+param:sp
 cwe: CWE-732, CWE-613, CWE-668
+checks: storage.public
 ops: analyzers.cloud_assets_find, analyzers.cloud_assets_classify_response
 ---
 # Azure Blob and SAS Tokens
@@ -22,7 +23,7 @@ A shared access signature is a signed permission slip that anyone can read. Deco
 2. Decode the token with the table below and write one sentence: "anyone with this link can list and overwrite everything in container X until 2031".
 3. Compare tokens from two of your accounts. Same `sig` for both means one shared token; a token whose path names your user id but whose `sr` is `c` opens the folders of all users.
 4. Check the issuing endpoint: can you ask for another container, another blob name, a longer expiry or more rights? That is ordinary object-level authorization, `idor-file-downloads-and-exports` continues from there.
-5. Anonymous access: `GET https://ACCOUNT.blob.core.windows.net/CONTAINER?restype=container&comp=list&maxresults=1` without any token. Classify the reply offline.
+5. Anonymous access: `GET https://ACCOUNT.blob.core.windows.net/CONTAINER?restype=container&comp=list&maxresults=1` without any token. Classify the reply offline. If the blob host is in scope, `storage.public` sends this listing for every container linked from a scanned page.
 6. Ask for a known blob without its query string. If it still loads, the container is public and the token is decoration.
 7. With a listing right, versions and snapshots may be visible through `include=versions` or `include=snapshots` (a recent `x-ms-version` header is needed). Ask for one result only.
 

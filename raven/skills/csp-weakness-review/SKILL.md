@@ -5,6 +5,7 @@ pack: client
 mode: guided
 when: header:content-security-policy, header:content-security-policy-report-only
 cwe: CWE-693, CWE-79
+tools: browser
 ops: analyzers.csp, analyzers.csp_parse, analyzers.jsonp_callback_review, analyzers.reporting_endpoints_review
 ---
 # CSP Weakness Review
@@ -20,7 +21,7 @@ Answer one question: given an HTML injection on this page, does the policy stop 
 1. Fetch the page twice. Run `toolkit_run("analyzers.csp")` on each and compare: header against `<meta>`, and the nonce between the two answers. Several policies apply together, so a source must pass all of them.
 2. Skip the page if it is only `Content-Security-Policy-Report-Only`; nothing is blocked.
 3. Establish which rule governs script. `script-src-elem` beats `script-src`, which beats `default-src`. With a nonce or hash present, `'unsafe-inline'` is ignored. With `'strict-dynamic'`, host names and `'self'` are ignored as well.
-4. Go through the table, then test the candidate on the real injection, once, in the operator's browser. The console names the directive that blocked it.
+4. Go through the table, then test the candidate on the real injection, once, in the operator's browser. For plain inline payloads the `browser` tool in `domxss` mode answers the question, because it leaves CSP and Trusted Types active; gadget chains it does not know. The console names the directive that blocked it.
 
 ## Reading the answers
 | In the policy | What it opens |

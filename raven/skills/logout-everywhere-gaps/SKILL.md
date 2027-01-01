@@ -4,7 +4,7 @@ description: Load when the product has a device list, a sign-out-of-all-sessions
 pack: identity
 mode: guided
 when: path:*sessions*, path:*devices*, path:*logout-all*, path:*revoke*, has:websocket+has:session, has:oauth+has:session
-cwe: CWE-613, CWE-778
+cwe: CWE-613, CWE-639
 ops: analyzers.oauth_oidc_discovery, analyzers.authz_matrix_build
 ---
 # Logout-Everywhere Gaps

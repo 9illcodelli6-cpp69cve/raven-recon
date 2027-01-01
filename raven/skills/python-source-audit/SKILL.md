@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:python
 cwe: CWE-94, CWE-502, CWE-22, CWE-78
+tools: routes
 ---
 # Python Source Audit
 
@@ -17,6 +18,7 @@ Work through the Python-specific ways in which data becomes code, paths or queri
 
 ## Workflow
 1. Identify the frame: Django, Flask, FastAPI, Starlette, aiohttp, Celery, plain library. Read settings modules for `DEBUG`, `ALLOWED_HOSTS`, `SECRET_KEY` origin, and the serializer used for sessions and tasks.
+   The operator's `raven-active routes ./src` reads Flask, FastAPI, Django and REST framework routes with their decorators and dependencies.
 2. Data to code:
    - `eval`, `exec`, `compile`, `numexpr`, pandas `query()` and `DataFrame.eval`, `__import__`, `importlib.import_module(name)`
    - `pickle`, `dill`, `joblib`, `shelve`, `torch.load` with full unpickling, `yaml.load` using `Loader`/`UnsafeLoader`; `marshal`

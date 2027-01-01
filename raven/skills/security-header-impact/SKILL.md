@@ -21,7 +21,7 @@ A missing header is a missing second line of defence. Translate each gap into th
 1. Take one saved response for each page type: login, account settings, file download, JSON API, static script, error page. Headers often differ because another component answers.
 2. `toolkit_run` with `analyzers.security_headers` and, for transport, `analyzers.hsts_review`.
 3. Ask the question from the table for each gap. Continue only if the precondition exists on a concrete URL.
-4. Look at values, not presence: `X-Frame-Options: ALLOW-FROM` is ignored by current browsers; `Access-Control-Allow-Origin` in a CSP does nothing; two conflicting `X-Frame-Options` lines may cancel each other; a `Content-Security-Policy-Report-Only` blocks nothing.
+4. Look at values, not presence: `X-Frame-Options: ALLOW-FROM` is ignored by current browsers; `Access-Control-Allow-Origin` in a CSP does nothing; two conflicting `X-Frame-Options` lines block framing in current browsers, so they are no gap; a `Content-Security-Policy-Report-Only` blocks nothing.
 5. Check consistency: an application header set by the framework but absent on 404, on redirects or on files from the proxy.
 6. Move to the matching skill with the concrete page: `clickjacking-with-impact`, `csp-weakness-review`, `xss-svg-and-file-render`, `referrer-token-leak`.
 

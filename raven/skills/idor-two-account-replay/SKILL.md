@@ -25,6 +25,7 @@ Cover the whole captured surface once, mechanically, before any clever testing. 
 4. Hand over the run:
    `raven-active authz --requests a.har --scope app.example.com -H 'Cookie: SESSION_A' --identity b='Cookie: SESSION_B' --owner-ids A_USER_ID --owner-ids A_ORDER_ID --json authz.json`
    Add `--other-ids` with a few ids of B for the reverse direction, and `--variants` to try the neighbouring API version on refused reads.
+   If A's session ends during the run, `--login recipe.json` replaces A's header and renews it. B's header is static: take a fresh one.
 5. Sort the rows by the table below, and replay each candidate once by hand with a fresh session of B.
 6. For responses saved outside the tool, build the same picture offline with `analyzers.authz_matrix_build`.
 

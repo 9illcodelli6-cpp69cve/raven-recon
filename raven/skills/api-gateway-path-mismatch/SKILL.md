@@ -5,7 +5,7 @@ pack: api
 mode: auto
 when: has:api+has:forbidden, header:x-kong-*, header:x-amzn-*, header:x-envoy-*, header:apigw-requestid, tech:kong, tech:envoy
 cwe: CWE-436, CWE-290, CWE-863
-checks: access.bypass_403
+checks: access.bypass_403, apiver.weaker_sibling
 ops: reqlab.textdiff_responses, reqlab.header_diff
 ---
 # API Gateway Path Mismatch
@@ -20,7 +20,7 @@ The gateway decides by route pattern whether a token is needed; the service behi
 
 ## Workflow
 1. Tell the two layers apart. Cause one error at each: a nonsense top-level path (gateway text, for example `no Route matched with those values` from Kong or `Missing Authentication Token` from AWS API Gateway) and a nonsense id on a valid route (service text). Save both as references.
-2. `active_scan(urls, checks=["access.bypass_403"])` on two or three refused routes covers the common spellings and method variants with controls.
+2. `active_scan(urls, checks=["access.bypass_403"])` on two or three refused routes covers the common spellings and method variants with controls. Add `apiver.weaker_sibling` if the route carries a version: gateways are often configured for the current one only.
 3. For those that changed, use `http_request` to isolate one difference at a time:
    - trailing slash, double slash, upper case in a fixed segment
    - `%2F` and `%2e` inside a segment, `;x=1` after a segment (servlet containers drop it)
@@ -29,7 +29,7 @@ The gateway decides by route pattern whether a token is needed; the service behi
 4. Compare the new answer with the two references from step 1. Only a *service* answer with data proves the skip; a service 404 proves that the request got through but matched nothing.
 5. Identity headers. Collect the names from documentation, error texts and CORS `Access-Control-Allow-Headers`: `X-User-Id`, `X-Forwarded-User`, `X-Consumer-Username`, `X-Consumer-Custom-ID`, `X-Authenticated-Userid`, `X-Tenant-Id`. Send one with account B's id while authenticated as A, then anonymously. A change of identity in `/me` is the proof.
 6. Ask whether the service is reachable without the gateway: an in-scope origin host from certificate names, or another route prefix on the same host with no token rule.
-7. Check cached authorizer decisions: on gateways which cache by token only, a token allowed on route 1 may be remembered for route 2 during the cache time. Call the refused route first, then the allowed one, then the refused one again.
+7. Check cached authorizer decisions: on gateways which cache by token only, a token allowed on route 1 may be remembered for route 2 during the cache time. Note the refusal of route 2, wait out the cache time (AWS default 300 seconds), since a refusal is cached too, then call route 1 and at once route 2.
 
 ## Evidence to keep
 - The two reference errors, the normal refusal, and the variant that returned data.

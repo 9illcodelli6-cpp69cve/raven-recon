@@ -35,7 +35,7 @@ Promotions are small programs with conditions: once per person, new customers on
 4. Referral: invite yourself by your own link, invite an existing account, have B accept after registering by another route, change `referrer_id` in the registration request, then check when the reward becomes valid (registration, first order, after the return period).
 5. Life of credit: does a cancelled order return both the money and the voucher? Does a partial refund pay out the price before discount? Does credit survive a currency change of the account?
 6. Loyalty points: negative redemption amounts, transfer to yourself, and points for an order that was returned.
-7. Two requests in the same instant are a separate technique: `limited-action-race`.
+7. Two requests in the same instant are a separate technique with its own tools (`race`, `h2race`): `limited-action-race`.
 
 ## Evidence to keep
 - The rule in the terms, beside the cart total that breaks it.

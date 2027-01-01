@@ -5,7 +5,7 @@ pack: access-logic
 mode: guided
 when: param:coupon+has:session, path:*redeem*, path:*claim*, path:*vote*, path:*accept*, path:*apply*+has:session
 cwe: CWE-362, CWE-367
-tools: race
+tools: race, h2race
 ops: analyzers.race_conditions_review, reqlab.textdiff_cluster
 ---
 # Racing a Limited Action
@@ -23,7 +23,7 @@ Code that counts first and writes afterwards has a gap between the two. Send a h
 2. Prepare several fresh instances, because each group consumes one. Put them in a file, separated by lines that begin with `###`; the first request serves as the sequential control.
 3. Operator:
    `raven-active race --request redeem.txt --count 8 --rounds 2 --scope app.example.com -H 'Cookie: OWN_SESSION' --allow state-changing --json race.json`
-   The tool holds back the last byte of each copy and releases them together over HTTP/1.1. It has no HTTP/2 single-packet mode, so a negative result on a distant server is weak evidence.
+   The tool holds back the last byte of each copy and releases them together over HTTP/1.1. If the host offers HTTP/2, run `raven-active h2race` with the same file and options: it completes all copies in a single packet, so network jitter no longer spreads them. That matters for a distant server. One negative result alone is weak evidence; try both.
 4. Negative result? Look for what serialises the requests before you give up:
    - PHP locks the session file, so copies with one session id wait in line. Use several sessions of the same account, one per request in the file.
    - a per-user queue, or a front end that forwards one request at a time

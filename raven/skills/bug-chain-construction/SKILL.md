@@ -4,6 +4,7 @@ description: Load when single findings look weak alone but may combine, or when 
 pack: code-report
 mode: guided
 when: always
+tools: chains
 ops: reportkit.cvss_score, reportkit.hunt_coverage_summary
 ---
 # Bug Chain Construction
@@ -31,6 +32,7 @@ Connect primitives on paper first, then prove the shortest complete path with yo
 | File write with fixed name | content on the server | a reader that interprets it |
 | SSRF with GET only | internal reachability | internal service that acts on GET |
 
+   `raven-active chains --findings scan.json --more crawl.json --scope-hosts '*.example.com' --report` compares saved results with a table of known chains, offline. Every suggestion names the missing proof and what would refute it. It knows only what the files hold, so your notes come on top.
 2. Work backwards from a goal worth reporting: read of another tenant, account takeover, money, code execution. Which "gives" gets there, and what does it need?
 3. Look for cheap missing links. The team may refuse a redirect alone, but it is precisely what the OAuth step lacks. Re-read old informational notes for that reason.
 4. Check the joints, as chains break there: same origin or only same site, cookie `SameSite`, referrer policy, token lifetime, browser behaviour, user role, the order in time.

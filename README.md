@@ -14,7 +14,7 @@ a local web UI, or in the terminal.
 
 ![RAVEN Recon](docs/screenshots/raven-os.jpg)
 
-| AI Agent — every request and command waits for your approval | Recon Workbench — attack surface, request lab, findings |
+| AI Agent — requests and commands wait for your approval (Manual, the default) | Recon Workbench — attack surface, request lab, findings |
 |---|---|
 | ![AI Agent](docs/screenshots/ai-agent.jpg) | ![Recon Workbench](docs/screenshots/workbench.jpg) |
 
@@ -28,14 +28,15 @@ a local web UI, or in the terminal.
 4. [Step-by-step guide](#step-by-step-guide)
 5. [AI: Claude, your own local model, skills](#ai-claude-your-own-local-model-skills)
 6. [Active testing engine](#active-testing-engine)
-7. [Offline toolkit](#offline-toolkit)
-8. [Safety model](#safety-model)
-9. [Your data and privacy](#your-data-and-privacy)
-10. [Build from source and run the tests](#build-from-source-and-run-the-tests)
-11. [Troubleshooting](#troubleshooting)
-12. [Project layout](#project-layout)
-13. [Contributing](#contributing)
-14. [Licence and copyright](#licence-and-copyright)
+7. [Autopilot](#autopilot)
+8. [Offline toolkit](#offline-toolkit)
+9. [Safety model](#safety-model)
+10. [Your data and privacy](#your-data-and-privacy)
+11. [Build from source and run the tests](#build-from-source-and-run-the-tests)
+12. [Troubleshooting](#troubleshooting)
+13. [Project layout](#project-layout)
+14. [Contributing](#contributing)
+15. [Licence and copyright](#licence-and-copyright)
 
 ---
 
@@ -48,9 +49,10 @@ a local web UI, or in the terminal.
 | **Request lab** | Repeater, Intruder (headers, body, baseline anomaly detection), Decoder, HTTP history. |
 | **Labs** | Access-control lab (compare two identities on the same resource) and XSS lab (reflection-context analysis, no script execution). |
 | **Findings & evidence** | Candidate findings with evidence links, review workflow, Markdown workspace report export. |
-| **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **every request to a target and every command waits for your Approve**. Loads RAVEN's testing playbooks (API recon, API security, recon breadth, code audit, patch diff, PHP LFI, browser testing). |
+| **AI agent** | Claude Opus 5.5 plans and works through a task with RAVEN's tools — **in Manual, the default, every request to a target and every command waits for your Approve**; in Auto a guard in code decides. Searches and loads RAVEN's 419 testing playbooks. |
 | **AI chat & terminal** | Ask questions, get payloads and code (`raven-sec` in the terminal). |
-| **Active testing** | 49 checks that prove a vulnerability with a control request (SQL/NoSQL/template/command injection, XSS, SSRF, XXE, file read, cache, CORS, JWT, OAuth, smuggling and more) and 19 tools: crawler, content and parameter discovery, two-account access control, GraphQL, API contract tests, races, nuclei templates, APK/IPA review, Solidity audit. See [Active testing engine](#active-testing-engine). |
+| **Active testing** | 58 checks that prove a vulnerability with a control request (SQL/NoSQL/LDAP/XPath/template/command injection, XSS, SSRF, XXE, file read, cache, CORS, CSRF, JWT, OAuth, smuggling and more) and 27 tools: crawler, browser, content and parameter discovery, two-account access control, GraphQL, gRPC, MCP and LLM review, API contract tests, races, nuclei templates, APK/IPA review, Solidity audit, re-check of saved findings. See [Active testing engine](#active-testing-engine). |
+| **Autopilot** | Runs recon, skills, checks and a second proof as one hunt. Manual asks before each step; Auto works alone inside the scope and the program's rules. Nothing is ever submitted. See [Autopilot](#autopilot). |
 | **Offline toolkit** | 208 modules that analyse data you already hold and never send traffic: header, cookie, CSP, CORS, JWT, OAuth, SAML and certificate review, JavaScript and GraphQL intelligence, importers (OpenAPI, HAR, Postman, Burp, program scope), CVSS and report drafting, export to SARIF and other formats. See [Offline toolkit](#offline-toolkit). |
 | **Safety** | Emergency Stop, per-run budget and rate limits, offline command sandbox on Linux, encrypted API key, local-only data. |
 
@@ -153,6 +155,7 @@ token, so other machines on your network cannot reach it.
 6. **Use the AI agent (optional)** — add your Claude key (see below), open **AI Agent**, pick
    *Claude Opus 5.5*, describe the task (e.g. *"Check /api/orders/{id} for IDOR using my two
    test accounts"*). Read each proposed request or command and **Approve** or **Deny** it.
+   To run a whole hunt, open **Autopilot** instead (see [Autopilot](#autopilot)).
 7. **Record and report** — the agent and the labs create **candidate** findings; review them
    in **Findings**, then **Export workspace report** (Markdown) and write your own report.
 8. **Stop button** — **Emergency Stop** halts every job, request, agent run and command at
@@ -182,7 +185,9 @@ RAVEN → **Settings → Claude (Anthropic API)** → paste the key → **Save &
 (Ollama)** → enable it and enter the model name. It powers **AI Chat**; the agent requires
 Claude. Details and the advanced built-in RAVEN-Sec model: [`docs/LOCAL_AI.md`](docs/LOCAL_AI.md).
 
-**Skills** — testing playbooks the agent loads when relevant (`raven/skills/`):
+**Skills** — 419 testing playbooks the agent loads when relevant ([`raven/skills/`](raven/skills/README.md)): 411
+focused ones about one weakness, technology or task each, in 13 groups, and eight general ones. Search them with
+`raven-active skills WORDS`. The general ones:
 
 | Skill | Use it for |
 |---|---|
@@ -207,21 +212,54 @@ Sends benign probes to targets in your scope and reports a vulnerability only wh
 request does not show the same effect. Full reference: [`docs/ACTIVE_ENGINE.md`](docs/ACTIVE_ENGINE.md).
 
 ```bash
-raven-active checks                                                   # the 49 checks
+raven-active checks                                                   # the 58 checks
 raven-active scan "https://app.example.com/item?id=1" --scope app.example.com
 raven-active scan https://app.example.com/ --crawl --scope app.example.com --md report.md
 raven-active authz --requests traffic.har --scope app.example.com \
   -H 'Cookie: session=ACCOUNT_A' --identity b='Cookie: session=ACCOUNT_B'   # IDOR, two own accounts
 raven-active graphql https://app.example.com/graphql --scope app.example.com
+raven-active browser --url https://app.example.com/ --mode domxss --scope app.example.com   # your installed Chrome
+raven-active verify --content report.json --scope app.example.com     # is a saved finding still there?
 raven-active mobile --file app.apk                                    # offline
 raven-active contract --path ./src                                    # Solidity, offline
 ```
 
-The same engine is on the **Active scan** page and available to the AI agent, which has to ask
-you first and can run only the safe checks.
+`--login recipe.json` keeps the session of your own test account alive during a run. The same engine is on
+the **Active scan** page and available to the AI agent, which can run only the safe checks and asks you first
+in Manual.
 
-**Current limits:** no real browser (DOM XSS is static analysis only), no HTTP/2 or gRPC, no
-automatic login, and the Active scan page is covered by automated tests only.
+**Current limits:** the browser tool needs Chrome, Chromium or Edge on your machine; HTTP/2 is used only for
+races and gRPC; a login with a CAPTCHA or a second factor stays yours; no check was tried on a live third-party
+target; the Active scan page is covered by automated tests only.
+
+---
+
+## Autopilot
+
+One hunt inside the scope: `robots.txt`, recon, the skills that fit what was seen, their checks, a second proof
+of each finding, chain suggestions. Full reference, rule by rule: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md).
+
+```bash
+# show the limits and the first steps, send nothing
+raven-active auto --scope app.example.com --policy rules.txt --dry-run
+
+# Manual (default): asks before every step
+raven-active auto --scope app.example.com --policy rules.txt --out hunt
+
+# Auto: works alone, after you read the program's rules and they allow automated testing
+raven-active auto --scope app.example.com --policy rules.txt --mode auto --rules-reviewed --out hunt
+```
+
+- `rules.txt` is the text of the program's rules page, saved by you. It can only make the run stricter.
+- In the app: sidebar, **Autopilot**, switch **Manual | Auto**. The AI agents follow the same switch.
+- Auto stays off when the rules forbid automated testing, when the scope is too broad or names a government or
+  military host, and until you state that you read the rules.
+- Default limits: 3 requests per second for all hosts together, 3000 requests, 120 minutes.
+- What may change data, and GraphQL, MCP and gRPC reviews, are held for you and listed.
+- **Findings are candidates.** Check each one by hand before you report it. RAVEN never submits anything.
+
+**Current limits:** the rules text is read with patterns and can be misread, so read it yourself; the hunt was
+tested on local servers only, not on real targets; the page has not been checked by hand in a browser.
 
 ---
 
@@ -278,8 +316,10 @@ not yet been checked by hand in a browser or the desktop window.
 
 - **Scope enforcement** on every outgoing request (canonical URL, IDNA-correct hostnames,
   resolved address pinned, private/loopback blocked unless enabled, no redirects followed).
-- **Human approval** for every target request, recon job and command the AI agent proposes;
-  approvals are bound to the exact action shown.
+- **Human approval** in Manual, the default, for every target request, recon job and command the AI agent
+  proposes; approvals are bound to the exact action shown.
+- **Auto is guarded by code, not by the model:** scope, the program's rules, `robots.txt`, excluded paths, risk class,
+  total rate, request and time limits, host pause, Emergency Stop, and an audit log. What may change data is held for you.
 - **Offline sandbox** (bubblewrap, Linux) for agent commands: no network, no home directory.
 - **Active engine limits:** only safe checks by default; time delays, unusual framing and anything
   that writes data need your explicit choice. 5 requests per second per host and a request budget by
@@ -297,7 +337,7 @@ not yet been checked by hand in a browser or the desktop window.
 
 - Data lives on your machine: `~/.local/share/raven-recon` (Linux) or
   `%LOCALAPPDATA%\RAVEN-Recon` (Windows). Override with `RAVEN_DATA_DIR`.
-- RAVEN contacts only: the targets you approve, `crt.sh` for certificate transparency,
+- RAVEN contacts only: the targets you approve or, in Auto, the hosts in your scope, `crt.sh` for certificate transparency,
   allow-listed trusted research sources (OWASP, MITRE, NVD, GitHub advisories) when you or the
   agent search, and Anthropic's API if you enabled Claude. The active tools `subs` and `history` also
   ask public archives about the domain you name (crt.sh, Certspotter, HackerTarget, AlienVault OTX,
@@ -347,8 +387,9 @@ raven/            application code (API server, recon engine, scope, runtime, AI
   reportkit/      offline toolkit: CVSS, taxonomy, report drafts, export, tracker, evidence packs, policy reader, coverage ledger, PoC scaffold, work log
   reqlab/         offline toolkit: raw HTTP, curl, encoders, variables, diff, assertions, collections
   toolkit/        toolkit registry and the `raven toolkit` command line
-  active/         active testing engine: checks/, tools/, nuclei/, mobile/, web3/ and the `raven-active` command line
-  skills/         testing playbooks loaded by the agent
+  active/         active testing engine: checks/, tools/, routes/, nuclei/, mobile/, web3/ and the `raven-active` command line
+  autopilot/      Manual/Auto switch: program rules, guard, hunt, report, command line, app
+  skills/         testing playbooks used by the agent and the autopilot
   sec_ai/         optional local RAVEN-Sec model, research browser, terminal CLI
 web/              RAVEN OS UI (index.html) and Recon Workbench (prototype.html)
 tests/            test suite (pytest)

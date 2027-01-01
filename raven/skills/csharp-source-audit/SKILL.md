@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:csharp
 cwe: CWE-502, CWE-89, CWE-22, CWE-863
+tools: routes
 ---
 # C# Source Audit
 
@@ -20,6 +21,7 @@ Check .NET server code where the framework leaves a decision to the developer: w
 2. Deserialisers that obey type names from the data: `BinaryFormatter`, `SoapFormatter`, `LosFormatter`, `NetDataContractSerializer`, `ObjectStateFormatter` without MAC, Json.NET with `TypeNameHandling` other than `None`, `JavaScriptSerializer` with `SimpleTypeResolver`, and `XmlSerializer` whose `Type` comes from input.
 3. SQL: `FromSqlRaw($"...{x}")` and `ExecuteSqlRaw` with interpolation are injectable; `FromSqlInterpolated` and `FromSql` bind. An interpolated string first stored in a `string` variable is already plain text when it reaches the raw method. Dapper with concatenation, `OrderBy(string)` from dynamic LINQ.
 4. Authorization:
+   - `raven-active routes ./src` prints controller and minimal-API routes with their attributes, which makes the exceptions below easy to see
    - is there a `FallbackPolicy`? Without one, an action lacking `[Authorize]` is public
    - `[AllowAnonymous]` on a controller beats `[Authorize]` on its actions
    - `[Authorize(Roles = "A,B")]` means either role; two stacked attributes mean both

@@ -4,7 +4,7 @@ description: Load for lending, CDP, margin and perpetual protocols. Tests that u
 pack: web3
 mode: offline
 when: file:solidity, file:vyper, file:rust, file:move
-cwe: CWE-682, CWE-840
+cwe: CWE-682, CWE-841
 tools: contract
 ---
 # Liquidation and Solvency

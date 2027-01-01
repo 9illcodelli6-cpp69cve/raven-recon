@@ -21,7 +21,7 @@ Build the map of one WordPress install: core version, active plugins and theme w
 ## Workflow
 1. Let the engine run `exposure.files` (config backups, `wp-content/debug.log`, archives) and read `active_result`.
 2. `http_request` GET `/wp-json/`. If it is 404 or rewritten, use `/?rest_route=/`, which works without pretty permalinks and often when a proxy rule blocks only the path `/wp-json`.
-3. Read `namespaces` and `routes`. Every namespace outside `wp/v2`, `wp-site-health/v1`, `wp-block-editor/v1`, `oembed/1.0` and `batch/v1` comes from a plugin, theme or host. List their routes, methods and `args`: that is the custom attack surface.
+3. Read `namespaces` and `routes`. Every namespace outside `wp/v2`, `wp-site-health/v1`, `wp-block-editor/v1`, `wp-abilities/v1` (since 6.9), `oembed/1.0` and `batch/v1` comes from a plugin, theme or host. List their routes, methods and `args`: that is the custom attack surface.
 4. Anonymous reads to compare: `/wp/v2/posts`, `/pages`, `/media`, `/types`, `/taxonomies`, `/search`. Custom post types registered with `show_in_rest` appear in `/types`; check whether `content.rendered` or `meta` holds something the public page hides (member articles, form entries, prices).
 5. Version: generator tag, `?ver=` on `wp-includes` files, `/feed/` generator element. Plugins: `?ver=` in `/wp-content/plugins/<slug>/` URLs and `Stable tag` in the plugin's `readme.txt`.
 6. Look the exact core version up with `search_trusted`. A match needs the vulnerable route to answer here, not only a number.

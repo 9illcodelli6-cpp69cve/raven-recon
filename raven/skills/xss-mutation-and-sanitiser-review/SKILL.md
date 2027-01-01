@@ -28,7 +28,7 @@ A sanitiser returns a string that was safe in the tree it built. Bugs live in th
 | Setting or pattern | Consequence |
 |---|---|
 | `ADD_TAGS: ['iframe']`, `ADD_ATTR: ['onclick']` | self-inflicted hole; read the whole list |
-| `ALLOW_UNKNOWN_PROTOCOLS: true` | `javascript:` may pass in links |
+| `ALLOW_UNKNOWN_PROTOCOLS: true` | custom app schemes pass in links; DOMPurify still refuses `javascript:` and `data:` there. A loosened `ALLOWED_URI_REGEXP` is the setting that lets them in |
 | `ADD_URI_SAFE_ATTR` | the scheme check is skipped for those attributes |
 | `RETURN_TRUSTED_TYPE` with later string work | the trusted wrapper hides later edits |
 | hooks such as `afterSanitizeAttributes` that set attributes | runs after the checks, so its own values are unchecked |

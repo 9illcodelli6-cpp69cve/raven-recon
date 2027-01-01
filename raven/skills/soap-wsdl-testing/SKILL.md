@@ -5,7 +5,7 @@ pack: api
 mode: guided
 when: path:*.asmx*, path:*.svc*, path:*wsdl*, ctype:application/soap*, path:*/services/*+has:xml
 cwe: CWE-306, CWE-611, CWE-436
-checks: xxe.internal_entity, xxe.external_file, sqli.error
+checks: xxe.internal_entity, xxe.external_file, sqli.error, xpathi.error, xpathi.boolean
 ops: importers.wsdl_inventory, importers.wsdl_signals, importers.wsdl_import
 ---
 # SOAP and WSDL Testing
@@ -26,8 +26,8 @@ SOAP services are often the oldest code still connected to the core database. Th
 5. Action against body: put an allowed operation in `SOAPAction` and a refused one in the body, then the reverse. A gateway may check the header while the service dispatches on the body.
 6. Credentials inside the message: a `UserName` element, a WS-Security `UsernameToken`, or a `SessionId` field. Leave it empty, leave it out, and use B's user name with A's valid session.
 7. XML parser: save the working request as a curl command (raw HTTP text is not an import format) and give the operator
-   `raven-active scan --import soap-curl.txt --scope ws.example.com --check xxe.internal_entity --check xxe.external_file --check sqli.error`
-   Import a read operation, since the request is repeated several times.
+   `raven-active scan --import soap-curl.txt --scope ws.example.com --check xxe.internal_entity --check xxe.external_file --check sqli.error --check xpathi.error --check xpathi.boolean --allow state-changing`
+   Every POST counts as a write for the engine, hence the permission. Import a read operation, since the request is repeated several times.
 8. Attachments: with MTOM, `<xop:Include href="...">` points to content. An `href` with an `http:` address of your callback host must not be fetched. Apache CXF had this flaw as CVE-2022-46364.
 9. Other bindings: ASMX can accept plain GET or POST at `/Service.asmx/Operation?x=1`. If such a binding works with cookies, cross-site requests become possible.
 

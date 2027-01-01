@@ -5,7 +5,7 @@ pack: server
 mode: auto
 when: tech:*s3*, tech:*cloud-storage*, tech:*blob*, header:x-amz-bucket-region, header:x-goog-stored-content-length, header:x-ms-blob-type
 cwe: CWE-732, CWE-200
-checks: exposure.files
+checks: exposure.files, storage.public
 ops: analyzers.cloud_assets_find, analyzers.cloud_assets_classify_response
 ---
 # Open Storage Buckets
@@ -21,7 +21,7 @@ Go from a bucket name to a defensible statement: whose it is, what a stranger ca
 ## Workflow
 1. Extract references offline: `analyzers.cloud_assets_find` over saved HTML, JavaScript and CSP headers. Keep the source of each name.
 2. Prove ownership: served on an in-scope CNAME, used by the application for its own uploads, or named in its configuration. A similar name is not evidence.
-3. For names in scope, `active_scan([bucket_root], checks=["exposure.files"])` recognises `ListBucketResult` and `EnumerationResults`. Otherwise use one `http_request` of the form in the table.
+3. `active_scan(urls, checks=["storage.public", "exposure.files"])` on the pages and scripts that mention the store. `storage.public` follows the storage links it finds there, asks only hosts inside the scope, without your session and for one entry, and repeats the question with a random sibling name. `exposure.files` recognises a listing at a bucket root that is itself a target. For anything else use one `http_request` of the form in the table.
 4. Classify with `analyzers.cloud_assets_classify_response` instead of judging from the status alone.
 5. Read the first five keys. Decide between public assets, mixed content and private data from names, prefixes and dates.
 6. Check one private object of your own: upload through the application, then open the address without its signature. That shows missing read protection without touching foreign files.

@@ -33,7 +33,8 @@ GitLab's model is not GitHub's with other words. A fork's pipeline normally runs
 | Anyone, remote include host takeover | all variables of the pipeline | critical |
 | Developer, unprotected deploy variable | production without review | high if the product sells that separation |
 | Developer, same as their normal rights | nothing | not a finding |
-| Anonymous, public logs with `CI_DEBUG_TRACE: "true"` | every variable in the log | high |
+| Anonymous, public log that prints variables (`env`, `set -x`) | the unmasked ones | high |
+| Same, `CI_DEBUG_TRACE: "true"` | usually nothing: GitLab limits such logs to Developer and above, unless the runner itself sets the variable | check as a non-member first |
 | Reader, artifact with `.env` | the values inside | depends on the values |
 
 ## Evidence to keep

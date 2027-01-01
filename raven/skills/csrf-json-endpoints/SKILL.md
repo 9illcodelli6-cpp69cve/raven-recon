@@ -17,7 +17,7 @@ Teams often rely on "it is JSON, so a form cannot send it". That holds only if t
 - An API that authenticates with a bearer header is not affected by CSRF. Say so and leave.
 
 ## Workflow
-1. From `list_traffic` take a JSON write whose only credential is a cookie. Look for a custom header the client always adds (`X-Requested-With`, `X-CSRF-Token`, `X-Api-Version`) and test the request without it.
+1. `csrf.token` leaves JSON and multipart bodies out, so this class is manual. From `list_traffic` take a JSON write whose only credential is a cookie. Look for a custom header the client always adds (`X-Requested-With`, `X-CSRF-Token`, `X-Api-Version`) and test the request without it.
 2. Prepare these variants with the same JSON text:
    - `Content-Type: text/plain`;
    - no `Content-Type` at all;

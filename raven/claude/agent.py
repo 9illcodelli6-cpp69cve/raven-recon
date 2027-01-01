@@ -152,6 +152,8 @@ class ClaudeAgentRun:
         if name in APPROVAL_TOOLS:
             blocked, notes = self.tools.precheck(name, inp)
             verdict, reason = ("deny", blocked) if blocked else self.tools.auto_judge(name, inp)
+            if verdict == "allow" and self._halt():      # cancelled during an earlier call of this turn
+                return None
             if verdict == "deny":
                 text, err = f"BLOCKED: {reason}", True
             elif verdict == "hold":

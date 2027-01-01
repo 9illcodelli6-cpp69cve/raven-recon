@@ -5,7 +5,7 @@ pack: stack
 mode: guided
 when: path:*/api-json, tech:express+has:openapi, tech:express+has:graphql+has:login
 cwe: CWE-862, CWE-863, CWE-915
-tools: apitest, authz
+tools: apitest, authz, routes
 ops: importers.openapi_inventory, analyzers.shadow_api_compare, analyzers.mass_assignment_review, analyzers.authz_matrix_build
 ---
 # NestJS Guards
@@ -22,6 +22,7 @@ Nest attaches access control with decorators: `@UseGuards`, `@Roles`, `@Public`.
 1. Recognise Nest: `{"message":"Cannot GET /x","error":"Not Found","statusCode":404}`, and validation arrays such as `{"message":["email must be an email"],"error":"Bad Request","statusCode":400}`.
 2. Get the description from `/api-json`, `/api-yaml`, `/docs-json` or `/swagger-json`. Run `toolkit_run("importers.openapi_inventory", ...)`. Operations without a `security` entry while their controller siblings have one come first. The annotation (`@ApiBearerAuth`) is documentation, so treat it as a hint in both directions.
 3. Operator command for the anonymous pass: `raven-active apitest --spec api.json --base-url URL --scope HOST`. For roles: `raven-active authz --requests traffic.har --scope HOST -H 'Authorization: Bearer LOW' --identity b='Authorization: Bearer OTHER'`.
+   With the source at hand, `raven-active routes ./src --base-url https://api.example.com --openapi-out api.json` writes a description for the first command even when `/api-json` is closed, and lists handlers without a recognised guard.
 4. Read the order of refusals. Guards run before pipes.
 
 | Anonymous answer | Reading |

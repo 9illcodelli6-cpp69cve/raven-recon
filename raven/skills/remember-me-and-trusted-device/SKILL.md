@@ -22,7 +22,7 @@ Two cookies outlive the session and get little attention: the one that logs a us
 
 | Shape | Points to |
 |---|---|
-| base64 of `user:timestamp:hash` | Spring Security token-based remember-me, `remember-me` cookie |
+| base64 of `user:expiry:hash`, newer `user:expiry:algorithm:hash` | Spring Security token-based remember-me, `remember-me` cookie |
 | `rO0AB` or an AES block value named `rememberMe` | Java object, Apache Shiro |
 | `remember_web_<hash>` | Laravel, id, token and password hash, encrypted |
 | `remember_user_token` | Rails Devise, signed |

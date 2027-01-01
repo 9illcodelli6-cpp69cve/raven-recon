@@ -20,7 +20,10 @@ Produce one file and one command which make a stranger agree: real bytecode, rea
 1. Pin the facts: chain, block, proxy and implementation address at that block, and verified source equal to the in-scope commit. Read implementation and settings at the block with `cast storage` and `cast call --block N`.
 2. Skeleton:
 ```solidity
+import {Test} from "forge-std/Test.sol";
+import {IERC20} from "forge-std/interfaces/IERC20.sol";
 contract PoC is Test {
+  IERC20 constant USDC = IERC20(0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48); // mainnet
   address attacker = makeAddr("attacker");
   function setUp() public { vm.createSelectFork(vm.envString("RPC_URL"), 21_000_000); }
   function test_exploit() public {

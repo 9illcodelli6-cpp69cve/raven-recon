@@ -6,6 +6,7 @@ mode: guided
 when: has:mcp+has:oauth, path:*oauth-protected-resource*
 cwe: CWE-346, CWE-601, CWE-441, CWE-918
 checks: oauth.metadata, oauth.redirect_uri, oauth.pkce_downgrade
+tools: mcp
 ops: analyzers.oauth_oidc_discovery, analyzers.oauth_oidc_authorization_request, analyzers.jwt_inspect
 ---
 # MCP Authorization
@@ -20,6 +21,7 @@ MCP lets clients and servers that have never met exchange tokens. That openness 
 
 ## Workflow
 1. Call the endpoint without a token. Expect 401 and `WWW-Authenticate: Bearer resource_metadata="..."`. Otherwise try `/.well-known/oauth-protected-resource` and the same with the endpoint's path appended.
+   `raven-active mcp --url URL --scope HOST` reads this chain and says whether registration is open and S256 announced. It registers nothing and starts no login.
 2. Read `resource`, `authorization_servers` and `scopes_supported`. Fetch the authorization server's metadata (`/.well-known/oauth-authorization-server`, or OpenID configuration) and pass it to `analyzers.oauth_oidc_discovery`. First check with `get_scope()` that this server is in scope: it is often a vendor.
 3. Note the registration way: `client_id_metadata_document_supported`, `registration_endpoint` (dynamic registration, deprecated in revision 2026-07-28 but widespread), or fixed clients.
 4. `active_scan(urls, checks=["oauth.metadata", "oauth.redirect_uri", "oauth.pkce_downgrade"])` on the captured authorization URL, and `analyzers.oauth_oidc_authorization_request` for its parameters. They cover unregistered redirect addresses and missing PKCE S256.

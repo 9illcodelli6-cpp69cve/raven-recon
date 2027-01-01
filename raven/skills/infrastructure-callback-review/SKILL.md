@@ -20,7 +20,7 @@ Schedulers, queues and topics reach an application over ordinary HTTP. Such a ro
 
 ## Workflow
 1. Collect candidates from `list_endpoints`, scripts, source and Terraform (`aws_sns_topic_subscription`, `google_pubsub_subscription` with `push_config`, `google_cloud_scheduler_job`, `azurerm_eventgrid_event_subscription`). Words to search for: `cron`, `tasks`, `jobs`, `worker`, `internal`, `push`, `sns`, `events`, `hook`, `deploy`.
-2. Send `GET`, then `POST` with `{}` by `http_request`. Sort by reply: 401 or 403 before parsing (good), 400 or 422 about a missing field (the caller was not checked), 200 or 202 (stop, it may have run).
+2. Schedulers such as Vercel cron and App Engine cron call by plain `GET`, so a `GET` to `/cron` or `/_ah/` **is** the job: read source or ask the operator first. Elsewhere send `POST` with `{}` by `http_request`. Sort by reply: 401 or 403 before parsing (good), 400 or 422 about a missing field (the caller was not checked), 200 or 202 (stop, it may have run).
 3. Match the sender and apply the table.
 4. SNS, in detail. The receiver must verify the signature, **and** compare `TopicArn` with its own topic: everybody can own a topic whose messages are correctly signed by Amazon. Two classic faults:
    - `SigningCertURL` is checked with a loose pattern (`amazonaws.com` anywhere in the string), so the certificate comes from a stranger;

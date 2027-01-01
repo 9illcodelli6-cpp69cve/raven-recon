@@ -2,7 +2,7 @@
 
 `raven/active/` sends requests to a target you are authorised to test and proves what it
 reports. It is the counterpart of the [offline toolkit](TOOLKIT.md), which only analyses data
-you already hold.
+you already hold. To run it as one hunt, step by step or alone, see [Autopilot](AUTOPILOT.md).
 
 > Use it only inside a program's scope, and read the program's rules first: many forbid
 > automated scanning or set a request limit. See [`RESPONSIBLE_USE.md`](../RESPONSIBLE_USE.md).
@@ -12,6 +12,8 @@ you already hold.
 - [Limits that always apply](#limits-that-always-apply)
 - [Checks](#checks)
 - [Tools](#tools)
+- [Login recipes](#login-recipes)
+- [Skills](#skills)
 - [Blind (out-of-band) checks](#blind-out-of-band-checks)
 - [In the app, the API and the agent](#in-the-app-the-api-and-the-agent)
 - [Known limits](#known-limits)
@@ -39,6 +41,12 @@ raven-active scan --import traffic.har --scope app.example.com -H 'Cookie: sessi
 # access control with two of your own accounts
 raven-active authz --requests traffic.har --scope app.example.com \
   -H 'Cookie: session=ACCOUNT_A' --identity b='Cookie: session=ACCOUNT_B'
+
+# is a saved finding still there, or was it fixed?
+raven-active verify --content report.json --scope app.example.com
+
+# which findings could be combined (offline)
+raven-active chains --findings report.json --scope-hosts app.example.com
 
 # Solidity audit, offline
 raven-active contract --path ./src
@@ -97,12 +105,13 @@ their risk class, a budget that ran out.
 
 ## Checks
 
-49 checks. The last column names tools known for the same technique; no code or payload list
+58 checks: 49 `safe`, 6 `intrusive`, 3 `state-changing`. The last column names tools known for the same technique; no code or payload list
 was copied from them.
 
 | Check | Class | Severity | Finds | Same technique as |
 |---|---|---|---|---|
 | `access.bypass_403` | safe | high | Access restriction bypassed | nomore403, 403fuzzer, byp4xx |
+| `apiver.weaker_sibling` | safe | high | Another API version answers what this one refuses | Autorize-style comparison, kiterunner |
 | `cache.deception` | intrusive | high | Web cache deception: a private page is stored under a static-looking URL | Param Miner, Web Cache Vulnerability Scanner, Burp Suite |
 | `cache.unkeyed_header` | intrusive | high | Web cache poisoning through an unkeyed header | Param Miner, Web Cache Vulnerability Scanner, toxicache |
 | `cache.unkeyed_param` | intrusive | medium | Web cache poisoning through an unkeyed query parameter | Param Miner, Web Cache Vulnerability Scanner, toxicache |
@@ -112,7 +121,10 @@ was copied from them.
 | `cors.misconfig` | safe | high | CORS policy trusts a foreign origin | CORScanner, Corsy, Burp Suite |
 | `crlf.header` | safe | medium | HTTP response header injection (CRLF) | crlfuzz |
 | `crlf.path` | safe | medium | HTTP response header injection (CRLF) through the path | crlfuzz |
+| `csrf.token` | state-changing | medium | Cross-site request forgery | Burp Scanner, XSRFProbe |
 | `csti.reflected` | safe | medium | Client-side template injection | Burp Scanner |
+| `esi.eval` | safe | high | Include directives in input are processed | Burp Scanner, nuclei DAST |
+| `evali.expression` | safe | high | Server-side code evaluation | Burp Scanner, commix (eval-based) |
 | `exposure.backup_of_page` | safe | high | Backup copy of a server-side script exposes its source | nuclei, ffuf backup wordlists |
 | `exposure.files` | safe | medium | Sensitive file or console exposed | nuclei exposures, feroxbuster |
 | `host.reflection` | safe | medium | Links built from a client-supplied host header | Burp, headi |
@@ -123,6 +135,8 @@ was copied from them.
 | `jwt.kid_path` | safe | critical | JWT kid header selects a file as the key | jwt_tool, Burp JWT Editor |
 | `jwt.signature_not_verified` | safe | critical | JWT signature is not verified | jwt_tool, Burp JWT Editor |
 | `jwt.weak_secret` | safe | critical | JWT is signed with a well-known default secret | jwt_tool, Burp JWT Editor |
+| `ldapi.boolean` | safe | high | LDAP injection (boolean-based) | Burp Scanner |
+| `ldapi.error` | safe | high | LDAP injection (filter error) | Burp Scanner |
 | `lfi.normalisation` | safe | high | Static directory mapping allows climbing one level up (alias off-by-slash) | Burp, dotdotpwn, nuclei |
 | `lfi.php_filter` | safe | high | PHP file inclusion accepts stream wrappers (php://filter) | LFISuite |
 | `lfi.read` | safe | high | Path traversal: file outside the intended directory is returned | nuclei DAST, LFISuite, dotdotpwn, Burp |
@@ -144,7 +158,10 @@ was copied from them.
 | `ssrf.oob` | safe | high | Server-side request forgery (out-of-band) | Burp Collaborator, nuclei |
 | `ssrf.oob_headers` | safe | medium | Server contacts a host named in a request header | Collaborator Everywhere |
 | `ssti.eval` | safe | high | Server-side template injection | TInjA, tplmap, Burp Scanner |
+| `storage.public` | safe | medium | Cloud storage readable without sign-in | nuclei, S3Scanner, cloud_enum |
 | `ws.cross_origin` | safe | medium | WebSocket accepts cookie-authenticated handshakes from other origins | CSWSH testing (Burp Suite, cswsh tools) |
+| `xpathi.boolean` | safe | high | XPath injection (boolean-based) | xcat, Burp Scanner |
+| `xpathi.error` | safe | high | XPath injection (expression error) | xcat, Burp Scanner |
 | `xss.dom_params` | safe | high | DOM-based cross-site scripting (static source-to-sink flow) | DOM Invader |
 | `xss.path_echo` | safe | high | Cross-site scripting in a page that echoes the request path | Burp Scanner |
 | `xss.reflected` | safe | high | Reflected cross-site scripting | Dalfox, XSStrike, Burp Scanner |
@@ -153,6 +170,8 @@ was copied from them.
 | `xxe.oob` | safe | high | Blind XXE: the XML parser contacts an external server | XXEinjector, Burp |
 
 ## Tools
+
+27 tools.
 
 | Command | What it does |
 |---|---|
@@ -167,11 +186,19 @@ was copied from them.
 | `tls` | protocol versions, weak ciphers, certificate problems, names in the certificate |
 | `authz` | replays account A's requests as B and anonymously: BOLA/IDOR, BFLA, missing authentication |
 | `apitest` | tests a live API against its OpenAPI description |
+| `browser` | opens pages in your installed Chrome, Chromium or Edge: crawls script-built sites, proves DOM XSS, shows one page |
 | `graphql` | fingerprint, schema or schema recovery when introspection is off, CSRF, batching, anonymous data |
+| `grpc` | gRPC services through reflection, and which read methods answer without your session |
+| `mcp` | MCP server: anonymous access, OAuth, Origin, session ids, tool descriptions; `--file` reads a saved tool list or client configuration offline |
+| `llm` *(state-changing)* | chat or completion endpoint: output handling, hidden prompt, injected instructions |
 | `race` *(state-changing)* | last-byte synchronised race on a limited action of your own account |
+| `h2race` *(state-changing)* | the same over HTTP/2, all copies completed in one packet |
 | `stored` *(state-changing)* | where your stored input shows up; stored XSS, template and CSV injection |
 | `upload` *(state-changing)* | which names, types and contents an upload accepts and how it serves them |
 | `templates` | runs your local copy of nuclei templates (HTTP subset) through the scoped client |
+| `verify` | runs saved findings again: `reproduced`, `not_reproduced` or `cannot_confirm`; `--make` writes proof capsules and sends nothing |
+| `chains` | offline: which findings could be combined, and the step that would prove it |
+| `routes` | offline: routes, guards and missing guards from a source tree, as an OpenAPI document for `scan` and `apitest` |
 | `mobile` | offline review of an APK, APKS, XAPK, AAB or IPA |
 | `contract` | offline Solidity data-flow audit, entry points, roles, Foundry invariant skeleton |
 | `oob-listen` | your own HTTP/DNS listener for blind-test callbacks |
@@ -186,6 +213,46 @@ raven-active templates --url https://app.example.com --scope app.example.com \
 
 Most HTTP templates load. Templates that need a browser, code execution, raw sockets or a
 complex `flow` are skipped and counted in the output.
+
+## Login recipes
+
+`--login recipe.json` logs in to your own test account before a scan and again when its session ends. It works
+with every command that sends requests, on the command line only.
+
+```json
+{
+  "steps": [
+    {"url": "https://app.example.com/login", "extract": {"csrf": {"input": "csrf_token"}}},
+    {"method": "POST", "url": "https://app.example.com/login",
+     "form": {"user": "${env:RAVEN_USER}", "password": "${env:RAVEN_PASSWORD}", "csrf_token": "${csrf}"},
+     "expect": 302}
+  ],
+  "session": {"cookies": ["sid"]},
+  "check": {"url": "https://app.example.com/api/me", "status": 200, "json": "user.id"}
+}
+```
+
+```bash
+raven-active scan https://app.example.com/ --crawl --scope app.example.com --login recipe.json
+```
+
+The password has to come from an environment variable; a recipe with a written-out password is refused. `check` must
+fail for a visitor who is not logged in. At most 3 logins per run (`max_logins`, up to 10), none after one that
+failed. A CAPTCHA or a second factor ends the login. All fields are described at the top of `raven/active/login.py`.
+
+## Skills
+
+`raven/skills/` holds 419 playbooks: 8 general ones and 411 about one weakness, technology or task each. 94 of them
+name checks and tools that the [autopilot](AUTOPILOT.md) runs by itself when they fit what it saw; the others need
+judgement (221) or work on files you already hold (96). The AI agent finds them with `find_skill`. Format and rules:
+[`raven/skills/README.md`](../raven/skills/README.md).
+
+```bash
+raven-active skills                     # the packs
+raven-active skills jwt kid             # search
+raven-active skills --pack identity     # one pack
+raven-active skills idor-two-account-replay    # the full text
+```
 
 ## Blind (out-of-band) checks
 
@@ -206,18 +273,26 @@ hand. They work from the command line only, not in the app.
   state-changing checks each need their own confirmation.
 - **API:** `GET /api/v7/active/catalog`, `POST /api/v7/active/scan`, `POST /api/v7/active/tool`,
   `GET /api/v7/active/jobs/<id>`; cancel with `POST /api/jobs/<id>/cancel`.
-- **AI agent:** `active_scan` always waits for your approval, can run `safe` checks only and
-  never carries a session.
+- **AI agent:** `active_scan` can run `safe` checks only and never carries a session. It waits for your
+  approval in Manual, which is the default; with the switch on Auto the guard decides.
+- **Autopilot:** the page, the API and `raven-active auto` are described in [AUTOPILOT.md](AUTOPILOT.md).
 
 Findings are saved as unverified candidates marked `[Active]`. Session headers are neither
 stored nor returned. Emergency Stop ends a running job.
 
 ## Known limits
 
-- No real browser: DOM XSS is found by static analysis of the scripts only.
-- HTTP/1.1 only. There is no HTTP/2 single-packet race, no HTTP/2 smuggling and no gRPC.
-- No automatic login: you supply the session, and a scan does not renew it.
+- The checks of a scan use no browser: `xss.dom_params` is static analysis. The `browser` tool proves DOM XSS,
+  but needs Chrome, Chromium or Edge on your machine. It does not read shadow DOM, and does not test
+  `postMessage` or storage as a source. It was not tested on Windows, and snap or flatpak browsers usually cannot be used.
+- HTTP/2 is used by `h2race` and `grpc` only. Everything else is HTTP/1.1, and there is no check for smuggling
+  through an HTTP/2 downgrade.
+- `grpc` sees only what reflection lists, and calls read methods with an empty message. Streams stay manual.
+- A login recipe cannot pass a CAPTCHA or a second factor and does not follow a token that the target replaces during
+  the scan. It is not available in the app.
+- `llm` reads text answers only, and `mcp` never calls a tool.
 - Business logic stays manual. `authz` and `race` test the requests you give them.
+- No check or tool was tried on a live third-party target.
 - The Active scan page is covered by automated tests only and has not been checked by hand in
   a browser. Blind checks were tested against a local simulator, not a live interactsh server,
   and the archive and subdomain sources against sample answers, not the live services.

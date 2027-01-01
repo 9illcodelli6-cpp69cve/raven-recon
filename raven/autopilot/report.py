@@ -4,20 +4,38 @@ from __future__ import annotations
 import re
 from typing import List
 
+from ..analysis import clean
+from .guard import mask
+
 LABEL = {"reproduced": "proven again", "cannot_confirm": "could not be confirmed", "not_reproduced": "not seen again",
          "not_run": "not re-run"}
 
 
+def _plain(value) -> str:
+    """One line without control characters, terminal codes and text-direction tricks, secrets masked."""
+    return mask(clean(" ".join(str(value).split()), 20_000))
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def _t(value, limit: int = 300) -> str:
-    """Text a target may have written, as one harmless Markdown line."""
-    text = " ".join(str(value).split())
-    text = text if len(text) <= limit else text[:limit] + "…"
-    return re.sub(r"([\\`*_{}\[\]<>|#!])", r"\\\1", text)
+    """Text a target may have written, as harmless Markdown: no link, image, code, heading or HTML.
+    A bare address would become a link in most viewers, so its scheme is taken apart."""
+    text = re.sub(r"([\\`*_{}\[\]<>|#!~&])", r"\\\1", _cut(_plain(value), limit))
+    return re.sub(r"(?i)\b(https?|ftp)://|\bwww\.", lambda m: m[0].replace(":", "\\:").replace(".", "\\."), text)
 
 
-def _code(value, limit: int = 1500) -> str:
-    text = str(value).replace("\r", "")[:limit]
-    fence = "`" * (max([2, *(len(m) for m in re.findall(r"`+", text))]) + 1)
+def _span(value, limit: int = 600) -> str:
+    """Inside a code span only the closing backtick is special."""
+    return "`" + _cut(_plain(value), limit).replace("`", "%60") + "`"
+
+
+def _code(lines, limit: int = 1500) -> str:
+    """A curl command that does not fit is left out: half of one would do something else."""
+    text = "\n".join(line if len(line) <= limit else "(too long to show: see result.json)" for line in map(_plain, lines))
+    fence = "`" * max([3, *(len(m) + 1 for m in re.findall(r"`+", text))])
     return f"{fence}\n{text}\n{fence}"
 
 
@@ -27,7 +45,8 @@ def to_markdown(result: dict, guard: dict) -> str:
     gone = [f for f in findings if f["proof"]["verdict"] == "not_reproduced"]
     open_ = [f for f in findings if f not in proven and f not in gone]
     out: List[str] = ["# RAVEN hunt", ""]
-    out += [f"- **Mode:** {result['mode']}", f"- **Scope:** {_t(', '.join(rules['include']), 1000)}"
+    ended = f", {guard['mode']} at the end" if guard["mode"] != result["mode"] else ""
+    out += [f"- **Mode:** {result['mode']}{ended}", f"- **Scope:** {_t(', '.join(rules['include']), 1000)}"
             + (f" (without {_t(', '.join(rules['exclude']), 600)})" if rules["exclude"] else ""),
             f"- **Requests:** {result['requests_sent']} of at most {rules['max_requests']}, {rules['rate']:g} per second and host",
             f"- **Time:** {result['elapsed_s']:g} s" + (f", stopped early: {_t(result['stopped'])}" if result["stopped"] else ""),
@@ -38,23 +57,29 @@ def to_markdown(result: dict, guard: dict) -> str:
             continue
         out += [f"## {title}", ""]
         for i, f in enumerate(rows, 1):
-            out += [f"### {i}. {_t(f['title'])} ({f['severity']}, {f['confidence']})", "",
-                    f"- **Where:** {f['method']} {_t(f['url'], 600)}" + (f", {f['point']} `{_t(f['param'], 80)}`" if f.get("param") else ""),
-                    f"- **Check:** {f['check_id']}" + (f", {f['cwe']}" if f.get("cwe") else ""),
+            out += [f"### {i}. {_t(f['title'])} ({_t(f['severity'])}, {_t(f['confidence'])})", "",
+                    f"- **Where:** {_t(f['method'])} {_span(f['url'])}" + (f", {_t(f['point'])} {_span(f['param'], 80)}" if f.get("param") else ""),
+                    f"- **Check:** {_t(f['check_id'])}" + (f", {_t(f['cwe'])}" if f.get("cwe") else ""),
                     f"- **Evidence:** {_t(f['evidence'], 600)}",
                     f"- **Second run:** {LABEL[f['proof']['verdict']]}" + (f": {_t(f['proof']['reason'])}" if f["proof"].get("reason") else "")]
             if f.get("remediation"):
                 out.append(f"- **Fix:** {_t(f['remediation'], 500)}")
             if f.get("reproduce"):
-                out += ["", _code("\n".join(f["reproduce"][:3]))]
+                out += ["", _code(f["reproduce"][:3])]
             out.append("")
     if gone:
-        out += ["## Not seen again", "", *(f"- {_t(f['title'])}: {_t(f['url'])}" for f in gone), ""]
+        out += ["## Not seen again", "", *(f"- {_t(f['title'])}: {_span(f['url'], 300)}" for f in gone), ""]
     if result["chains"]:
         out += ["## Chains worth trying", "", "Suggestions: the links were seen separately.", ""]
         for c in result["chains"][:15]:
             out += [f"- **{_t(c['title'])}** ({c['severity_before']} to {c['severity_after']}, {c['confidence']}): {_t(c['gives'])} "
                     f"To prove it: {_t(c['prove'], 500)}"]
+        out.append("")
+    said = [s for s in result["steps"] if s.get("output")]
+    if said:
+        out += ["## What the tools said", ""]
+        for s in said[:40]:
+            out += [f"- **{_t(s['title'])}**", *(f"  - {_t(line)}" for line in s["output"])]
         out.append("")
     ran = [s for s in result["skills"] if s["ran"]]
     yours = [s for s in result["skills"] if s["mode"] != "auto" and s["because"] != ["always"]]

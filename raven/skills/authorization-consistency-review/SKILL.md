@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:source
 cwe: CWE-862, CWE-863, CWE-639
+tools: routes
 ops: analyzers.authz_matrix_build, analyzers.authz_matrix_markdown
 ---
 # Authorization Consistency Review
@@ -19,6 +20,7 @@ Missing authorization has no dangerous function to grep for. It shows as a diffe
 ## Workflow
 1. Choose one object type with value: invoice, document, API token, membership, payout.
 2. List every place it is loaded, changed, deleted, exported or counted: REST, GraphQL resolver, batch endpoint, export job, search index, websocket event, admin tool, old API version.
+   `raven-active routes ./src --json routes.json` fills the HTTP part: its `routes.*` leads are handlers without a guard among guarded siblings. It recognises guards by name and in the handler body, not in services, proxies or queries, so each lead still needs step 6.
 3. Fill one row each:
 
 | Operation | Loader | Tenant filter | Ownership | Role | Where enforced |

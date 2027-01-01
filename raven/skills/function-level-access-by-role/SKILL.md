@@ -5,6 +5,7 @@ pack: access-logic
 mode: guided
 when: has:admin+has:login, has:two-accounts+has:admin, param:role, param:permissions, path:*/roles*
 cwe: CWE-285, CWE-862
+checks: apiver.weaker_sibling
 tools: authz, jsrecon
 ops: analyzers.authz_matrix_build, analyzers.authz_matrix_markdown
 ---
@@ -26,7 +27,7 @@ Object checks ask "whose is it", function checks ask "may this role do it at all
 5. Order the writes by harmlessness: creating and deleting a tag, or toggling a personal setting stored in the organisation. The operator sends each once per role that should be refused.
 6. Look at the seams where checks are forgotten:
    - the GraphQL mutation next to a protected REST route, or the reverse
-   - older API versions and the mobile back end
+   - older API versions and the mobile back end (`apiver.weaker_sibling` with the low role's session tests the neighbours of each refused GET)
    - API keys: a viewer's key may carry full rights even if the viewer's session does not
    - custom roles with a permission removed, which reveal code that tests for the role name
    - "read-only" roles against `POST` routes that start jobs, test webhooks or run reports

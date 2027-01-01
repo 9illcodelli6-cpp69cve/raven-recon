@@ -6,6 +6,7 @@ mode: guided
 when: has:spa+param:redirect*, has:spa+param:return*, has:js+param:next, has:js+param:*callback_url*
 cwe: CWE-601, CWE-79
 checks: xss.dom_params
+tools: browser
 ops: analyzers.client_redirect_review, analyzers.meta_refresh_review
 ---
 # Redirects Made by JavaScript
@@ -23,7 +24,7 @@ Find navigation decided in the browser. No `Location` header betrays it, so serv
 2. Search the bundles for the navigation forms: `location =`, `location.href =`, `location.assign`, `location.replace`, `window.open`, `<a>` elements whose `href` is set from state, `router.push`, `navigate(`, `history.pushState`, and hidden forms that are submitted by script.
 3. Identify where the value is kept between steps. Single-page logins often copy `?returnTo=` into `sessionStorage` or an OAuth `state` and use it several pages later.
 4. Read the guard, if there is one, and compare it with the table.
-5. Let the operator open the crafted link, complete the step that triggers navigation, and record the final address.
+5. `raven-active browser --url "https://app.example.com/login?next=/" --mode domxss --scope app.example.com` shows whether a `javascript:` address runs; it says nothing about foreign `https` targets and does not sign in by itself. For those let the operator open the crafted link, complete the step that triggers navigation, and record the final address.
 
 ## Guards and how they fail
 | Guard | Gap |

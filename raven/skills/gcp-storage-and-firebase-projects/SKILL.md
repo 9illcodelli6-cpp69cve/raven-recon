@@ -5,7 +5,7 @@ pack: cloud-supply
 mode: guided
 when: tech:google*cloud*storage, tech:firebase, header:x-goog-storage-class, param:x-goog-signature
 cwe: CWE-732, CWE-284, CWE-668
-checks: exposure.files
+checks: exposure.files, storage.public
 tools: jsrecon
 ops: analyzers.cloud_assets_find, analyzers.cloud_assets_classify_response
 ---
@@ -23,12 +23,12 @@ One project id links many public addresses. Starting from a Firebase config bloc
 1. Run the `jsrecon` tool, or `analyzers.cloud_assets_find` on saved scripts. From `firebaseConfig` take `projectId`, `storageBucket`, `databaseURL`, `authDomain`, `appId`, `apiKey`.
 2. Derive the project's usual names: `<project>.appspot.com`, `staging.<project>.appspot.com`, `<project>.firebasestorage.app`, `<project>.web.app`. Anything else must be seen somewhere before you test it.
 3. Ask the JSON API what an anonymous caller may do; this is read-only and more exact than trial and error:
-   `GET https://storage.googleapis.com/storage/v1/b/BUCKET/iam/testPermissions?permissions=storage.objects.list&permissions=storage.objects.get&permissions=storage.objects.create&permissions=storage.buckets.getIamPolicy`
+   `GET https://storage.googleapis.com/storage/v1/b/BUCKET/iam/testPermissions?permissions=storage.objects.list&permissions=storage.objects.get&permissions=storage.objects.create&permissions=storage.objects.delete&permissions=storage.buckets.getIamPolicy&permissions=storage.buckets.setIamPolicy`
    The answer lists only the permissions you hold.
 4. Confirm listing once with `/storage/v1/b/BUCKET/o?maxResults=1` and label the reply with `analyzers.cloud_assets_classify_response`.
 5. A Firebase bucket has a second door with its own rules: `https://firebasestorage.googleapis.com/v0/b/BUCKET/o?maxResults=1`. IAM and security rules are independent, so test both. Object URLs there carry a `token` parameter that never expires by itself.
-6. For a Realtime Database address in scope, `active_scan(urls, checks=["exposure.files"])` asks for the shallow root. Go on with `firebase-rules-review`.
-7. Google API key: public by design in web clients. Note which restrictions it has (referrer, API list) from ordinary error texts. Without an API restriction it works for every key-accepting API enabled in the project, which may include paid ones; describe that and leave billing alone.
+6. With the Google hosts in scope, `active_scan(urls, checks=["storage.public", "exposure.files"])` on the page with the config asks for one object name per bucket, the shallow root of a Realtime Database, and one document of a Firestore collection whose address is in the page. Go on with `firebase-rules-review`.
+7. Google API key: public by design in web clients. Note which restrictions it has (referrer, API list) from ordinary error texts. Without an API restriction it works for every key-accepting API enabled in the project, which may include paid ones (Gemini refuses unrestricted keys since June 2026); describe that and leave billing alone.
 8. Cloud Run and Functions: a 403 page "Your client does not have permission to get URL" is Google's IAM in front of the service, not the application. A 200 means `allUsers` may invoke it, and the code has to do its own checks.
 
 ## Reading the answers

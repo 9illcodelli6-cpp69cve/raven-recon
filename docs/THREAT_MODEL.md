@@ -45,7 +45,24 @@ internal/metadata); the integrity of stored evidence; the researcher's own crede
 | Hostile responses (huge, endless, slow, malformed) | size cap, wall-clock limit per response, bounded regular expressions and comparisons |
 | Shell injection through copied curl commands | commands are quoted, control characters removed, no `@file` bodies |
 | Code from a target's folder run by the launcher | launchers start Python with `-P` |
-| An agent scanning without consent | `active_scan` waits for approval, safe checks only, no session headers |
+| An agent scanning without consent | in Manual `active_scan` waits for approval; in Auto the operator has switched it on and the guard decides; safe checks only, no session headers |
+| Password in a login recipe | must come from an environment variable; sent only to the hosts of the recipe, never logged; few logins per run, none after a failure |
+| A page in the local browser reaching other hosts | every request of the browser is intercepted and sent by the same scoped client; other hosts and writes are blocked |
+
+## Autopilot (`raven/autopilot/`, see `AUTOPILOT.md`)
+| Threat | Mitigation |
+|---|---|
+| Automated testing the program does not allow | Manual is the default; Auto needs the operator's statement, and a ban in the program's text overrides it |
+| Scope that covers other people's hosts | wildcards over known public suffixes and hosting services, and public-authority hosts, keep Auto off |
+| A model or a target's text talking its way past a limit | the guard is code; no agent tool can change the mode or a limit; text from the target is data |
+| Writing on the target | `state_changing` steps, forms and agent requests with a body are held |
+| Overloading a host | one total rate, `Crawl-delay`, request and time limits, pause after repeated refusals |
+| A permission that outlives its reason | Auto ends with its time limit, a changed scope or workspace, Emergency Stop, a restart, or a log that cannot be written |
+| No record of what was sent | audit log with a hash chain, credentials masked; not a signature |
+
+Open: the program's text is read with patterns and can be misread; only a subset of public suffixes is known;
+with `intrusive` allowed the request-smuggling timing check sends `POST` in Auto; the login of `--login` runs before the
+guard, so testing hours do not stop it and the log does not show it.
 
 ## Residual risks (not yet mitigated)
 - **Untrusted content is not yet rendered in a sandboxed context.** Today the UI only

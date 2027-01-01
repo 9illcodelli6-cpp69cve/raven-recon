@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:ruby
 cwe: CWE-94, CWE-502, CWE-915, CWE-89
+tools: routes
 ---
 # Ruby Source Audit
 
@@ -17,6 +18,7 @@ Ruby makes it easy to call, build or load things by name. Look for request strin
 
 ## Workflow
 1. `config/routes.rb` is the map. Note `resources` without `only:`, `match via: :all`, mounted engines (Sidekiq web, GraphiQL, admin) and the constraint protecting them.
+   `raven-active routes ./src` resolves `routes.rb` and the `before_action` lines of Rails controllers into one table.
 2. Callback chain per controller: `before_action :authenticate!`, then every `skip_before_action`, `only:` and `except:` list. Actions added later are easily missing from an `only:` list. In API controllers look for a different base class.
 3. Loading records: `Model.find(params[:id])` against `current_user.models.find(...)`. With Pundit look for `verify_authorized` in an `after_action`; with CanCanCan for `load_and_authorize_resource`.
 4. Nil and type tricks: `find_by(reset_token: params[:token])` with an absent token matches a row where the column is NULL; JSON bodies deliver integers, booleans and arrays where a form gave strings; `params[:x].present?` versus comparison.
@@ -27,7 +29,7 @@ Ruby makes it easy to call, build or load things by name. Look for request strin
    - `Marshal.load`, `YAML.unsafe_load`, and `YAML.load` on Psych older than 4; `Oj.load` in object mode
 7. SQL through ActiveRecord: interpolation in `where`, `joins`, `group`, `having`, `pluck`, `find_by_sql`; `order(params[:sort])` is filtered by Rails but `Arel.sql(...)` turns that off.
 8. Regex: `^` and `$` match at every line, so `/^[a-z]+$/` accepts `abc\nanything`. Ruby needs `\A` and `\z`. Rails demands `multiline: true` for such validations; search for that flag.
-9. Shell, files, network: backticks and `system("x #{y}")`, `Open3` with one string, `Kernel#open` with a leading `|` (deprecated since 3.3, so check the version), `URI.open`, `send_file`, `File.join` with `..`.
+9. Shell, files, network: backticks and `system("x #{y}")`, `Open3` with one string, `Kernel#open` with a leading `|` (deprecated in 3.3, removed in 4.0, so check the version), `URI.open`, `send_file`, `File.join` with `..`.
 10. Output: `raw`, `html_safe`, `<%==`, `link_to` with a user URL (`javascript:`), `redirect_to params[:url]` with `allow_other_host: true`.
 11. Workers: arguments of a Sidekiq job are stored input. Does the job repeat the authorization, or trust an id that the user chose?
 

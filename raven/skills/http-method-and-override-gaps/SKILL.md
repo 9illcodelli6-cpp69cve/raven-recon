@@ -3,7 +3,7 @@ name: http-method-and-override-gaps
 description: Load when a route refuses one HTTP verb or the stack supports method override. Tests whether authorisation, CSRF and read-only rules were attached to a single verb instead of the action.
 pack: access-logic
 mode: guided
-when: has:forbidden+has:api, header:x-http-method-override, param:_method, tech:rails, tech:laravel
+when: has:forbidden+has:api, header:x-http-method-override, param:_method, tech:ruby-on-rails, tech:laravel
 cwe: CWE-650, CWE-285
 checks: access.bypass_403
 ops: analyzers.http_methods_review

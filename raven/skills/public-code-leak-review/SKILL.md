@@ -18,7 +18,7 @@ Separate the one live key from two hundred placeholders, and collect what public
 - An employee's private projects are the employee's. Stay with the organisation's accounts unless the code plainly is the company's and the program accepts such reports.
 
 ## Workflow
-1. Ask the operator for clones with full history, and for scans made offline: `gitleaks detect --source repo --report-format json --report-path gl.json` (newer releases call it `gitleaks git`), `trufflehog git file://repo --no-verification --json`.
+1. Ask the operator for clones with full history, and for scans made offline: `gitleaks detect --source repo --report-format json --report-path gl.json` (newer releases: `gitleaks git repo` with the same report options), `trufflehog git file://repo --no-verification --json`.
 2. Import with `importers.gitleaks_import` or `importers.trufflehog_import`. Values stay masked.
 3. Look where scanners do not: `.env.example` with real values, test fixtures, CI files, Terraform variables, notebooks with saved output, container build arguments, database dumps used as seed.
 4. Look at history with `run_command`: `git log --all --diff-filter=D --name-only` for deleted files, and `git log --all -S'KEYWORD' --oneline` for lines that vanished. A removed secret is still published.

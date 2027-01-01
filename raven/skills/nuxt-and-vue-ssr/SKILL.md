@@ -6,7 +6,7 @@ mode: auto
 when: tech:nuxt, tech:vue.js+has:html+has:params
 cwe: CWE-200, CWE-288, CWE-178, CWE-1336
 checks: csti.reflected, ssrf.inband, xss.dom_params
-tools: crawl, jsrecon
+tools: crawl, jsrecon, browser
 ops: analyzers.csti_surface_review, analyzers.js_endpoints_extract, analyzers.json_diff_compare
 ---
 # Nuxt and Vue Server Rendering
@@ -29,12 +29,12 @@ Find what the Nuxt server sends beyond the page, which addresses skip its route 
 
 | Version | Gap |
 |---|---|
-| 3.11.0 to 3.21.5, 4.0.0 to 4.4.5 | CVE-2026-47200: a `.server.vue` page under `/__nuxt_island/page_<name>` renders without its route middleware |
+| 3.11.0 to 3.21.5, 4.0.0 to 4.4.5 | CVE-2026-47200: a `.server.vue` page under `/__nuxt_island/page_<name>` renders without its route middleware. Needs `componentIslands`: default in 4, experimental in 3 |
 | 3.11.0 to 3.21.6, 4.0.0 to 4.4.6 | CVE-2026-53721: `routeRules` match case-sensitively, the router does not, so `/Admin/...` skips the rule |
 | 3.1.0 to 3.21.5, 4.0.0 to 4.4.5 | CVE-2026-46342: island props not bound to the hash in the address |
 
 7. Image route: `/_ipx/w_200/<url or path>`. A remote URL should answer with a domain error. Success for a foreign host is an open image proxy; its weight depends on what else it reaches.
-8. `v-html`, `innerHTML` in render functions and `:href` bound to user data are the client sinks. Find them with `xss.dom_params` and the source maps, if published.
+8. `v-html`, `innerHTML` in render functions and `:href` bound to user data are the client sinks. Find them with `xss.dom_params` and the source maps, if published; the `browser` tool (`--mode domxss`) then shows whether one executes.
 
 ## Evidence to keep
 - Payload key path, the API route behind it, and the page region that shows only part of it.

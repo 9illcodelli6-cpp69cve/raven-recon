@@ -4,6 +4,7 @@ description: Load after the audit plan to list every way outside data enters the
 pack: code-report
 mode: offline
 when: file:source
+tools: routes
 ops: analyzers.endpoint_graph_map, analyzers.shadow_api_compare
 ---
 # Entry Point and Trust Boundary Map
@@ -16,7 +17,7 @@ Produce one table that later tracing can rely on: each entry, who can call it, w
 - Internal host names, queue names and service tokens met on the way stay in the notes and are masked in anything shared.
 
 ## Workflow
-1. Collect HTTP routes from the router itself, not only from decorators: programmatic registration, mounted sub-applications, file-based routing (`pages/api`, `app/**/route.ts`), framework defaults such as admin or health endpoints, and generated gateways.
+1. Start from `raven-active routes ./src --json routes.json --md routes.md`. It reads the routers of the common Node, Python, Ruby, PHP, Java, .NET, Go and Rust frameworks as text and names the guard it recognised for each. Paths built at run time are listed apart. Complete the list from the router itself, not only from decorators: programmatic registration, mounted sub-applications, file-based routing (`pages/api`, `app/**/route.ts`), framework defaults such as admin or health endpoints, and generated gateways.
 2. Collect the quiet entries:
    - queue and topic consumers, cron jobs that read user rows, e-mail intake
    - webhook receivers, OAuth callbacks, SAML ACS

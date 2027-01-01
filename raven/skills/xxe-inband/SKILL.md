@@ -36,7 +36,7 @@ Climb a short ladder and stop at the first missing rung: the endpoint parses XML
 | Python lxml | local entities were resolved by default before 5.0, only internal ones since |
 | .NET `XmlDocument`, from framework 4.5.2 | resolver is null, safe |
 | Python `xml.etree` | external entities are not fetched |
-| PHP below 8 with `simplexml_load_string` and `LIBXML_NOENT` | the usual vulnerable pattern |
+| PHP, version 8 included, when `LIBXML_NOENT` is passed to `simplexml_load_string` or `loadXML` | the usual vulnerable pattern |
 
 ## Evidence to keep
 - Document sent, and the response element holding the file's first line. Redact account names from `/etc/passwd`.

@@ -4,6 +4,7 @@ description: Load first when a new repository or source archive is handed over f
 pack: code-report
 mode: offline
 when: file:source
+tools: routes
 ops: analyzers.dependency_manifest_inventory, reportkit.hunt_coverage_plan, reportkit.hunt_coverage_next, reportkit.worklog_add
 ---
 # Source Audit Plan
@@ -20,6 +21,7 @@ Turn "here is a repo" into a ranked list of components with a reason for each, t
 1. Fix the version. Record repo URL, commit hash, tag and date. Many programs reward only the latest release or the default branch: compare `git describe --tags` with the release page text the operator supplies. If the live service differs, write that down as an open question.
 2. Size it with `run_command`: files and lines per language, generated and vendored folders (`vendor/`, `node_modules/`, `third_party/`, `*.pb.go`, `dist/`) removed from the count.
 3. Run `analyzers.dependency_manifest_inventory` on every manifest. The frameworks named there decide which language skill to load next (`php-source-audit`, `go-source-audit`, ...).
+   `raven-active routes ./src` adds the number of routes, writes and unguarded handlers per file, which feeds the first and last question below.
 4. Score each component 0 to 2 on five questions and sort by the sum:
 
 | Question | 2 points |

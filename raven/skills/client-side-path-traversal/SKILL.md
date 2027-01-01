@@ -5,7 +5,7 @@ pack: client
 mode: guided
 when: has:spa+has:api, has:spa+param:id, has:js+param:*slug*
 cwe: CWE-22, CWE-352, CWE-79
-tools: jsrecon
+tools: jsrecon, browser
 ops: analyzers.js_endpoints_extract, analyzers.dom_sinks_scan
 ---
 # Client-Side Path Traversal
@@ -21,7 +21,7 @@ In `fetch("/api/users/" + id + "/settings")` a link may supply `id`. With `../` 
 1. Collect request builders from the bundles: template strings and concatenation inside `fetch`, `axios`, `$http`, `XMLHttpRequest.open`, and generated API clients. `raven-active jsrecon` plus `toolkit_run("analyzers.js_endpoints_extract")` gives a list with placeholders.
 2. For each placeholder find its origin: route parameter, query, fragment, `postMessage`, a stored value, or a field in an API answer that another user can set.
 3. Check for encoding. `encodeURIComponent` turns `/` into `%2F` and closes the hole, unless a server or proxy decodes it again. `encodeURI` leaves `/` and `.` alone and protects nothing.
-4. Let the operator open the page with `..%2f..%2fversion` in the value and watch the network panel. The path of the resulting call is the proof of steering.
+4. `raven-active browser --url "URL" --scope HOST --mode crawl --max-pages 1 --clicks 0` on the crafted address lists the calls the page makes. Otherwise let the operator open the page with `..%2f..%2fversion` in the value and watch the network panel. The path of the resulting call is the proof of steering.
 5. End the path early if text follows the value: `?` or `#`, encoded as `%3f` or `%23`, makes the rest a query or a fragment.
 6. Write down method, body and headers of the steered request. They are fixed by the code; only the path and query are yours.
 

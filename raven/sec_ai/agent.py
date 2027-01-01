@@ -267,7 +267,7 @@ class AgentRun:
     def __init__(self, objective: str, scope_check: Callable[[str], bool],
                  host_check: Callable[[str], bool], sender: Callable[[dict], dict],
                  stopped: Callable[[], bool], llm_factory: Callable, auto: Optional[Callable] = None):
-        self._auto = auto                 # the operator's Manual/Auto switch: (tool, input) -> (verdict, reason, sender)
+        self._auto = auto                 # the operator's Manual/Auto switch: (tool, input, halt) -> (verdict, reason, sender)
         self.id = uuid.uuid4().hex[:12]
         self.objective = objective.strip()
         self.created = time.time()
@@ -597,7 +597,7 @@ class AgentRun:
             if files:
                 notes.append("Uses workspace files written by the agent (review them first): "
                              + ", ".join(sorted(set(files))[:8]))
-        verdict, reason, sender = self._auto("http_request" if tool == "http" else "run_command", req or {"command": inp}) \
+        verdict, reason, sender = self._auto("http_request" if tool == "http" else "run_command", req or {"command": inp}, self._halt) \
             if self._auto else ("ask", "", None)
         if verdict == "deny":
             return f"BLOCKED: {reason}"
@@ -605,6 +605,8 @@ class AgentRun:
             self._step(type="decision", tool=tool, approved=False, reason=f"Auto held it for you: {reason}")
             return f"HELD for the operator: {reason}. Go on with something else."
         if verdict == "allow":
+            if self._halt():
+                return None
             self._step(type="decision", tool=tool, approved=True, reason=f"Auto: {reason}")
             return self._perform(tool, inp, req, sender or self._sender)
         with self._lock:

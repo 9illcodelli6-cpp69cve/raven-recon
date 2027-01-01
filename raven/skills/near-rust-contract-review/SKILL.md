@@ -20,7 +20,7 @@ On NEAR a cross-contract call is a message that runs in a later block. What EVM 
 ```
 grep -nE 'pub fn|#\[(private|payable|init|near|callback)' -r src | less
 ```
-2. **Callbacks.** Each method named in `.then(...)` must be `#[private]`. If not, any account calls `resolve_x` directly with a success of its choosing. Also check that it handles `PromiseError`: `env::promise_result` or `#[callback_result]`, with refund on failure.
+2. **Callbacks.** Each method named in `.then(...)` must be `#[private]`. If not, a stranger's contract can attach `resolve_x` to a promise of its own and so choose arguments and result. Also check that it handles `PromiseError`: `env::promise_result` or `#[callback_result]`, with refund on failure.
 3. **State after failure.** Changes made before the promise stay when the promise fails. For each external call write down: state before, state if callee fails, state if the **callback** runs out of gas or panics. In the last case nothing restores the balance, so the callback needs enough static gas and must not contain `unwrap` on user data.
 4. **Interleaving.** Between call and callback others act. A balance read earlier and written in the callback, or `withdraw` called twice before the first resolve, is NEAR's reentrancy. Deduct first and restore in the callback, or set a per-account lock.
 5. NEP-141: `ft_on_transfer` must check `predecessor_account_id` against the allowed token; the return value is the **unused** amount, and the token contract refunds it. Errors: returning 0 on refusal keeps the money; crediting `sender_id` when `msg` names someone else; `ft_resolve_transfer` when the receiver has spent or unregistered meanwhile.
@@ -32,7 +32,7 @@ grep -nE 'pub fn|#\[(private|payable|init|near|callback)' -r src | less
 
 ## Evidence to keep
 - Receipt order (call, interleaved call, callback) with balances of each account from the sandbox.
-- For missing `#[private]`: a transcript of the direct call from a second account.
+- For missing `#[private]`: receipts of the callback attached to the second account's own promise. A plain call carries no promise result, and its panic proves no protection.
 
 ## When to stop
 One duplicated payment, one lost deposit or one forged callback in the sandbox.

@@ -2,9 +2,10 @@
 name: esi-and-ssi-injection
 description: Load when input is reflected into pages assembled by a cache or web server, shown by Surrogate-Control headers, .shtml pages or ESI tags. Covers inert detection tags and safe proof of processing.
 pack: server
-mode: guided
+mode: auto
 when: header:surrogate-control, header:surrogate-capability, path:*.shtml, path:*.stm, tech:*varnish*+has:params, tech:*akamai*+has:params, tech:*squid*
-cwe: CWE-97, CWE-917
+cwe: CWE-97, CWE-74
+checks: esi.eval
 ops: analyzers.reflection_map_find, analyzers.reflection_map_markers, analyzers.cache_analysis
 ---
 # ESI And SSI Injection
@@ -20,13 +21,14 @@ Edge Side Includes and Server Side Includes are tags that infrastructure execute
 ## Workflow
 1. Find reflections where `<` is not encoded. `analyzers.reflection_map_markers` gives unique values, `analyzers.reflection_map_find` locates them in saved responses. JSON and plain-text responses count too, because processors frequently ignore the content type.
 2. Check for a processor. `Surrogate-Control: content="ESI/1.0"` in a response, a page that differs in `Age` between its parts, or `.shtml`, `.shtm`, `.stm` names.
-3. ESI test, one parameter per request: `rvn<!--esi -->A<esi:remove>B</esi:remove>C`.
+3. `active_scan(urls, checks=["esi.eval"])` does the first round alone: one request per input carries `<!--esi TEXT-->` and an SSI date echo, and a comment with a random name is the control. It sees only input that returns unencoded in the same answer. Stored fields and reflected headers are still yours, with the tags of steps 4 and 5.
+4. ESI by hand, one parameter per request: `rvn<!--esi -->A<esi:remove>B</esi:remove>C`.
    - `rvnAC` in the source: tags were processed.
    - Unchanged text: no processing in this response.
    - `rvnABC`: a sanitiser removed the tags but kept the content, not ESI.
-4. SSI test: `rvn<!--#config timefmt="%Y" --><!--#echo var="DATE_LOCAL" -->`. Replacement by the current year proves evaluation. Apache prints `[an error occurred while processing this directive]` for a broken directive, which proves it as well.
-5. Repeat with a random unknown tag (`<rvn:remove>B</rvn:remove>`) as the control.
-6. Extend only as far as needed: for ESI, `<esi:include src="http://TOKEN.OOB/"/>` to your listener shows whether foreign hosts are permitted.
+5. SSI by hand: `rvn<!--#config timefmt="%Y" --><!--#echo var="DATE_LOCAL" -->`. Replacement by the current year proves evaluation. Apache prints `[an error occurred while processing this directive]` for a broken directive, which proves it as well.
+6. Repeat with a random unknown tag (`<rvn:remove>B</rvn:remove>`) as the control.
+7. Extend only as far as needed: for ESI, `<esi:include src="http://TOKEN.OOB/"/>` to your listener shows whether foreign hosts are permitted.
 
 ## Reading the answers
 | Processor | Facts |

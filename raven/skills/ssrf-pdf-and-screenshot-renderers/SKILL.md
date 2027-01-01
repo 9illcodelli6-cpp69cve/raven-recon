@@ -31,7 +31,7 @@ Renderers are browsers, or half of one, running inside the target's network. Any
 ## Reading the answers
 | Producer or User-Agent | Engine and consequence |
 |---|---|
-| `Skia/PDF`, `HeadlessChrome` | Chromium: scripts run, `file:` is blocked from http pages |
+| `Skia/PDF`, `HeadlessChrome` | Chromium: scripts run; `file:` is blocked from http pages, but not when the service loads the HTML from a local file |
 | `Qt` with Creator `wkhtmltopdf` | old WebKit; local file access is off by default only from 0.12.6 |
 | `WeasyPrint` | no scripts; fetches images and styles, and supports `rel="attachment"` links |
 | `Prince`, `dompdf`, `mPDF`, `TCPDF`, `iText` | own parsers; remote loading depends on a setting such as dompdf's `isRemoteEnabled` |

@@ -31,7 +31,7 @@ Decide whether a record of the company still points at something a stranger coul
 | CNAME to a customer-chosen name (S3 website, older Azure names, region-qualified Beanstalk) | target missing | strong |
 | CNAME to a generated name (ELB, CloudFront, API Gateway) | target missing | leftover only: the name cannot be chosen |
 | CNAME to a domain that is itself unregistered | WHOIS/RDAP shows no holder | strongest: no provider rule protects it |
-| NS delegation, all servers answer REFUSED or SERVFAIL | zone absent at the DNS host | high: control of every name below |
+| NS delegation, all servers answer REFUSED or SERVFAIL | zone absent at the DNS host | high where that host lets any customer create the zone on those same servers: control of every name below. A broken or retired server gives the same answer |
 | MX to a lapsed mail service | service does not know the domain | mail for that name could be read |
 | A record to a released cloud address | other tenant's certificate or page | weak: addresses are assigned at random |
 

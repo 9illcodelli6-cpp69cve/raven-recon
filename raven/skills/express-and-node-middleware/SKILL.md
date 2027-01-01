@@ -5,7 +5,7 @@ pack: stack
 mode: auto
 when: tech:express+has:params, tech:express+has:json, tech:node.js+has:json
 cwe: CWE-843, CWE-943, CWE-1321, CWE-863
-checks: nosqli.operator, nosqli.error, nosqli.where, ssti.eval, exposure.files
+checks: nosqli.operator, nosqli.error, nosqli.where, ssti.eval, exposure.files, evali.expression
 ops: analyzers.nosql_surface_review, analyzers.prototype_pollution_review, analyzers.error_verbosity_review
 ---
 # Express and Node Middleware
@@ -14,13 +14,13 @@ ops: analyzers.nosql_surface_review, analyzers.prototype_pollution_review, analy
 Express gives handlers whatever shape the client sends and runs middleware in registration order. Most Node-specific bugs come from those two facts: a string that arrives as an object, and a check that sits on a different path than the handler.
 
 ## Boundaries
-- Prototype pollution changes the whole process for every user until restart. It is a write: only with the operator's state-changing permission, one harmless key, never on a shared production instance that you cannot ask to have restarted.
+- Prototype pollution changes the whole process for every user until restart. Never write a real key on a live server: use the throwing probe of `server-side-prototype-pollution` with the operator's state-changing permission, and show the effect in a lab.
 - Operator objects go into your own login or your own search. `{"$ne":null}` in a delete or update filter would touch everyone's rows.
 - No input designed to block the event loop.
 
 ## Workflow
 1. Confirm the stack: `X-Powered-By: Express`, cookie `connect.sid`, or the page `<pre>Cannot GET /x</pre>`.
-2. Run `active_scan` with the listed checks on JSON and query endpoints.
+2. Run `active_scan` with the listed checks on query parameters; `evali.expression` finds a value that ends in `eval` or `new Function`. JSON bodies are writes to the engine, so the operator imports them with `--allow state-changing`.
 3. Change types by hand, one field per request, and note how the answer changes.
 
 | Sent | What it tests |

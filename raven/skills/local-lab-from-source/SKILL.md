@@ -4,6 +4,7 @@ description: Load when a code finding needs a running copy to be proven. Helps t
 pack: code-report
 mode: offline
 when: file:source, file:docker
+tools: routes, apitest
 ops: reportkit.poc_scaffold_expected, reportkit.poc_scaffold_checklist, analyzers.iac_review_file
 ---
 # Local Lab from Source
@@ -31,6 +32,7 @@ Move from "the code suggests" to "I saw it happen" without touching anybody else
 4. Keep production settings. Debug mode, a development server or missing proxy changes behaviour; if the claim involves path normalisation, put the same proxy in front.
 5. Prepare actors: admin, user A, user B, and an anonymous client. Give objects recognisable content, for example `LAB-SECRET-A`, so that a leak cannot be mistaken.
 6. Write the expectation before the run with `reportkit.poc_scaffold_expected`: secure behaviour on the left, predicted behaviour on the right. This prevents reading success into any odd output.
+   The lab accepts the engine: `raven-active routes ./src --base-url http://127.0.0.1:8000 --openapi-out api.json`, then `raven-active apitest --spec api.json --base-url http://127.0.0.1:8000 --scope 127.0.0.1:8000 --allow-private`.
 7. Run in threes: normal request, attack, control (same shape, without the essential part). Repeat after a clean restart to exclude leftovers from your own earlier attempts.
 8. Instrument for doubt: query log, a print before the sink, `strace -f -e trace=file`, a debugger breakpoint. Mark instrumented runs, and do the final proof on the untouched version.
 9. Apply your proposed repair in the lab and run all three again. The attack should fail and the normal request still work. This result belongs in the remediation section.

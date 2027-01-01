@@ -22,12 +22,13 @@ import re
 import threading
 import time
 from collections import deque
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 from urllib.parse import unquote, urlsplit
 
-from ..active.http import READ_METHODS, StopScan
-from ..scope import canonical_url, matches
+from ..active.http import READ_METHODS, StopScan, is_credential
+from ..scope import canonical_url, hostname, matches
 from ..security.redaction import redact
 from .rules import Rules
 
@@ -36,28 +37,64 @@ MODES = (MANUAL, AUTO)
 WINDOW = 12                     # answers looked at per host
 REFUSALS = 9                    # so many refusals among them pause the host
 MAX_ROBOTS = 500_000
+MAX_ROBOTS_LINES, MAX_ROBOTS_RULES = 20_000, 5000
 MAX_DELAY = 60.0
+MAX_DECODES = 5                 # a path that is still encoded after this is refused
 REFUSED = frozenset({429, 503})
-AGENT = "raven"
+AGENTS = frozenset({"raven", "raven-recon", "ravenrecon", "raven-sec", "raven-sec-cli"})      # names in our User-Agent
+
+_PAIR = re.compile(r"([?&;#])([^=&;#\s\"'<>]{1,100})=([^&;#\s\"'<>]+)")
+_SECRET_PARAM = re.compile(r"token|key|secret|sess|sid$|auth|pass|pwd|code|sig|jwt|otp|csrf|xsrf|credential|ticket|nonce|assertion|saml", re.I)
+_USERINFO = re.compile(r"(//)[^/@\s?#]{1,500}@")
+_PATH_TOKEN = re.compile(r"(/(?:reset|recover|verify|confirm|invite|invitation|magic|activate|unsubscribe|token)[\w-]{0,40}/)[^/?#\s\"']{12,}", re.I)
+
+
+def mask(value, _depth: int = 0):
+    """``value`` as it may be recorded: credentials, and tokens in URLs, replaced. Any JSON type."""
+    if isinstance(value, str):
+        text = _PAIR.sub(lambda m: f"{m[1]}{m[2]}=[REDACTED]" if _SECRET_PARAM.search(unquote(m[2])) else m[0], value)
+        return redact(_PATH_TOKEN.sub(r"\1[REDACTED]", _USERINFO.sub(r"\1[REDACTED]@", text)))
+    if _depth > 6:
+        return "..."
+    if isinstance(value, dict):
+        return {str(k): "[REDACTED]" if is_credential(str(k)) and isinstance(v, (str, list, tuple)) else mask(v, _depth + 1)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [mask(v, _depth + 1) for v in value]
+    return value
+
+
+def _host(value: str) -> str:
+    """One spelling per host: ``App.Example.com.`` and ``app.example.com`` share their pause and their pace."""
+    try:
+        return hostname(str(value))
+    except (ValueError, UnicodeError):
+        return str(value).strip().lower()
 
 
 class Audit:
-    """Append-only JSON lines; each holds the hash of the one before, so a later edit or gap shows.
-    It proves order and completeness to the operator; it is no signature."""
+    """Append-only JSON lines; each holds the hash of the one before, so a later edit or gap shows. Lines cut
+    off the end show only against ``head`` (the run's result records it). It is no signature."""
 
     def __init__(self, path: Optional[Path] = None, clock=time.time):
         self.path, self._clock, self._lock = Path(path) if path else None, clock, threading.Lock()
         self._last, self.count, self.failed = "0" * 64, 0, ""
+        self.broken = False                     # the newest line could not be written
         self.recent: deque = deque(maxlen=200)
         if self.path:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             os.close(fd)
 
+    @property
+    def head(self) -> str:
+        """Hash of the newest line: what ``verify_audit`` needs to notice a missing end."""
+        return self._last
+
     def write(self, event: str, **data) -> None:
         with self._lock:
             row = {"n": self.count, "t": round(self._clock(), 3), "event": event,
-                   **{k: redact(v)[:2000] if isinstance(v, str) else v for k, v in data.items()}, "prev": self._last}
+                   **{k: v[:2000] if isinstance(v, str) else v for k, v in mask(data).items()}, "prev": self._last}
             line = json.dumps(row, sort_keys=True, ensure_ascii=False, default=str)
             self._last = hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()
             self.count += 1
@@ -67,14 +104,15 @@ class Audit:
                 try:
                     with open(self.path, "a", encoding="utf-8", errors="replace") as fh:
                         fh.write(line + "\n")
+                    self.broken = False
                 except OSError as exc:
-                    self.failed = f"{type(exc).__name__}: {exc}"
+                    self.failed, self.broken = f"{type(exc).__name__}: {exc}", True
 
 
-def verify_audit(text: str) -> str:
-    """``""`` when the chain is whole, else what is wrong."""
+def verify_audit(text: str, head: str = "") -> str:
+    """``""`` when the chain is whole (and ends at ``head``, when given), else what is wrong."""
     last = "0" * 64
-    for i, line in enumerate(text.splitlines()):
+    for i, line in enumerate(text.removesuffix("\n").split("\n") if text else ()):     # not splitlines: U+2028 in a URL is no new line
         try:
             row = json.loads(line)
             good = row["n"] == i and row["prev"] == last
@@ -83,35 +121,44 @@ def verify_audit(text: str) -> str:
         if not good:
             return f"line {i + 1} does not follow the line before it"
         last = hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()
-    return ""
+    return "lines are missing at the end" if head and head != last else ""
 
 
 # ── paths ────────────────────────────────────────────────────────────────────
 
 def _forms(path: str) -> set:
-    """How a server may read ``path``: as sent, decoded, and with dot segments and ``;x`` removed."""
+    """How a server may read ``path``: as sent, decoded, cut at an encoded ``?``, ``#`` or NUL, and with ``;x`` and
+    dot segments removed (before and after double slashes are merged). Empty when it stays encoded: nobody can tell."""
     out, text = set(), path or "/"
-    for _ in range(4):
+    for _ in range(MAX_DECODES):
         out.add(text)
-        plain = re.sub(r";[^/]*", "", text.replace("\\", "/"))
-        parts: list = []
-        for part in plain.split("/"):
-            if part == "..":
-                parts[-1:] = []
-            elif part not in ("", "."):
-                parts.append(part)
-        out.add("/" + "/".join(parts) + ("/" if plain.endswith("/") and parts else ""))
+        plain = re.sub(r";[^/]*", "", re.split(r"[?#\x00]", text, maxsplit=1)[0].replace("\\", "/")).rstrip(" \t\r\n")
         out.add(re.sub(r"/{2,}", "/", plain))
+        for merge in (True, False):
+            parts: list = []
+            for part in plain.removeprefix("/").split("/"):
+                if part == "..":
+                    parts[-1:] = []
+                elif part != "." and (part or not merge):
+                    parts.append(part)
+            tail = "/" if plain.endswith(("/", "/.", "/..")) and parts and parts[-1] else ""
+            out.add(re.sub(r"/{2,}", "/", "/" + "/".join(parts) + tail))
         again = unquote(text)
         if again == text:
-            break
+            return out
         text = again
-    return out
+    return set()
+
+
+@lru_cache(maxsize=20_000)
+def _pieces(pattern: str) -> tuple:
+    first, *rest = re.sub(r"\*+", "*", pattern).split("*")
+    return first, rest
 
 
 def _glob(pattern: str, path: str, whole: bool = False) -> bool:
     """``path`` starts with ``pattern`` (``whole``: is it), where ``*`` is any text. Linear: no regex on hostile text."""
-    first, *rest = re.sub(r"\*+", "*", pattern).split("*")
+    first, rest = _pieces(pattern)
     if not path.startswith(first):
         return False
     if not rest:
@@ -128,60 +175,80 @@ def _glob(pattern: str, path: str, whole: bool = False) -> bool:
 
 
 def _denied(pattern: str, host: str, paths: set) -> bool:
+    """``pattern`` covers itself, what is below it and the same resource with a suffix (``/admin.json``); any case."""
     where, _, path = pattern.partition("/")
     if where and not matches(host, where):
         return False
     path = "/" + path.lower()
-    for p in map(str.lower, paths):
-        if "*" in path:
-            if _glob(path, p):
+    for path in {path, unquote(path)}:
+        base = path.rstrip("/")
+        for p in map(str.lower, paths):
+            if "*" in path:
+                if _glob(path, p) or _glob(path, p + "/"):
+                    return True
+            elif p == base or p.startswith((base + "/", base + ".")):
                 return True
-        elif p == path or p.startswith(path if path.endswith("/") else path + "/") or path.endswith("/") and p + "/" == path:
-            return True
     return False
 
 
+def _robots_form(text: str) -> str:
+    """Percent-encoding does not hide a path from its rule (RFC 9309, 2.2.2); ``*`` and ``$`` of a path stay literal."""
+    return unquote(text).replace("*", "%2A").replace("$", "%24")
+
+
 class Robots:
-    """The group of a robots.txt that applies to RAVEN (its own name, else ``*``), RFC 9309 matching."""
+    """The group of a robots.txt that applies to RAVEN (its own name, else ``*``), RFC 9309 matching.
+    Where the text leaves a doubt (too long to read, a rule before any group, a misspelt key) the stricter reading wins."""
 
     def __init__(self, text: str = "", closed: bool = False):
-        self.closed, self.delay = closed, 0.0
-        groups: Dict[str, list] = {}
+        groups: Dict[str, list] = {"*": []}
         delays: Dict[str, float] = {}
-        agents, fresh = [], True
-        for line in text[:MAX_ROBOTS].splitlines()[:20_000]:
+        agents, fresh = ["*"], False
+        lines = text[:MAX_ROBOTS].removeprefix("\ufeff").removeprefix("\u00ef\u00bb\u00bf").splitlines()
+        for line in lines[:MAX_ROBOTS_LINES]:
             key, sep, value = line.partition("#")[0].partition(":")
-            key, value = key.strip().lower(), value.strip()
+            key, value = re.sub(r"[\s_-]", "", key[:100]).lower(), value.strip()
             if not sep:
                 continue
-            if key == "user-agent":
-                agents = [value.lower()] if fresh is False else [*agents, value.lower()]
+            if key == "useragent":
+                m = re.match(r"\*|[a-z_-]+", value.lower())
+                name = m[0] if m else value.lower()
+                agents = [*agents, name] if fresh else [name]
                 fresh = True
-                groups.setdefault(value.lower(), [])
-            elif key in ("allow", "disallow"):
+                groups.setdefault(name, [])
+            elif key == "allow":
                 fresh = False
                 if value and len(value) <= 2000:
                     for a in agents:
-                        groups[a].append((key == "allow", value))
-            elif key == "crawl-delay":
+                        groups[a].append((True, value))
+            elif re.fullmatch(r"dis+al+ow", key):
+                fresh = False
+                if value:
+                    for a in agents:
+                        groups[a].append((False, (value if value[0] in "/*" else "/" + value)[:2000]))
+            elif key == "crawldelay":
                 fresh = False
                 try:
                     wait = min(max(float(value), 0.0), MAX_DELAY)
                 except ValueError:
                     continue
                 for a in agents:
-                    delays[a] = wait if wait == wait else 0.0
-        own = next((g for g in groups if g and g != "*" and g.startswith(AGENT)), "*")
-        self.rules = groups.get(own, [])[:5000]
-        self.delay = delays.get(own, 0.0)
+                    delays[a] = max(delays.get(a, 0.0), wait if wait == wait else 0.0)
+        own = [g for g in groups if g in AGENTS] or ["*"]
+        rules = [r for g in own for r in groups[g]]
+        self.closed = closed or len(text) > MAX_ROBOTS or len(lines) > MAX_ROBOTS_LINES or len(rules) > MAX_ROBOTS_RULES
+        self.rules = [] if self.closed else rules
+        self._match = [(allow, len(value), "*".join(map(_robots_form, value.removesuffix("$").split("*"))), value.endswith("$"))
+                       for allow, value in self.rules]
+        self.delay = max(delays.get(g, 0.0) for g in own)
 
     def allows(self, path: str) -> bool:
         if self.closed:
             return False
-        best, verdict = -1, True
-        for allow, value in self.rules:
-            if _glob(value.removesuffix("$"), path, whole=value.endswith("$")) and (len(value) > best or len(value) == best and allow):
-                best, verdict = len(value), allow
+        path, best, verdict = _robots_form(path), -1, True
+        for allow, size, value, whole in self._match:
+            if (size > best or size == best and allow) and _glob(value, path, whole=whole):
+                best, verdict = size, allow
         return verdict
 
 
@@ -189,15 +256,27 @@ class GuardedScope:
     """The engagement scope minus forbidden paths, robots rules and paused hosts. Same interface as ``Scope``."""
 
     def __init__(self, guard: "Guard"):
-        self._guard, plain = guard, guard.rules.scope
+        self._guard = guard
+        self._take()
+
+    def _take(self) -> None:
+        rules = self._guard.rules
+        plain = rules.scope
         self.include, self.exclude, self.ports = tuple(plain.include), tuple(plain.exclude), tuple(plain.ports)
         self._plain = plain
+        self._rules = rules                     # last: another thread may be asking
 
     def allows_host(self, value: str) -> bool:
-        return self._plain.allows_host(value) and not self._guard.paused(str(value).strip().rstrip(".").lower())
+        return self._now().allows_host(value) and not self._guard.paused(value)
 
     def in_rules(self, value: str) -> bool:
-        return self._plain.allows_url(value)
+        return self._now().allows_url(value)
+
+    def _now(self):
+        """The scope of the rules in force: they may have been replaced since."""
+        if self._guard.rules is not self._rules:
+            self._take()
+        return self._plain
 
     def allows_url(self, value: str) -> bool:
         return not self._guard.refuses(value)
@@ -252,7 +331,13 @@ class Guard:
                 why = "the rules changed"
             else:
                 why = ""
-        why = why or self.valid()
+        if not why and self.audit.broken:
+            why = "the audit log cannot be written"
+        if not why:
+            try:
+                why = self.valid()
+            except Exception as exc:            # a doubt ends the permission
+                why = f"the permission could not be checked ({type(exc).__name__})"
         if not why:
             return True
         self.manual(why)
@@ -264,10 +349,11 @@ class Guard:
 
     # ── requests ─────────────────────────────────────────────────────────────
     def paused(self, host: str) -> str:
-        return self._paused.get(host, "")
+        return self._paused.get(_host(host), "")
 
     def resume_host(self, host: str) -> None:
         """Only the operator lifts a pause."""
+        host = _host(host)
         with self._lock:
             self._paused.pop(host, None)
             self._answers.pop(host, None)
@@ -286,15 +372,17 @@ class Guard:
         if self.paused(host):
             return self.paused(host)
         raw = urlsplit(str(url).strip()).path or "/"
-        paths = _forms(u.path) | _forms(raw)
+        paths, sent = _forms(u.path), _forms(raw)
+        if not paths or not sent:
+            return "the path is encoded too often to tell where it leads"
+        paths |= sent
         for pattern in self.rules.deny_paths:
             if _denied(pattern, host, paths):
                 return f"the rules exclude {pattern}"
         robots = self._robots.get(f"{u.scheme}://{u.netloc}")
         if robots and u.path != "/robots.txt":
-            whole = u.path + (f"?{u.query}" if u.query else "")
-            tails = {p for p in (*_forms(u.path), u.path)}
-            if not robots.allows(whole) or not all(map(robots.allows, tails)):
+            query = f"?{u.query}" if u.query else ""
+            if not all(robots.allows(p + query) for p in paths):
                 return "robots.txt disallows this path"
         return ""
 
@@ -303,12 +391,13 @@ class Guard:
         return not self.rules.respect_robots or f"{u.scheme}://{u.netloc}" in self._robots
 
     def learn_robots(self, url: str, status: int, text: str, ok: bool = True) -> Robots:
-        """Take over the robots.txt of ``url``'s origin. Missing = no limits; server error = closed (RFC 9309)."""
+        """Take over the robots.txt of ``url``'s origin. Missing (4xx) = no limits; server error, 429 or no answer =
+        closed (RFC 9309). A redirect is not followed here: give this the last answer of an in-scope chain."""
         u = urlsplit(canonical_url(url))
-        if status == 200 and "<html" not in text[:500].lower():
+        if ok and 200 <= status < 300:
             robots = Robots(text)
         else:
-            robots = Robots(closed=not ok or status >= 500)
+            robots = Robots(closed=not ok or status >= 500 or status == 429 or status < 200)
         if self.rules.respect_robots:
             with self._lock:
                 self._robots[f"{u.scheme}://{u.netloc}"] = robots
@@ -318,7 +407,10 @@ class Guard:
 
     def rate(self, host: str = "") -> float:
         """Requests per second for a host: the rules, or its slower robots.txt."""
-        delays = [r.delay for o, r in self._robots.items() if not host or urlsplit(o).hostname == host]
+        host = host and _host(host)
+        with self._lock:
+            known = list(self._robots.items())
+        delays = [r.delay for o, r in known if not host or urlsplit(o).hostname == host]
         slowest = max(delays, default=0.0)
         return min(self.rules.rate, 1.0 / slowest) if slowest else self.rules.rate
 
@@ -348,19 +440,23 @@ class Guard:
         self._alone = alone
 
     def pace(self, host: str, stop: threading.Event) -> None:
-        """Wait for the host's next slot (for callers that do not use the engine's client)."""
+        """Wait for the next slot: the rules' rate covers all hosts together, a robots.txt delay its own host."""
+        host = _host(host)
         with self._lock:
             now = self._clock()
-            slot = max(now, self._next.get(host, 0.0))
-            self._next[host] = slot + 1.0 / self.rate(host)
+            slot = max(now, self._next.get(host, 0.0), self._next.get("", 0.0))
+            self._next[host], self._next[""] = slot + 1.0 / self.rate(host), slot + 1.0 / self.rules.rate
         if slot > now and stop.wait(slot - now):
             raise StopScan("stopped")
+        late = self.check_time()
+        if late:
+            raise StopScan(late)
 
     def after(self, req, resp) -> None:
         """Observer of every answer: records it, and pauses a host that keeps refusing."""
-        host = (urlsplit(req.url).hostname or "").lower()
+        host = _host(urlsplit(req.url).hostname or "")
         bad = not resp.ok or resp.status in REFUSED or resp.status == 403 and _blocked(resp)
-        self.audit.write("request", method=req.method, url=redact(req.url), status=resp.status, ms=resp.elapsed_ms)
+        self.audit.write("request", method=req.method, url=req.url, status=resp.status, ms=resp.elapsed_ms)
         with self._lock:
             seen = self._answers.setdefault(host, deque(maxlen=WINDOW))
             seen.append(bad)
@@ -384,7 +480,7 @@ class Guard:
             return "deny", late
         if not self.is_auto():
             return "ask", self.reason or "Manual"
-        if method.upper() not in READ_METHODS or risk == "state_changing":
+        if str(method).upper() not in READ_METHODS or risk == "state_changing":
             return "hold", "it can change data on the target: yours to start"
         if risk not in self.rules.allow:
             return "hold", f"risk class {risk} was not allowed for Auto"
@@ -400,7 +496,7 @@ class Guard:
             if key in self._held_keys or len(self.held) >= 500:
                 return
             self._held_keys.add(key)
-            self.held.append({"title": title, "reason": reason, **detail})
+            self.held.append(mask({"title": title, "reason": reason, **detail}))
         self.audit.write("held", title=title, reason=reason)
 
     def snapshot(self) -> dict:
@@ -408,7 +504,7 @@ class Guard:
         return {"mode": AUTO if auto else MANUAL, "reason": self.reason, "seconds_left": self.seconds_left if auto else 0,
                 "requests": self.requests, "max_requests": self.rules.max_requests, "paused": dict(self._paused),
                 "held": len(self.held), "rules": self.rules.to_dict(), "blockers": self.rules.auto_blockers(),
-                "audit_error": self.audit.failed}
+                "audit_error": self.audit.failed, "audit": {"lines": self.audit.count, "head": self.audit.head}}
 
 
 def _blocked(resp) -> bool:

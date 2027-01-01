@@ -4,7 +4,7 @@ description: Load when a site ships its own JavaScript bundles, to extract every
 pack: recon
 mode: auto
 when: has:js
-tools: jsrecon
+tools: jsrecon, browser
 ops: analyzers.js_endpoints_extract, analyzers.shadow_api_collapse
 ---
 # JavaScript Endpoint Mining
@@ -19,6 +19,7 @@ Get the list of calls the front end can make, not only the ones it made while yo
 
 ## Workflow
 1. `raven-active jsrecon https://app.example.com/ --scope app.example.com --max-files 150 --json js.json`. Repeat for each entry page with a different bundle: login, signed-in home, admin, embedded widgets. A signed-in page lists other chunks, so the operator adds their own `-H 'Cookie: ...'`.
+   Calls whose address is computed at run time are missing from any bundle. `raven-active browser --url https://app.example.com/ --mode crawl --scope app.example.com --json rendered.json` opens the pages, clicks harmless elements and lists the XHR and fetch calls it saw, including writes it held back.
 2. Check completeness before reading results: `not_fetched`, `truncated`, `failed`, `external_scripts`. A missing chunk is a missing feature.
 3. Confirm that the chunk list is whole, by bundler:
    - webpack: the runtime file holds a map from chunk id to hash, used in `__webpack_require__.u`.

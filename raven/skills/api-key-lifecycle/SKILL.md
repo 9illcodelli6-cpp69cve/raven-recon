@@ -18,7 +18,7 @@ Keys are written once by a product team and then bypass MFA, SSO, session limits
 - Requests with a foreign key id use the id of account B's own test key.
 
 ## Workflow
-1. **Creation.** Which role may create one, and is the password asked for? Send the creation request as the lowest role. Add undocumented fields to the body: `scopes`, `role`, `user_id`, `organization_id`, `expires_at: null`. A key made for `user_id` of a colleague is privilege escalation.
+1. **Creation.** Which role may create one, and is the password asked for? Send the creation request as the lowest role. Add undocumented fields to the body: `scopes`, `role`, `user_id`, `organization_id`, `expires_at: null`. A key made for account B's `user_id` is privilege escalation.
 2. **Rights.** Make a key with the smallest scope. Let the operator run `authz` with the owner's recorded requests and the key as second identity:
    `raven-active authz --requests owner.har --scope api.example.com -H 'Cookie: session=OWNER' --identity key='X-Api-Key: TEST_KEY'`.
    Anything beyond the scope appears in the list. Pay attention to key management itself: may a read-only key list or create keys?

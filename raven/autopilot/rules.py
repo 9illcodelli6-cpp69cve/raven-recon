@@ -7,13 +7,14 @@ open becomes a *blocker* of Auto that names what the operator has to decide.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import re
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Iterable, List, Optional
 from urllib.parse import urlsplit
 
-from ..scope import Scope, hostname
+from ..scope import Scope, hostname, matches, rule
 
 MAX_RATE, MAX_REQUESTS, MAX_MINUTES = 20.0, 50_000, 24 * 60
 DEFAULT_RATE, DEFAULT_REQUESTS, DEFAULT_MINUTES = 3.0, 3000, 120
@@ -23,7 +24,14 @@ RISKS = ("safe", "intrusive")                     # state-changing steps are nev
 
 # Names under which unrelated people get their own host: a wildcard there is nobody's scope. Not the whole
 # Public Suffix List: the common registries' second levels and the hosting names hunters meet.
-_SECOND_LEVEL = frozenset("co com net org gov edu ac mil or ne go gob gouv gv nom ltd plc sch muni k12 info biz".split())
+_SECOND_LEVEL = frozenset("co com net org gov govt edu ac mil or ne go gob gub gouv gv nom ltd plc sch muni k12 info biz".split())
+_REGISTRY = frozenset("""
+me.uk nhs.uk police.uk id.au asn.au geek.nz gen.nz kiwi.nz maori.nz iwi.nz school.nz health.nz cri.nz ad.jp ed.jp gr.jp lg.jp
+gen.tr web.tr av.tr bel.tr bbs.tr tel.tr dr.tr pol.tr firm.in ind.in gen.in res.in nic.in in.th mi.th idv.tw game.tw club.tw ebiz.tw
+idv.hk per.sg web.id my.id desa.id web.za nis.za school.za law.za asso.fr tm.fr idf.il re.kr pe.kr adv.br blog.br eng.br eti.br
+firm.ro waw.pl uk.com us.com eu.com de.com br.com cn.com co.com jpn.com ru.com sa.com za.com gb.net uk.net se.net com.de
+""".split())
+_US_CA = re.compile(r"(?:(?:k12|cc|lib|state|gen|tec)\.)?[a-z]{2}\.us|(?:ab|bc|mb|nb|nf|nl|ns|nt|nu|on|pe|qc|sk|yk)\.ca")
 SHARED_HOSTING = frozenset("""
 github.io githubusercontent.com gitlab.io pages.dev workers.dev r2.dev vercel.app netlify.app web.app firebaseapp.com
 appspot.com run.app cloudfunctions.net googleusercontent.com storage.googleapis.com googleapis.com firebaseio.com
@@ -32,21 +40,31 @@ azurewebsites.net azureedge.net azurefd.net blob.core.windows.net core.windows.n
 herokuapp.com herokudns.com onrender.com fly.dev railway.app ngrok.io ngrok-free.app ngrok.app trycloudflare.com
 myshopify.com wordpress.com wixsite.com webflow.io squarespace.com blogspot.com zendesk.com atlassian.net freshdesk.com
 digitaloceanspaces.com ondigitalocean.app supabase.co hf.space replit.app glitch.me surge.sh oraclecloud.com
+bitbucket.io readthedocs.io gitbook.io deno.dev now.sh vercel.dev repl.co replit.dev csb.app stackblitz.io notion.site framer.app
+framer.website streamlit.app lovable.app bubbleapps.io weebly.com tumblr.com wixstudio.io myqcloud.com aliyuncs.com
+linodeobjects.com wasabisys.com backblazeb2.com scw.cloud your-server.de akamaized.net akamaiedge.net edgekey.net edgesuite.net
+fastly.net cloudflare.net b-cdn.net trafficmanager.net azure-api.net azurecontainerapps.io sharepoint.com onmicrosoft.com force.com
+duckdns.org ddns.net hopto.org nip.io sslip.io xip.io ngrok.dev loca.lt translate.goog
 """.split())
+# Here every level is the provider's (region, service), so no wildcard below is one customer's.
+_CLOUD = ("amazonaws.com", "on.aws", "elasticbeanstalk.com", "awsapprunner.com", "run.app", "cloudapp.azure.com", "core.windows.net",
+          "azurecontainerapps.io", "oraclecloud.com", "aliyuncs.com", "myqcloud.com")
 # Hosts of public authorities. Their programs are real, but run by rules a parser should not judge.
-_AUTHORITY = re.compile(r"(?:^|\.)(?:gov|mil|gouv|gob|govt|gv|go|idf)(?:\.[a-z]{2})?$|(?:^|\.)(?:nato|europa|un|icrc)\.(?:int|eu|org)$")
+_AUTHORITY = re.compile(r"(?:^|\.)(?:gov|mil|gouv|gob|gub|govt|gv|go|idf|fgov|police|parliament|nhs|mod)(?:\.[a-z]{2})?$"
+                        r"|(?:^|\.)(?:(?:nato|who)\.int|europa\.eu|(?:un|icrc)\.org|(?:gc|canada)\.ca|admin\.ch|bund\.de|fed\.us|(?:state\.)?[a-z]{2}\.us)$")
 
 
-def too_broad(rule: str) -> str:
+def too_broad(pattern: str) -> str:
     """Why a wildcard rule covers other people's hosts, or ``""``."""
-    if not rule.startswith("*."):
+    if not pattern.startswith("*."):
         return ""
-    base = rule[2:]
+    base = pattern[2:]
     labels = base.split(".")
-    if len(labels) < 2 or len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _SECOND_LEVEL:
-        return f"{rule} covers a whole public suffix"
-    if base in SHARED_HOSTING or re.fullmatch(r"s3[.-][a-z0-9-]+\.amazonaws\.com|[a-z0-9-]+\.(?:run\.app|cloudapp\.azure\.com|on\.aws)", base):
-        return f"{rule} covers customers of a hosting service"
+    if len(labels) < 2 or len(labels) == 2 and len(labels[1]) == 2 and labels[0] in _SECOND_LEVEL \
+            or base in _REGISTRY or _US_CA.fullmatch(base):
+        return f"{pattern} covers a whole public suffix"
+    if base in SHARED_HOSTING or any(base == c or base.endswith("." + c) for c in _CLOUD):
+        return f"{pattern} covers customers of a hosting service"
     return ""
 
 
@@ -54,7 +72,9 @@ def authority(host: str) -> bool:
     return bool(_AUTHORITY.search(host.removeprefix("*.")))
 
 
-def _window(text: str) -> tuple:
+def _window(text: Any) -> tuple:
+    if isinstance(text, (tuple, list)) and len(text) == 2 and all(type(v) is int and 0 <= v < 1440 for v in text) and text[0] != text[1]:
+        return tuple(text)                       # minutes, as kept
     m = re.fullmatch(r"\s*([01]?\d|2[0-3]):([0-5]\d)\s*-\s*([01]?\d|2[0-3]):([0-5]\d)\s*(?:utc|z)?\s*", str(text), re.I)
     if not m:
         raise ValueError('window must look like "08:00-18:00" (UTC)')
@@ -65,17 +85,25 @@ def _window(text: str) -> tuple:
 
 
 def _deny(item: str) -> str:
-    """``/path``, ``host/path`` or a URL, as ``host/path`` or ``/path``."""
+    """``/path``, ``host/path`` or a URL, as ``host/path`` or ``/path``. A query or a port is dropped: the rule gets wider."""
     item = str(item).strip()
+    full = item
     if "://" in item:
-        u = urlsplit(item)
-        item = (u.hostname or "") + (u.path or "/")
+        item = item.split("://", 1)[1]
+        item += "" if "/" in item else "/"
+        if not re.match(r"[^/]", item):
+            raise ValueError(f"deny_paths: {full[:80]!r} names no host")
+    item = re.split(r"[?#]", item, maxsplit=1)[0]
     host, _, path = item.partition("/")
+    if len(full) > 500 or any(ord(c) < 33 for c in full) or "/" not in item:
+        raise ValueError(f"deny_paths: {full[:80]!r} is not a path, host/path or URL")
     if host:
-        host = host.lower() if host.startswith("*.") else hostname(host.partition(":")[0])
-    if len(item) > 500 or any(ord(c) < 33 for c in item) or "/" not in item:
-        raise ValueError(f"deny_paths: {item[:80]!r} is not a path, host/path or URL")
-    return f"{host}/{path}"
+        host = host.rpartition("@")[2]
+        host = rule(re.sub(r"(?<=[^:]):\d*$|(?<=\]):\d*$", "", host) if host.count(":") == 1 or "]" in host else host)
+    return f"{host}/{path.lstrip('/')}"
+
+
+_ROUTING_HEADERS = frozenset("host content-length transfer-encoding connection upgrade te trailer x-method-override".split())
 
 
 @dataclass(frozen=True)
@@ -117,11 +145,16 @@ class Rules:
         put("deny_paths", tuple(dict.fromkeys(map(_deny, self.deny_paths))))
         put("deny_checks", tuple(dict.fromkeys(str(c).strip().lower() for c in self.deny_checks if str(c).strip())))
         pairs = self.headers.items() if isinstance(self.headers, dict) else self.headers
-        pairs = tuple((str(k).strip(), str(v).strip()) for k, v in pairs)
+        try:
+            pairs = tuple((str(k).strip(), str(v).strip()) for k, v in pairs)
+        except TypeError:
+            raise ValueError("headers must be an object") from None
+        if any(k.lower() in _ROUTING_HEADERS or k.lower().startswith("x-http-method") for k, _ in pairs):
+            raise ValueError("headers: only headers that identify you, none that decide where a request goes or what it does")
         if any(not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,80}", k) or not v or len(v) > 500 or any(ord(c) < 32 or ord(c) > 255 for c in v) for k, v in pairs):
             raise ValueError("headers: a name or value is not valid")
         put("headers", pairs)
-        if isinstance(self.window, str):
+        if self.window is not None:
             put("window", _window(self.window))
 
     @property
@@ -132,6 +165,11 @@ class Rules:
         """Everything that keeps Auto off. Empty = the operator may switch it on."""
         out = [f"{b}: name the hosts of the program instead" for b in map(too_broad, self.include) if b]
         out += [f"{h}: a public authority's host, work in Manual" for h in self.include if authority(h)]
+        if all(any(r == e or matches(r.removeprefix("*."), e) for e in self.exclude) for r in self.include):
+            out.append("the excluded hosts leave nothing of the scope")
+        unknown = _unknown_checks(self.deny_checks)
+        if unknown:
+            out.append("deny_checks names no check, tag or tool: " + ", ".join(unknown[:10]))
         if self.automation == "forbidden":
             out.append("the program's rules do not allow automated testing: work in Manual, and keep to what they allow")
         elif not self.reviewed:
@@ -151,88 +189,210 @@ class Rules:
         return json.loads(json.dumps(out))
 
 
+def _unknown_checks(names: tuple) -> list:
+    """Entries that close nothing: a typo there would leave open what the operator wanted closed."""
+    if not names:
+        return []
+    from ..active import registry
+    checks = registry.load()
+    known = {c.lower() for c in checks} | {t.lower() for c in checks.values() for t in c.info.tags} | {t.lower() for t in registry.tools()}
+    return [n for n in names if n not in known]
+
+
 _FIELDS = {"include", "exclude", "ports", "rate", "max_requests", "max_minutes", "automation", "reviewed", "allow",
            "deny_paths", "deny_checks", "headers", "window", "respect_robots"}
 _LISTS = ("include", "exclude", "ports", "allow", "deny_paths", "deny_checks")
 
 
 def from_dict(data: Any, **base) -> Rules:
-    """An engagement profile. Unknown keys are an error: a typo must not silently drop a limit."""
+    """An engagement profile. Unknown keys are an error: a typo must not silently drop a limit.
+    ``base`` is the scope of the command line; with both, the profile must cover it, and both exclude lists count."""
     if not isinstance(data, dict):
         raise ValueError("the profile must be a JSON object")
     extra = sorted(str(k)[:40] for k in data if k not in _FIELDS)
     if extra:
         raise ValueError("unknown profile key: " + ", ".join(extra[:10]))
-    data = {**base, **data}
     for name in _LISTS:
-        if name in data and (not isinstance(data[name], (list, tuple)) or len(data[name]) > 2000):
-            raise ValueError(f"{name} must be a list")
+        for source in (data, base):
+            value = source.get(name, ())
+            if not isinstance(value, (list, tuple)) or len(value) > 2000:
+                raise ValueError(f"{name} must be a list")
+            if name != "ports" and not all(isinstance(v, str) for v in value):
+                raise ValueError(f"{name} must be a list of texts")
     if not isinstance(data.get("headers", ()), (dict, list, tuple)):
         raise ValueError("headers must be an object")
-    if not data.get("include"):
+    merged = {**base, **data}
+    if base.get("include") and data.get("include"):
+        named, listed = [rule(v) for v in base["include"]], [rule(v) for v in data["include"]]
+        beyond = [n for n in named if not any(n == r or matches(n.removeprefix("*."), r) for r in listed)]
+        if beyond:
+            raise ValueError("not in the scope of the profile: " + ", ".join(beyond[:10]))
+        merged["include"] = named
+    merged["exclude"] = [*base.get("exclude", ()), *data.get("exclude", ())]
+    if not merged.get("include"):
         raise ValueError("the scope is empty: name the hosts the program lets you test")
-    return Rules(**{k: tuple(v) if k in _LISTS else v for k, v in data.items()})
+    return Rules(**{k: tuple(v) if k in _LISTS else v for k, v in merged.items()})
+
+
+def _once(pairs: list) -> dict:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a key is given twice")
+    return out
 
 
 def load_profile(text: str, **base) -> Rules:
     if len(text) > MAX_PROFILE_CHARS:
         raise ValueError("the profile is too large")
     try:
-        data = json.loads(text)
-    except ValueError as exc:
+        data = json.loads(text, object_pairs_hook=_once)
+    except (ValueError, RecursionError) as exc:
         raise ValueError(f"the profile is not valid JSON: {exc}") from None
     return from_dict(data, **base)
 
 
 # What a prohibited technique closes in RAVEN. The rest of the list (social engineering, physical ...) RAVEN does not do.
-_TECHNIQUE_CHECKS = {"denial_of_service": ("smuggling", "time", "race"), "brute_force": ("jwt.weak_secret",)}
-_PATHS = re.compile(r"(?<![\w.:/])(/[A-Za-z0-9_\-.~%/*]{2,200})")
-_FORBIDS = re.compile(r"\b(?:do not|don't|must not|never|not allowed|prohibited|forbidden|out of scope|avoid|refrain)\b", re.I)
+_TECHNIQUE_CHECKS = {"denial_of_service": ("smuggling", "sqli.time", "cmdi.time", "race", "h2race"), "brute_force": ("jwt.weak_secret",)}
+MAX_LINE, MAX_SENTENCE = 2000, 600                # longer ones program_policy does not interpret
+_TARGET = re.compile(r"(?<![\w.:/<@-])((?:https?://)?(?:\*\.)?(?:[a-z0-9-]{1,63}\.){1,8}[a-z][a-z0-9-]{1,62}(?::\d{1,5})?)?(/[A-Za-z0-9_\-.~%/*]{1,300})", re.I)
+_ITEM = re.compile(r"\s*(?:[-+*\u2022\u00b7|]|\d{1,3}[.)]|[`\"'(]*(?:https?://|/))")
+_FORBIDS = re.compile(r"n't\b|\b(?:not|never|no|dont|cannot|prohibit\w*|forbid\w*|forbidden|out[ -]of[ -]scope|off[ -]limits|exclu\w+|except\w*|"
+                      r"other than|avoid|refrain|disallowed|banned|restricted|stay away|keep away|leave alone)\b", re.I)
+# Said of automated testing, in words program_policy does not read. Not of reports that a scanner wrote.
+_ROBOT = re.compile(r"\b(?:scan(?:s|ning)?|bots?|automated (?:means|prob\w+|script\w*|assess\w*|exploit\w*|enumerat\w*|software|programs?|solutions?|"
+                    r"analysis|methods?|techniques?|process\w*))\b", re.I)
+_ABOUT_REPORTS = re.compile(r"\b(?:report\w*|submi\w+|finding\w*|results?|outputs?|accept\w*|eligible|reward\w*|bount\w+|valid\w*|proof|poc|issues?)\b", re.I)
+_BY_HAND = re.compile(r"\bmanual(?:ly)?(?: \w+){0,2} only\b|\bonly (?:\w+ ){0,2}manual(?:ly)?\b|\bmust be (?:\w+ )?manual(?:ly)?\b", re.I)
+_ASKS_HEADER = re.compile(r"\b(?:add|include|append|set|send|attach|use|provide)\b[^.]{0,80}\b(?:headers?|user[- ]?agent)\b"
+                          r"|\b(?:request|http|custom|identification) headers?\s{0,3}[:=]|\buser[- ]?agent\s{0,3}[:=]", re.I)
+_NOT_ASKED = re.compile(r"\b(?:missing|lack\w*|absen\w*|spoof\w*|inject\w*|attack\w*|vulnerab\w*|report\w*|finding\w*|submission\w*|hsts|csp)\b", re.I)
+# "Only api.example.com is in scope", "nothing but ...": the named host is the scope, not an exclusion.
+_BUT = r"(?:but|except|other than|outside|than|apart from|besides)"
+_NOTHING_BUT = re.compile(rf"\b(?:anything|nothing|any other \w+|no other \w+) {_BUT}\b|(?:\b(?:no|not|never|none)|n't)\b[^,;]{{0,80}}\b(?!than){_BUT}\b"
+                          rf"|\beverything {_BUT}\b.{{0,300}}\b(?:out[ -]of[ -]scope|not|prohibited|forbidden|off[ -]limits)\b", re.I)
+_ONLY = re.compile(r"\bonly\b.{0,300}\b(?:in[ -]scope|eligible|test\w*)\b|\b(?:test\w*|scope|targets?)\b.{0,80}\bonly\b", re.I)
+_EXCEPT = re.compile(r"\b(?:except|excluding|other than|apart from|besides|but not|not including|without)\b", re.I)
+_HOST = re.compile(r"(?<![\w@.-])((?:\*\.)?(?:[a-z0-9-]{1,63}\.){1,8}[a-z][a-z0-9-]{1,62})(?![\w-])", re.I)
+_DAYS = re.compile(r"\b(?:week-?days?|week-?ends?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|holidays?|business days?|daily|days?)\b", re.I)
+# Words that carry a rule in the languages programs write in. One is enough: the line was not understood.
+_FOREIGN = re.compile(r"\b(?:verboten\w*|untersagt\w*|nicht|keine[nrms]?|anfragen|erlaubt\w*|d\u00fcrfen|ausgeschlossen\w*|"
+                      r"interdit\w*|requ\u00eates?|autoris\u00e9\w*|d\u00e9fense de|n'est pas|ne pas|hors p\u00e9rim\u00e8tre|"
+                      r"prohibid\w*|permitid\w*|solicitudes|peticiones|fuera de alcance|proibid\w*|n\u00e3o|requisi\u00e7\u00f5es|"
+                      r"vietat\w*|consentit\w*|richieste|non \u00e8|niet|geen|verzoeken|toegestaan|verboden|"
+                      r"zabronion\w*|zakaz\w*|nie wolno|dozwolon\w*|zak\u00e1z\w*|yasak\w*|izin verilm\w*|f\u00f6rbjud\w*|inte till\u00e5t\w*|"
+                      r"forbudt|ikke|kielletty\w*|interzis\w*|dilarang|tidak)\b", re.I)
+_ENGLISH = frozenset("the a an to of is are be not no and or in on at you we our your must may can do for with this that if any all by from as it".split())
+
+
+def _foreign(line: str) -> bool:
+    """A line in another language or script: a rule in it would go unread."""
+    if line.isascii() and not _FOREIGN.search(line):
+        return False
+    letters = [c for c in line if c.isalpha()]
+    marked = sum(ord(c) > 0x24F for c in letters)
+    return bool(_FOREIGN.search(line)) or marked >= 4 or len(letters) >= 20 and sum(ord(c) > 0xBF for c in letters) > len(letters) * 0.12
+
+
+def _paths(lines: list, sections: list) -> tuple:
+    """``(deny_paths, entries that could not be read)``: every path or host/path on a line that forbids, under a
+    heading that forbids, or in the list after a sentence that forbids and ends with a colon."""
+    headings = {s.line: (s.category == "out_of_scope" or bool(_FORBIDS.search(s.title)), s.style == "colon") for s in sections}
+    out, bad, section, listed, before = [], [], False, False, ""
+    for number, line in enumerate(lines, 1):
+        if number in headings:
+            closes, caption = headings[number]                  # a caption ("... are out of scope:") ends with its list
+            section, before = closes and not caption, ""
+        if not line.strip():
+            before = ""
+            continue
+        item = bool(_ITEM.match(line))
+        whole = line if item else f"{before} {line}"            # a wrapped sentence
+        forbids = bool(_FORBIDS.search(whole))
+        if section or forbids or listed and item:
+            for host, path in _TARGET.findall(line):
+                try:
+                    out.append(_deny(host + (path.rstrip(".") or "/")))
+                except ValueError:
+                    bad.append(host + path)
+        if not item:
+            listed = forbids and line.rstrip(" *_").endswith(":") or number in headings and all(headings[number])
+        before = line[-MAX_SENTENCE:]
+    return out, bad
 
 
 def with_policy(rules: Rules, text: str) -> Rules:
-    """``rules`` tightened by the program's policy text. Never wider than ``rules``."""
-    from ..reportkit.program_policy import parse_policy
+    """``rules`` tightened by the program's policy text. Never wider than ``rules``. What the text may say but
+    this cannot read (another language, lines too long, days of the week) is a blocker, not a guess."""
+    from ..reportkit.program_policy import _prepare, parse_policy
     policy = parse_policy(text)
+    lines = _prepare(text, [])[0]                     # the same line numbers as policy.sections
     blockers, notes = list(rules.blockers), list(rules.notes)
     exclude, deny = list(rules.exclude), list(rules.deny_paths)
+    take_out = "then take that line out of the text"
 
     rate = rules.rate
-    stated = policy.max_requests_per_second
-    if stated:
+    stated = min((r.requests_per_second for r in policy.rate_limits), default=None)
+    sure = policy.max_requests_per_second is not None
+    if stated is not None:
         rate = max(0.01, min(rate, stated))
-        notes.append(f"the program states at most {stated:g} requests per second")
-    elif policy.rate_limits:
-        notes.append("the program mentions a request rate without a clear limit: check it")
+        notes.append(f"the program states at most {stated:g} requests per second" if sure
+                     else "the program mentions a request rate without a clear limit: check it")
+        if stated < 0.01:
+            blockers.append(f"the program states {stated:g} requests per second, slower than Auto can work")
 
-    word = policy.automation_allowed
-    stances = {r.stance for r in policy.automation}
+    sentences = [s for line in lines for s in re.split(r"(?<=[.!?;])\s+", line) if s]
     automation = rules.automation
-    if word == "no" or "forbidden" in stances:
+    robots = [s for s in sentences if len(s) <= MAX_SENTENCE and not _ABOUT_REPORTS.search(s)
+              and (_ROBOT.search(s) and _FORBIDS.search(s) or _BY_HAND.search(s))]
+    if policy.automation_allowed == "no" or any(r.stance == "forbidden" for r in policy.automation) or robots:
         automation = "forbidden"
-    elif word == "yes" and automation == "unknown":
+    elif policy.automation_allowed == "yes" and automation == "unknown":
         automation = "allowed"
-    for rule in policy.automation[:5]:
-        notes.append(f"about automation: {rule.sentence}")
+    notes += [f"about automation: {s}" for s in (*(r.sentence for r in policy.automation[:5]), *robots[:3])]
 
+    for sentence in sentences:
+        named = [h.lower() for h in _HOST.findall(sentence)] if len(sentence) <= MAX_LINE else []
+        only = named and (_ONLY.search(sentence) or _NOTHING_BUT.search(sentence))
+        if named and not only and (but := _EXCEPT.search(sentence)):
+            exclude += [h.lower() for h in _HOST.findall(sentence[but.end():])
+                        if not any(r.startswith("*.") and (r == h.lower() or matches(r[2:], h.lower())) for r in rules.include)]
+        if only and not all(any(r == n or matches(r.removeprefix("*."), n) for n in named) for r in rules.include):
+            blockers.append("the program limits testing to " + ", ".join(named[:5]) + ": name only that in the scope")
     for asset in policy.out_of_scope_assets:
         name = asset.identifier.lower()
+        if _NOTHING_BUT.search(asset.sentence):
+            continue
         if asset.asset_type in ("domain", "wildcard", "ip"):
             try:
                 Scope([name], [], [443])
                 exclude.append(name)
             except ValueError:
-                blockers.append(f"out-of-scope entry {name[:100]!r} could not be read: add it to exclude yourself")
+                blockers.append(f"out-of-scope entry {name[:100]!r} could not be read: exclude the hosts it covers, {take_out}")
+        elif asset.asset_type == "cidr":
+            hosts, public = _in_network(name, rules.include)
+            exclude += hosts
+            if public:
+                blockers.append(f"out-of-scope network {name[:100]}: exclude the hosts that are in it, {take_out}")
         elif asset.asset_type == "url" or "://" in name or "/" in name and "." in name.split("/")[0]:
             try:
-                deny.append(_deny(name))
+                deny.append(_deny(asset.identifier))
             except ValueError:
-                blockers.append(f"out-of-scope entry {name[:100]!r} could not be read: add it to deny_paths yourself")
-    for line in text.splitlines()[:12_000]:
-        if len(line) <= 2000 and _FORBIDS.search(line):
-            for path in _PATHS.findall(line):
-                if not path.startswith("//"):
-                    deny.append(path.rstrip(".") or "/")
+                blockers.append(f"out-of-scope entry {name[:100]!r} could not be read: add it to deny_paths, {take_out}")
+    for asset in policy.unclear_assets:                # named next to a restriction: left alone unless the operator named it
+        name = asset.identifier.lower()
+        if asset.asset_type in ("domain", "wildcard", "ip") and not (_ONLY.search(asset.sentence) or _NOTHING_BUT.search(asset.sentence)):
+            try:
+                name = rule(name)
+            except ValueError:
+                continue
+            if not any(r == name or matches(r.removeprefix("*."), name) for r in rules.include):
+                exclude.append(name)
+                notes.append(f"{name} is left out, the text is unclear about it: {asset.sentence}")
+            elif name in rules.include and not name.startswith("*.") and name not in exclude and _FORBIDS.search(asset.sentence):
+                blockers.append(f"the text restricts {name}, which is in your scope: exclude it, or settle it, {take_out}")
+    found, unread = _paths(lines, policy.sections)
+    deny += found
+    blockers += [f"excluded path {p[:100]!r} could not be read: add it to deny_paths, {take_out}" for p in unread[:10]]
 
     checks = list(rules.deny_checks)
     for technique, closed in _TECHNIQUE_CHECKS.items():
@@ -240,15 +400,50 @@ def with_policy(rules: Rules, text: str) -> Rules:
         if item is not None and item.status == "prohibited":
             checks += closed
     given = {k.lower() for k, _ in rules.headers}
+    wanted = []
     for ident in policy.required_identifiers:
-        if ident.kind == "header" and ident.name and ident.name.lower() not in given:
-            blockers.append(f"the program asks for the header {ident.name}: give it with your own value")
-        elif ident.kind != "header":
+        if ident.kind in ("header", "user-agent"):
+            wanted.append("User-Agent" if ident.kind == "user-agent" else ident.name)
+        else:
             notes.append(f"the program asks for an identifier: {ident.sentence}")
+    for s in sentences:
+        if len(s) <= MAX_SENTENCE and _ASKS_HEADER.search(s) and not any(rx.search(s) for rx in (_FORBIDS, _NOT_ASKED)):
+            agent = ["User-Agent"] if re.search(r"\buser[- ]?agent\b", s, re.I) else []
+            wanted += re.findall(r"(?<![\w-])X-[A-Za-z0-9-]{1,60}", s) or agent or [""]
+    for name in dict.fromkeys(wanted):
+        if name.lower() not in given if name else not given:
+            blockers.append(f"the program asks for the header {name}: give it with your own value" if name
+                            else "the program seems to ask for a header: give it with your own value")
     if policy.testing_windows and rules.window is None:
         blockers.append("the program names a testing window: set window (UTC) in the profile")
-    if policy.truncated:
+    if any(_DAYS.search(w.sentence) for w in policy.testing_windows):
+        blockers.append(f"the program names days for testing: make sure that today is one, {take_out}")
+    if policy.truncated or any("list is capped" in w for w in policy.warnings):
         blockers.append("the policy text was not read completely: shorten it to the rules and the scope")
+    elif any(len(s) > MAX_SENTENCE for s in sentences) or any(len(line) > MAX_LINE for line in lines):
+        blockers.append("a line of the policy text is too long to read safely: break it into sentences")
+    strange = next((i for i, line in enumerate(lines, 1) if _foreign(line)), 0)
+    words = [w for line in lines if len(w6 := re.findall(r"(?<![\w.])[a-z']+(?![\w.])", line.lower())) >= 6 for w in w6]
+    if strange or len(words) >= 20 and sum(w in _ENGLISH for w in words) < len(words) * 0.08:
+        blockers.append((f"line {strange} of " if strange else "") + "the policy text is not in English and was not understood: "
+                        "paste an English translation")
+    notes += [f"not understood, read it yourself: {t.sentence}" for t in policy.unparsed[:10]]
     return replace(rules, rate=rate, automation=automation, exclude=tuple(dict.fromkeys(exclude)),
                    deny_paths=tuple(dict.fromkeys(deny)), deny_checks=tuple(dict.fromkeys(checks)),
                    blockers=tuple(dict.fromkeys(blockers)), notes=tuple(dict.fromkeys(n[:400] for n in notes))[:60])
+
+
+def _in_network(name: str, include: tuple) -> tuple:
+    """``(addresses of the scope in it, is it a public network while the scope has names)``."""
+    try:
+        net = ipaddress.ip_network(name.strip().replace("[", "").replace("]", ""), strict=False)
+    except ValueError:
+        return [], True
+    hosts, names = [], False
+    for host in include:
+        try:
+            ip = ipaddress.ip_address(host)
+            hosts += [host] if ip.version == net.version and ip in net else []
+        except ValueError:
+            names = True
+    return hosts, names and net.is_global

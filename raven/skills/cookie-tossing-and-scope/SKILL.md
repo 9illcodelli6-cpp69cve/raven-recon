@@ -4,7 +4,7 @@ description: Load when applications share a parent domain, or a subdomain is und
 pack: client
 mode: guided
 when: has:cookie+has:subdomains, has:wildcard-scope+has:login
-cwe: CWE-565, CWE-384, CWE-1275
+cwe: CWE-565, CWE-384
 ops: analyzers.cookies, analyzers.cookies_parse, analyzers.cookies_parse_request
 ---
 # Cookie Tossing and Cookie Scope

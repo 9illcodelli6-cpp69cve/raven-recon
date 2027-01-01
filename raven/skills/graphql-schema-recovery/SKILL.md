@@ -25,7 +25,7 @@ Everything else on a GraphQL API depends on knowing its types. Get the schema by
    It tries introspection, a few harmless spellings of it, a type-by-type walk, and then recovery from errors.
 3. If introspection is refused, find out at which layer. "GraphQL introspection is not allowed" is the engine's own rule. A 403 with HTML is a proxy rule; note it and do not try to slip past it.
 4. Recovery works only when unknown fields are named in errors. `Cannot query field "x" on type "Query". Did you mean "y"?` is the rich form; a constant "Bad request" means the end of this path, and client code is then the only source.
-5. `persisted queries only` servers answer `PersistedQueryNotFound` or refuse text queries. Collect the hashes and their variables from the bundle, and test through those operations.
+5. `PersistedQueryNotFound` is the automatic variant (APQ): the same hash sent with the query text is normally accepted, so nothing is locked. A server that refuses every text query runs a fixed allow-list. Collect the hashes and their variables from the bundle, and test through those operations.
 6. Save the SDL, then run `analyzers.graphql_intel_schema`. Sort the result into:
    | Look for | Next skill |
    |---|---|

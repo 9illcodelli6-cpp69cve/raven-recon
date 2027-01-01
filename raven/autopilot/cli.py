@@ -81,7 +81,7 @@ def _read(path: Path, limit: int) -> str:
 def _show_rules(guard: Guard) -> list:
     r = guard.rules
     return [f"scope      {', '.join(r.include)}" + (f"  without {', '.join(r.exclude[:12])}" if r.exclude else ""),
-            f"limits     {r.rate:g} requests/s per host, {r.max_requests} requests, {r.max_minutes} minutes, risk {', '.join(r.allow)}",
+            f"limits     {r.rate:g} requests/s in total, {r.max_requests} requests, {r.max_minutes} minutes, risk {', '.join(r.allow)}",
             *([f"left alone {', '.join(r.deny_paths[:12])}"] if r.deny_paths else []),
             *([f"closed     {', '.join(r.deny_checks)}"] if r.deny_checks else []),
             *(f"note       {n}" for n in r.notes[:8])]
@@ -99,13 +99,13 @@ def asker(guard: Guard, stream=None, read=input):
                                   *(f"  {clean(u, 200)}" for u in step.urls[:5]),
                                   f"  ... and {len(step.urls) - 5} more" if len(step.urls) > 5 else "")):
             print(f"     {line}", file=sys.stderr)
-        while True:
+        for _ in range(20):
             try:
                 print("     run it? [y]es  [n]o  [a]uto from here  [q]uit: ", end="", file=sys.stderr, flush=True)
                 answer = read().strip().lower()
             except EOFError:
                 always["no"] = True
-                print("\nno terminal to ask: stopping", file=sys.stderr)
+                print("\nno answer: stopping", file=sys.stderr)
                 return "stop"
             if answer in ("y", "yes"):
                 return "yes"
@@ -116,25 +116,35 @@ def asker(guard: Guard, stream=None, read=input):
             if answer in ("a", "auto"):
                 try:
                     guard.auto()
-                    return "yes"
+                    return "yes"                     # the hunt then asks Auto's own limits about this step too
                 except ValueError as exc:
                     print(f"     {clean(exc, 1000)}", file=sys.stderr)
+        always["no"] = True
+        return "stop"
     return ask
 
 
 def run(args, log) -> int:
-    """0 = done, 1 = a finding of medium or above was proven again, 2 = usage error (raised as ValueError)."""
+    """0 = done, 1 = a finding of medium or above was proven again, 2 = usage error (raised as ValueError).
+    An interrupted or stopped run still writes its report and ends with 0 or 1; the report says why it stopped."""
     import signal
     import threading
     from ..active.cli import _bind, _write, build_session
     from ..active.seeds import parse
     from .report import to_markdown
+    if args.sarif:
+        raise ValueError("auto writes no SARIF: use --json, --md or --out")
     rules = rules_from(args)
     out = args.out.expanduser() if args.out else None
     if out:
         out.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     guard = Guard(rules, audit=Audit(out / f"audit-{stamp}.jsonl" if out else None))
+    targets = [t if "://" in t else f"https://{t}/" for t in args.targets]
+    for url in targets:
+        why = guard.refuses(url)
+        if why:
+            raise ValueError(f"{url[:200]}: {why}")
     args.scope, args.exclude = list(rules.include), list(rules.exclude)
     args.rate, args.budget = rules.rate, rules.max_requests
     args.header = [*args.header, *(h for h in rules.headers if h not in args.header)]
@@ -144,6 +154,8 @@ def run(args, log) -> int:
         guard.auto()
     for b in rules.auto_blockers() if args.mode == MANUAL or args.dry_run else ():
         print("auto needs  " + clean(b, 400), file=sys.stderr)
+    if args.dry_run:                                 # neither registers a callback name nor logs in
+        args.oob_server = args.login = None
     session = build_session(args, log, scope=guard.scope, allow=rules.allow)
     old = None
     try:
@@ -152,13 +164,23 @@ def run(args, log) -> int:
         seeds = []
         for path in args.imports:
             seeds += parse(path.expanduser().read_text(encoding="utf-8", errors="replace"))
-        _bind(args, session, [t if "://" in t else f"https://{t}/" for t in args.targets] + [s.url for s in seeds])
+        ask = asker(guard, read=_interruptible(session.client.stop))
+        if args.login and args.mode == MANUAL:
+            from ..active.login import load_recipe
+            steps = load_recipe(args.login).steps
+            answer = ask(Step("login", "Log in with your recipe", "Sends your own test account's password to these addresses.",
+                              tuple(s.url for s in steps), requests=len(steps) + 3))
+            if answer == "stop":
+                print("stopped before anything was sent")
+                return 0
+            if answer != "yes":
+                args.login = None
+        _bind(args, session, targets + [s.url for s in seeds])
         if session.login:
             seeds = [session.login.strip(s) for s in seeds]
         options = Options(max_pages=max(1, args.max_pages), max_rounds=max(1, args.rounds), subdomains=not args.no_subdomains,
                           sweep=not args.no_sweep, browser=not args.no_browser, nuclei_dir=args.nuclei_dir, dry_run=args.dry_run)
-        ask = asker(guard, read=_interruptible(session.client.stop))
-        result = Hunt(session, guard, ask, options).run(args.targets, seeds).to_dict()
+        result = Hunt(session, guard, ask, options).run(targets, seeds).to_dict()
     finally:
         if old is not None:
             signal.signal(signal.SIGINT, old)
@@ -166,19 +188,25 @@ def run(args, log) -> int:
     state = guard.snapshot()
     report = to_markdown(result, state)
     data = {**result, "guard": state}
-    if out:
-        _write(out / "report.md", report)
-        _write(out / "result.json", json.dumps(data, indent=2, ensure_ascii=False, default=str))
-        _write(out / "capsules.json", json.dumps(result["capsules"], indent=2, ensure_ascii=False))
-    for path, text in ((args.json, json.dumps(data, indent=2, ensure_ascii=False, default=str)), (args.md, report)):
-        if path:
-            _write(path, text)
+    text = json.dumps(data, indent=2, ensure_ascii=False, default=str)
+    files = [(out / "report.md", report), (out / "result.json", text),
+             (out / "capsules.json", json.dumps(result["capsules"], indent=2, ensure_ascii=False))] if out else []
+    for path, content in [*files, *((p, c) for p, c in ((args.json, text), (args.md, report)) if p)]:
+        try:
+            _write(path, content)
+        except OSError as exc:                       # the other outputs of a long run must survive
+            print(f"ERROR: {path} was not written: {exc.strerror}", file=sys.stderr)
+    proven = [f for f in result["findings"] if f["proof"]["verdict"] == "reproduced"]
+    code = 1 if any(f["severity"] in ("medium", "high", "critical") for f in proven) else 0
+    if guard.audit.failed:
+        print("WARNING: the audit log is incomplete: " + clean(guard.audit.failed, 200), file=sys.stderr)
+    if "-" in (str(args.json), str(args.md)):        # standard output is that document, nothing else
+        return code
     if args.dry_run:
         for s in result["steps"]:
             print(clean(f"{s['id']:5} {s['title']}  ({s['note']})", 400))
-        print("dry run: nothing was sent")
+        print("dry run: nothing was sent" + (f" ({result['stopped']})" if result["stopped"] else ""))
         return 0
-    proven = [f for f in result["findings"] if f["proof"]["verdict"] == "reproduced"]
     for f in result["findings"]:
         print(clean(f"{f['severity'].upper():8} {f['proof']['verdict']:15} {f['title']}  {f['method']} {f['url']}"
                     + (f" [{f['point']}:{f['param']}]" if f.get("param") else ""), 500))
@@ -189,9 +217,7 @@ def run(args, log) -> int:
                 + (f" (stopped: {result['stopped']})" if result["stopped"] else ""), 500))
     if out:
         print(f"written to {out}")
-    if guard.audit.failed:
-        print("WARNING: the audit log is incomplete: " + clean(guard.audit.failed, 200), file=sys.stderr)
-    return 1 if any(f["severity"] in ("medium", "high", "critical") for f in proven) else 0
+    return code
 
 
 def _interruptible(stop):

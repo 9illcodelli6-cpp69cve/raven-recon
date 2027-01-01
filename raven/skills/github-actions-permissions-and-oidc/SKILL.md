@@ -42,7 +42,7 @@ Give a number to the third factor of a CI finding: what does the job hold? Separ
 ## Reading trust conditions
 | Condition | Verdict |
 |---|---|
-| Only `aud: sts.amazonaws.com`, no `sub` | any repository on GitHub can assume the role: critical |
+| Only `aud: sts.amazonaws.com`, no `sub` | any repository on GitHub can assume the role: critical. AWS refuses to create or edit such a policy today, so it survives in old roles only; confirm that the file is what is deployed |
 | `StringLike` with `repo:ORG*` | also matches an organisation called `ORG-something` that an outsider can register |
 | `repo:ORG/*` | any repository of the organisation, including one with a weak workflow: chain it |
 | `repo:ORG/REPO:*` | includes `pull_request` runs of branches inside the repository |

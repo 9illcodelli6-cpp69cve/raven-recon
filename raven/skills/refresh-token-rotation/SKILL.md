@@ -5,7 +5,7 @@ pack: identity
 mode: guided
 when: param:refresh_token, param:grant_type, path:*token/refresh*, path:*refresh-token*, path:*oauth/token*
 cwe: CWE-613, CWE-294
-tools: race
+tools: race, h2race
 ops: analyzers.oauth_oidc_token_response, analyzers.cookies, reqlab.hash_compare
 ---
 # Refresh Token Rotation
@@ -29,7 +29,7 @@ The refresh token is the longest-lived secret of a modern login. RFC 9700 asks p
 | R2 when no reuse happened | works |
 
 3. A short grace window (a few seconds up to a minute) for lost answers is common and acceptable. Measure it by one replay at 5 s and one at 60 s. During the window, does the replay return the *same* R2 or open a second chain? Two living chains defeat detection.
-4. Two renewals in parallel show the same flaw when the window is zero; operator's `race` run, count 2, state-changing permission.
+4. Renewals in parallel show the same flaw when the window is zero; operator's `race` or `h2race` run with count 3, the smallest the tools accept, and state-changing permission.
 5. **Binding.** Send R with another client id of the same issuer, without the client secret, or with the DPoP header removed.
 6. **Lifetime.** Does renewal extend the life forever, or is there an absolute end? Compare `refresh_token_expires_in`, if present, with practice.
 7. **Revocation.** `POST` to `revocation_endpoint` with R, then renew. Servers answer 200 for anything (RFC 7009), so only the second request says something. Other ending events belong to `session-invalidation`.

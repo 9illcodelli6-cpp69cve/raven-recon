@@ -6,6 +6,7 @@ mode: guided
 when: ctype:application/grpc-web*, ctype:application/connect*, header:grpc-*, header:x-grpc-web
 cwe: CWE-862, CWE-290
 checks: cors.misconfig
+tools: grpc
 ops: importers.proto_decode_frames, importers.proto_import, importers.proto_decode_message
 ---
 # gRPC-Web, Connect and JSON Transcoding
@@ -22,10 +23,11 @@ These bridges make internal services callable with plain HTTP. They also carry m
    | Type | Protocol | By `http_request`? |
    |---|---|---|
    | `application/grpc-web-text` | base64 of the frames | yes |
-   | `application/grpc-web+proto` | binary frames | no, operator with a proxy |
+   | `application/grpc-web+proto` | binary frames | no; most bridges accept the text form too, else operator with a proxy |
    | `application/json` to `/pkg.Service/Method`, `Connect-Protocol-Version: 1` | Connect unary | yes, plain JSON |
    | REST-looking JSON with `{"code":5,"message":...,"details":[]}` errors | transcoding gateway | yes |
 2. For gRPC-Web text build the frame in the sandbox: one flag byte `00`, four bytes of big-endian length, the message, all base64-encoded. An empty request is `AAAAAAA=`. Decode answers with `importers.proto_decode_frames`; the frame with flag `80` holds the trailers and `grpc-status`.
+   `raven-active grpc https://app.example.com --transport web --scope app.example.com` speaks the text form itself: reflection through the bridge, then lookups with an empty message. Silence means no reflection or no method without arguments, so steps 3 to 6 still apply.
 3. Call one known method to calibrate, then a method of the same service that the client never uses, then another service named in the same proto package. Status 12 means not routed; anything else means that the bridge exposes more than the client needs.
 4. Transcoding rules come from `google.api.http` options. Read them in the proto file if you have it:
    - with `body: "*"` every field is in the body

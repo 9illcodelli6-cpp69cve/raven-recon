@@ -23,7 +23,7 @@ Find text that HTML encoding cannot save, because a framework compiles the page 
    - Vue: a build that includes the template compiler, mounted on an element with server-rendered children and no `template` or `render` of its own.
    - petite-vue (`v-scope`) and Alpine (`x-data`) evaluate attributes.
    - Angular 2 and later compile at build time; text in the page is not a template.
-2. Run `active_scan(urls, checks=["csti.reflected"])`. It reports `firm` when the expression returns unevaluated inside the mounted element. That is the most a tool without a browser can say.
+2. Run `active_scan(urls, checks=["csti.reflected"])`. It reports `firm` when the expression returns unevaluated inside the mounted element. That is the most static reading can say, and the `browser` tool does not help: its payloads contain no template braces.
 3. Give the operator the URL with `{{391*17}}`. The page must show `6647`.
 4. Check other entry points to the same mounted area: saved fields, the path, translated strings with placeholders, and server messages shown after a redirect.
 5. Look for protected zones: `ng-non-bindable` and `v-pre`. `v-cloak` only hides text and protects nothing. Custom delimiters such as `[[ ]]` are set in the bundle; search for `interpolateProvider` or `delimiters`.

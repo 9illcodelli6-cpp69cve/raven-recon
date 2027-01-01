@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:go
 cwe: CWE-22, CWE-362, CWE-755, CWE-190
+tools: routes
 ---
 # Go Source Audit
 
@@ -17,6 +18,7 @@ Go removes many memory bugs and adds its own: errors nobody looks at, execution 
 
 ## Workflow
 1. Read `go.mod` for the language version and router. Since Go 1.22 loop variables are per iteration, but only when the `go` line in the module says 1.22 or later.
+   Get the route table from `raven-active routes ./src` (net/http, gin, echo, chi, gorilla, fiber); groups and the middleware attached to them are where it pays.
 2. Refusal without exit. Search `http.Error(`, `w.WriteHeader(4`, `c.JSON(4`, `c.Abort` and check for a `return` on the next line. In Gin, `Abort` stops later handlers, not the current function.
 3. Errors: `_ =`, `, _ :=` near auth, crypto, parsing and `rows.Err()`; an inner `err :=` that shadows the checked one; `errors.Is(err, sql.ErrNoRows)` leading to an allow branch.
 4. Zero values: GORM `Where(&User{ID: id, OrgID: org})` leaves out fields that are 0 or empty, so a missing id removes the condition. Also GORM inline string conditions `db.First(&u, input)` and `Order(input)` are raw SQL.

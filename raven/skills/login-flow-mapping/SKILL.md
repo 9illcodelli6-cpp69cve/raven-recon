@@ -23,6 +23,7 @@ Draw the complete map of how this application turns a person into a session. Mos
 2. Run the crawler and `jsrecon` on the login page. Bundles usually name routes that the page does not link: `/api/v1/auth/legacy`, `/auth/device`, `/login/staff`.
 3. Read `/.well-known/openid-configuration` and `/.well-known/oauth-authorization-server` on the login host. The grant list is a list of login methods: `password`, `urn:ietf:params:oauth:grant-type:device_code`, `client_credentials`, token exchange.
 4. Ask the operator for a HAR of one complete login with their own account. From it note, in order: each `Set-Cookie`, each token in a body, the step at which the user becomes known, and the step at which the session becomes usable.
+   The same capture is enough for a login recipe (`--login recipe.json`): steps, session cookie or header, and a check URL. With it the operator's scans and the autopilot renew a session that expires. The password comes from an environment variable, and a CAPTCHA or second factor ends it.
 5. Fill the table below, one row per entry point. Empty cells are your test plan.
 
 | Entry point | Host and client | Proof asked for | MFA step | Throttle seen | Result (cookie, JWT, code) |

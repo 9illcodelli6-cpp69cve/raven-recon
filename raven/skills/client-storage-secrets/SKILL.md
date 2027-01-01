@@ -5,7 +5,7 @@ pack: client
 mode: guided
 when: has:spa+has:login, has:js+has:jwt
 cwe: CWE-922, CWE-312, CWE-613
-tools: jsrecon
+tools: jsrecon, browser
 ops: analyzers.client_storage_review, analyzers.jwt_inspect, analyzers.secrets
 ---
 # Secrets in Browser Storage
@@ -19,7 +19,7 @@ ops: analyzers.client_storage_review, analyzers.jwt_inspect, analyzers.secrets
 - Paste no raw token into a tool: shorten the signature part, or run the offline operation on the operator's machine.
 
 ## Workflow
-1. Give the operator one console line to export names and lengths: `Object.entries(localStorage).map(([k,v])=>[k,v.length])`. Repeat it for `sessionStorage`. IndexedDB and Cache Storage are viewed under Application in DevTools.
+1. `raven-active browser --url https://app.example.com/ --mode render --scope app.example.com -H 'Cookie: OWN'` names the cookies and storage keys the page creates, without values. Keys that only appear after an interactive login need the operator's own profile, with one console line for names and lengths: `Object.entries(localStorage).map(([k,v])=>[k,v.length])`. Repeat it for `sessionStorage`. IndexedDB and Cache Storage are viewed under Application in DevTools.
 2. Ask for the values of entries that look interesting and feed them to `toolkit_run("analyzers.client_storage_review")`; decode tokens with `analyzers.jwt_inspect`.
 3. Take three snapshots: before login, logged in, after logout. Then log in as account B in the same profile and compare again.
 4. Look at which other code shares the origin: a blog under `/blog`, a help widget, customer pages, user uploads, several applications on different paths. Storage is separated by origin, never by path.

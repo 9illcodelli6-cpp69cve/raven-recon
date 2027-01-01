@@ -3,9 +3,9 @@ name: expression-language-injection
 description: Load when a Java application evaluates ${...}, #{...}, %{...} or T(...) in parameters, headers, view names or validation messages. Covers telling SpEL, OGNL, Jakarta EL and MVEL apart with harmless static calls.
 pack: injection
 mode: guided
-when: tech:*spring*, tech:*struts*, tech:*java*, tech:*jsf*, tech:*confluence*, path:*.action, path:*.do
+when: tech:*spring*, tech:*struts*, tech:*java*, tech:javaserver-faces, tech:*confluence*, path:*.action, path:*.do
 cwe: CWE-917
-checks: ssti.eval
+checks: ssti.eval, evali.expression
 ops: analyzers.error_leak
 ---
 # Java Expression Language Injection
@@ -20,7 +20,7 @@ Java frameworks evaluate small expressions in places nobody thinks of as templat
 
 ## Workflow
 1. Collect inputs that return transformed text: field validation errors, `lang`, `view`, `page`, `sort` in Spring Data, search DSLs, alert rules, mail subjects.
-2. `active_scan(urls, checks=["ssti.eval"])` covers `${}`, `#{}` and `*{}` in URL parameters. Engine notes such as `Java EL` or `SpEL/OGNL/Groovy` point here.
+2. `active_scan(urls, checks=["ssti.eval", "evali.expression"])` on URL parameters. The first covers `${}`, `#{}` and `*{}`; the second covers values that are evaluated bare, without delimiters, in SpEL, OGNL, MVEL, Groovy and EL 3. Keep both selected, since the second leaves a template hit to the first. Engine notes such as `Java EL` or `SpEL/OGNL/Groovy` point here.
 3. Validation messages: submit a wrong value that the message repeats, such as `zq${613*487}zq` in an e-mail field. 298531 inside the error text means that the input became part of a constraint message template.
 4. Thymeleaf: a controller that returns user input as view name evaluates preprocessing. Probe `__${613*487}__::x`, and read the product in the "Error resolving template" text.
 5. Discriminate with the table, then write down which feature evaluates.
@@ -38,7 +38,7 @@ A SpEL answer to arithmetic but not to `T(...)` suggests `SimpleEvaluationContex
 
 ## Version facts
 - Spring Cloud Function up to 3.1.6 and 3.2.2: header `spring.cloud.function.routing-expression` was evaluated (CVE-2022-22963).
-- Struts 2 `Content-Type` parsing error: CVE-2017-5638. Confluence, OGNL in the URI: CVE-2022-26134.
+- Struts 2 `Content-Type` parsing error, 2.3.5 to 2.3.31 and 2.5 to 2.5.10: CVE-2017-5638. Confluence, OGNL in the URI: CVE-2022-26134.
 - Hibernate Validator: text passed to `buildConstraintViolationWithTemplate` is interpolated; since 6.2, EL in custom violations is off unless enabled.
 
 ## Evidence to keep

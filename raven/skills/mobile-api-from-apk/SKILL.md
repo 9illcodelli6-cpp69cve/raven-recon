@@ -5,8 +5,8 @@ pack: mobile-desktop
 mode: guided
 when: file:apk, file:ipa
 cwe: CWE-862, CWE-639
-tools: mobile, authz
 checks: cors.misconfig, sqli.boolean, sqli.error
+tools: mobile, authz
 ops: analyzers.shadow_api_compare, analyzers.shadow_api_collapse, importers.har_import
 ---
 # Backend API Map from a Mobile App

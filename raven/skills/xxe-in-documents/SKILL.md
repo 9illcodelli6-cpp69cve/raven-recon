@@ -38,7 +38,7 @@ The form says "spreadsheet", the server runs an XML parser. Office files are zip
 
 ## Library leads
 - openpyxl up to 2.4.1 resolved external entities (CVE-2017-5992).
-- Apache Tika: a crafted XFA form in a PDF reached an unsafe parser up to 3.2.1 (CVE-2025-54988).
+- Apache Tika: a crafted XFA form in a PDF reached an unsafe parser up to 3.2.1 (CVE-2025-54988). The fix is in `tika-core` 3.2.2, so an updated PDF module alone is not enough (CVE-2025-66516).
 - LibreOffice and headless Office *also* fetch remote images and templates as a feature. Such a hit is server-side request forgery, not XXE.
 
 ## Evidence to keep

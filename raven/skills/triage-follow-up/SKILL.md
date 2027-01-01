@@ -4,6 +4,7 @@ description: Load when a submitted report gets a question, a rejection, a lowere
 pack: code-report
 mode: offline
 when: file:report
+tools: verify
 ops: reportkit.tracker_summary, reportkit.tracker_draft, reportkit.tracker_update, reqlab.time_delta
 ---
 # Triage Follow-Up
@@ -33,7 +34,7 @@ Move a report forward with the fewest words. A good answer adds the one missing 
 | "Fixed, please verify" | go to `retest-of-a-fix` |
 | Nothing | after the program's stated response time, one status question |
 
-3. Test again before you claim. If the bug is gone, say so with the time; do not insist on an old screenshot.
+3. Test again before you claim; for an engine finding the operator's `raven-active verify` gives a dated answer. If the bug is gone, say so with the time; do not insist on an old screenshot.
 4. Write at most about 120 words: the answer, the proof, the next thing needed from them. One topic per message. Example: "Thanks for checking. The request returns 403 when `X-Org` is sent, as the web client does. Without that header (step 3, line 4) it still returns invoice 1001 of account A. Fresh exchange from 10:42 UTC attached."
 5. For a rating question use `reportkit.tracker_draft` with kind `severity` or `reassessment`, give two to four technical points, and edit what it returns.
 6. Escalate through the platform's mediation only after a complete technical answer went unanswered or unaddressed, and as the operator's decision. Describe facts and dates, not motives.

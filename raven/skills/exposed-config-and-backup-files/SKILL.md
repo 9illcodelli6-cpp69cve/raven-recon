@@ -34,7 +34,7 @@ Find files that were meant to stay on the server: `.env`, settings with connecti
 | Public build settings (`VITE_`, `NEXT_PUBLIC_`, `REACT_APP_`) | meant for browsers, informational |
 | `.env.example` with empty values | not a finding |
 | 200 with the home page for every name | soft 404, ignore |
-| 403 for `.env` and 404 for `.envrvn` | the file exists, protected |
+| 403 for `.env` and 404 for `.envrvn` | a rule refuses that name, whether or not the file exists; not a finding |
 
 ## Evidence to keep
 - URL, status, type, length and the list of names with values replaced by `<redacted>`; `reportkit.export_redact_text` helps.

@@ -24,7 +24,7 @@ Assume that a code has leaked through a log, a referrer or a loose redirect. Whi
 |---|---|
 | same code a second time | `invalid_grant`, and the first access token is ideally revoked (RFC 6749, 4.1.2) |
 | code after 10 minutes | `invalid_grant` |
-| `redirect_uri` left out or different | `invalid_grant`, when it was in the authorization request |
+| `redirect_uri` left out or different | `invalid_grant`, when it was in the authorization request; servers on the OAuth 2.1 draft may ignore it when PKCE is enforced, which is no finding |
 | `code_verifier` left out | error, when a challenge was sent |
 | `code_verifier` wrong | error |
 | `client_id` of another public client | `invalid_grant` |

@@ -26,7 +26,7 @@ grep -rnE "torch\.load|pickle\.loads?|joblib\.load|dill|cloudpickle|np\.load\(.*
 3. A name that a user supplies ("bring your own model", fine-tune import, adapter upload) combined with an executing format is the top candidate. Confirm in the sandbox with a harmless file and the library version from the lock file.
 4. Check pinning. `from_pretrained("org/name")` without `revision=<commit hash>` follows whatever the owner pushes next. Worse is an organisation name that was renamed or removed, as somebody else may claim it.
 5. Who can write? Look in CI, Terraform and Dockerfiles for the bucket, registry or volume that holds weights. A training job with pull-request input and write access to the production bucket is a full chain.
-6. Files beside the weights: custom `modeling_*.py`, tokenizer code, `requirements.txt` in the model folder, GGUF metadata with a Jinja chat template. The last one led to code execution in llama-cpp-python (CVE-2024-34359).
+6. Files beside the weights: custom `modeling_*.py`, tokenizer code, `requirements.txt` in the model folder, GGUF metadata with a Jinja chat template. The last one led to code execution in llama-cpp-python 0.2.30 to 0.2.71 (CVE-2024-34359).
 7. Run `analyzers.dependency_manifest_analyze` on the manifests and check AI libraries in `search_trusted`. Agent plugins and MCP servers started with `npx -y name` or `uvx name` are unpinned dependencies as well.
 
 ## Loader table
@@ -35,7 +35,7 @@ grep -rnE "torch\.load|pickle\.loads?|joblib\.load|dill|cloudpickle|np\.load\(.*
 | `pickle`, `joblib`, `dill` | yes | always |
 | `torch.load` | depends | `weights_only=True` is the default from 2.6; versions before 2.6.0 are affected by CVE-2025-32434 even with it |
 | `trust_remote_code=True` | yes | runs Python from the model repository |
-| Keras `load_model` | depends | Lambda layers; `safe_mode=False` allows them |
+| Keras `load_model` | depends | Lambda layers; `safe_mode=False` allows them, and Keras 3.0.0 to 3.11.2 ignored the setting for `.h5` files (CVE-2025-9905) |
 | `numpy.load` | only with `allow_pickle=True` | |
 | safetensors | no | the safe choice, if nothing falls back to `.bin` |
 

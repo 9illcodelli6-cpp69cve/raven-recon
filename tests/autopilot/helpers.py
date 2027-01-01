@@ -1,5 +1,6 @@
 """A loopback application with a front page, robots.txt and a few planted flaws, and a guarded session to it."""
 import contextlib
+import threading
 
 from raven.active.http import Client
 from raven.active.session import Session
@@ -37,3 +38,28 @@ def guarded(lab, the_rules, **session_kw):
         yield guard, Session(client, scope, allow_risk=the_rules.allow, allow_private=True, **session_kw)
     finally:
         lab.close()
+
+
+class NoWait(threading.Event):
+    """A stop event that never sleeps: the client's pacing costs no time."""
+
+    def wait(self, timeout=None):
+        return self.is_set()
+
+
+def hunt(lab, the_rules, ask=None, *, targets=("/",), seeds=(), before=None, options=None, clock=None, **session_kw):
+    """``(result dict, guard, Hunt)`` of one run without pacing: Auto when ``ask`` is None. ``before(guard, session)``
+    may change things first. The lab stays readable (``lab.hits``) and is closed."""
+    from raven.autopilot.hunt import Hunt, Options
+    with guarded(lab, the_rules, **session_kw) as (guard, session):
+        session.client.stop = NoWait()
+        if clock:
+            guard._clock = clock
+        if ask is None:
+            guard.auto()
+        if before:
+            before(guard, session)
+        options = Options(**{"browser": False, "oob_wait": 0.0, **(options or {})})
+        run = Hunt(session, guard, ask or (lambda step: "no"), options)
+        out = run.run([lab.url(t) if t.startswith("/") else t for t in targets], seeds).to_dict()
+        return out, guard, run

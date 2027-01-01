@@ -13,7 +13,7 @@ ops: analyzers.dependency_manifest_parse, analyzers.secrets, analyzers.sourcemap
 Users install the archive, reviewers read the repository. Anything that is in one and not in the other deserves a look: secrets packed by accident, generated code nobody reviewed, hooks that run at install time, and the door through which releases are made.
 
 ## Boundaries
-- Get archives with `npm pack NAME@VERSION` or `pip download --no-deps --no-binary :none:`, done by the operator. Avoid `install`, which may execute the package.
+- Get archives with `npm pack NAME@VERSION` or `pip download --no-deps --only-binary :all: NAME==VERSION`, done by the operator. Fetch a Python source archive by its PyPI file link instead: `pip download` runs its build code to read the metadata. Avoid `install` for the same reason.
 - Maintainers are people. Their accounts, mail domains and other projects are not yours to test; an expired mail domain is reported, not bought.
 - If a release looks malicious, tell the operator at once and do not run or pass on the archive.
 

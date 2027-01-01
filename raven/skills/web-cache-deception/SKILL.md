@@ -4,7 +4,7 @@ description: Load when logged-in pages sit behind a cache that stores by extensi
 pack: server
 mode: auto
 when: has:cache+has:session, has:cdn+has:session, has:cache+has:login, has:cdn+path:*account*, has:cdn+path:*profile*
-cwe: CWE-524, CWE-525
+cwe: CWE-524, CWE-436
 checks: cache.deception
 ops: analyzers.cache_deception_review, analyzers.cache_analysis_path_variants
 ---
@@ -33,7 +33,7 @@ Make the cache believe a personal page is a static file. A victim who follows a 
 |---|---|---|
 | private page, `MISS` | private lines, `HIT` | proven |
 | private page, `DYNAMIC` or `BYPASS` | login page | not stored |
-| private page | `HIT`, content type refused or 4xx | a type check such as Cloudflare's Cache Deception Armor works |
+| private page as `text/html`, never a `HIT`, although real `.css` files are stored | login page | a type check such as Cloudflare's Cache Deception Armor works |
 | public shell, data loaded by script | shell | nothing private here; test the API URL |
 
 ## Evidence to keep

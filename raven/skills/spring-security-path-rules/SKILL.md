@@ -39,9 +39,9 @@ The filter chain decides on a request with one matcher, the dispatcher picks the
 
 | Release | Issue |
 |---|---|
-| Security before 5.5.7, 5.6.4 | CVE-2022-22978, regular-expression matchers with `.` and a line break in the path |
-| WebFlux before 5.7.13, 5.8.15, 6.2.7, 6.3.4 | CVE-2024-38821, protected static resources |
-| Security 7.0.0 to 7.0.4 | CVE-2026-22753, `securityMatchers` ignores the configured servlet path, the whole chain is skipped |
+| Security before 5.4.11, 5.5.7, 5.6.4 | CVE-2022-22978, regular-expression matchers with `.` and a line break in the path |
+| WebFlux before 5.7.13, 5.8.15, 6.0.13, 6.1.11, 6.2.7, 6.3.4 | CVE-2024-38821, protected static resources |
+| Security 7.0.0 to 7.0.4 | CVE-2026-22753, `securityMatchers(String)` ignores a servlet path set through a `PathPatternRequestMatcher.Builder` bean, the whole chain is skipped |
 | Boot before 3.5.18, 4.0.10, 4.1.3 | CVE-2026-59414, `EndpointRequest` and `PathRequest` miss a final slash |
 
 7. The last row is quick to check: compare `/actuator/env` and `/actuator/env/` anonymously.

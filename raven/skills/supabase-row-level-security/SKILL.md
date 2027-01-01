@@ -5,6 +5,7 @@ pack: stack
 mode: guided
 when: tech:supabase, path:*/rest/v1/*, header:x-supabase-api-version
 cwe: CWE-862, CWE-863, CWE-639
+checks: storage.public
 tools: jsrecon
 ops: analyzers.jwt_inspect_decode, analyzers.cloud_assets_find, analyzers.js_endpoints_extract, analyzers.json_diff_classify_access
 ---
@@ -21,7 +22,7 @@ In a Supabase application the browser talks to the database API itself. The publ
 ## Workflow
 1. Take project address and key from the bundle with `jsrecon`. Classify the key: a JWT whose `role` is `anon`, or the prefix `sb_publishable_`, is normal.
 2. Collect names from the code: `.from('...')`, `.rpc('...')`, `.storage.from('...')`, `functions.invoke('...')`. The old shortcut of reading the specification at `/rest/v1/` with the public key was closed on hosted projects in 2026 (`Access to schema is forbidden`) but may still work on self-hosted ones.
-3. Ask each table as anonymous, then as your own signed-in user. Send `apikey` and `Authorization: Bearer`, `?select=*&limit=1`, and `Prefer: count=exact`; `Content-Range: 0-0/5123` gives the size.
+3. Ask each table as anonymous, then as your own signed-in user. The check `storage.public` covers the anonymous half for up to three tables named in the page; the signed-in half is never automatic. Send `apikey` and `Authorization: Bearer`, `?select=*&limit=1`, and `Prefer: count=exact`; `Content-Range: 0-0/5123` gives the size.
 
 | Answer | Meaning |
 |---|---|

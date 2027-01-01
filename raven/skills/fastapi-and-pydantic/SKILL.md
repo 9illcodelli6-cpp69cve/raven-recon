@@ -34,7 +34,7 @@ FastAPI writes its own specification and enforces access through `Depends(...)` 
 5. Write models: unknown keys are ignored by default, so a silent 200 proves nothing. Look for schemas where the update model contains `is_superuser`, `owner_id` or `role`, common when one model serves both directions. Write to your own object and read back.
 6. Coercion in lax mode turns `"1"`, `"true"`, `"on"` into booleans and `"5"` into an integer. Useful where a proxy or a signature check reads the raw value and the application reads the converted one.
 7. Middleware that decides on `request.url.path`: with Starlette up to 1.0.0 the value is rebuilt from `Host`, while routing uses the real path (CVE-2026-48710). One request with `Host: <real-host>/public?x=` to a protected path shows it, if the front proxy passes such a header. Fixed in 1.0.1.
-8. `HTTPEndpoint` classes registered without `methods=` accept unusual verbs up to Starlette 1.0.1 (CVE-2026-48817). Worth testing only when source is at hand.
+8. `HTTPEndpoint` classes registered without `methods=` accept any verb up to Starlette 1.0.1, and the lower-cased verb picks a method of the class, internal helpers included (CVE-2026-48817, fixed in 1.1.0). Worth testing only when source is at hand.
 9. Give `sqli.error` the sort, filter and search parameters; `text(f"...")` is the usual culprit in SQLAlchemy code.
 
 ## Evidence to keep

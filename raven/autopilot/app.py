@@ -15,19 +15,24 @@ import time
 import uuid
 from dataclasses import replace
 from typing import Any, Dict, Optional
+from urllib.parse import urljoin, urlsplit
 
 from ..active import app as active
-from ..active.http import Req, Resp, StopScan
+from ..active.http import _SECRET_NAME, Req, Resp, StopScan, is_credential
 from ..active.session import Session
+from ..security.redaction import redact
 from .guard import AUTO, MANUAL, MODES, Audit, Guard
 from .hunt import Hunt, Options, Step
-from .rules import DEFAULT_MINUTES, DEFAULT_REQUESTS, MAX_MINUTES, Rules, with_policy
+from .rules import DEFAULT_MINUTES, DEFAULT_RATE, DEFAULT_REQUESTS, MAX_MINUTES, MAX_RATE, MAX_REQUESTS, Rules, with_policy
 
 ASK_TIMEOUT = 1800
 _MODE_KEYS = {"mode", "reviewed", "policy", "rate", "max_requests", "max_minutes", "intrusive", "deny_paths", "headers",
               "window", "respect_robots", "exclude"}
 _START_KEYS = {"urls", "import_text", "import_format", "headers", "identities", "session_all_hosts", "max_pages", "rounds",
                "subdomains", "sweep", "browser"}
+# What the agent may set on a request without a question. Others can write (method override), carry a credential
+# it found, or poison a cache.
+_AGENT_HEADERS = active._PLAIN_HEADERS | {"range", "if-none-match", "if-modified-since"}
 
 _LOCK = threading.RLock()
 _GUARDS: Dict[str, Guard] = {}
@@ -37,17 +42,35 @@ _RUNS: Dict[str, "_Run"] = {}                       # workspace key -> its newes
 class _Run:
     """The live side of one hunt: what it waits for and what it did so far."""
 
-    def __init__(self, guard: Guard):
-        self.guard, self.job_id, self.pending = guard, "", None
+    def __init__(self, guard: Guard, bounds: tuple = ()):
+        self.guard, self.bounds, self.job_id, self.pending = guard, bounds, "", None
+        self.alone = False                          # Auto, not the operator, let the waiting step through
         self._event, self._answer = threading.Event(), ""
         self._lock = threading.Lock()
-        self.hunt: Optional[Hunt] = None
+        self.hunt: Optional[Hunt] = None            # only while it runs: it holds the session headers
+        self.mask: Optional[active._Mask] = None
+        self._steps: list = []
+
+    def steps(self) -> list:
+        hunt, mask = self.hunt, self.mask
+        return mask.obj(list(hunt.result.steps)[-200:]) if hunt and mask else self._steps
+
+    def ended(self) -> None:
+        self._steps = self.steps()
+        self.hunt = self.mask = None
+
+    def turn(self, host: str, stop: threading.Event) -> None:
+        """Just before each request: one pace for the hunt and the agents, and no request after Auto ended."""
+        self.guard.pace(host, stop)
+        if (self.alone or self.guard._alone) and not self.guard.is_auto():
+            raise StopScan(self.guard.reason)
 
     def ask(self, cancelled: threading.Event):
         def ask(step: Step) -> str:
+            self.alone = False
             with self._lock:
-                self._event, self._answer = threading.Event(), ""
-                event = self._event
+                event = self._event = threading.Event()
+                self._answer = ""
                 self.pending = {"id": uuid.uuid4().hex[:10], "since": int(time.time() * 1000), **{
                     k: v for k, v in step.to_dict().items() if k != "id"}, "step": step.id}
             end = time.monotonic() + ASK_TIMEOUT
@@ -56,8 +79,11 @@ class _Run:
                     if cancelled.is_set():
                         return "stop"
                     if self.guard.is_auto():          # the operator switched to Auto while this step waited
-                        verdict, _ = self.guard.judge(risk=step.risk, urls=step.urls, checks=step.checks, tags=step.tags)
-                        return "yes" if verdict == "allow" else "no"
+                        with self._lock:
+                            if event.is_set():
+                                break
+                            self.alone = True
+                        return "yes"                  # the hunt judges the step again under Auto's own limits
                     if time.monotonic() > end:
                         return "stop"
                 return self._answer
@@ -70,7 +96,7 @@ class _Run:
         with self._lock:
             if not self.pending or self.pending["id"] != action_id:
                 return False
-            self._answer = answer
+            self._answer, self.pending = answer, None       # one answer per question
             self._event.set()
             return True
 
@@ -80,63 +106,89 @@ def _server():
     return server
 
 
-def _valid(key: str, include: tuple, exclude: tuple, ports: tuple):
-    """What ends Auto from outside the guard."""
+def _bounds(context) -> tuple:
+    scope = context.scope
+    return tuple(scope.include), tuple(scope.exclude), tuple(scope.ports), context.allow_private
+
+
+def _bind(guard: Guard, context) -> Guard:
+    """Tie a permission to this workspace, as it is open now, and to its scope: what ends Auto from outside.
+    The store and the stop event are new after each opening and each Stop, so a quick there-and-back shows too."""
+    key, bounds, store, stop = context.workspace_key, _bounds(context), context.store, context.stop_generation
+
     def check() -> str:
         srv = _server()
-        if srv.SCHEDULER.stopped.is_set():
+        if srv.SCHEDULER.stopped.is_set() or stop is not None and stop.is_set():
             return "Emergency Stop"
         now = srv._capture_context()
         if now.workspace_key != key:
             return "another workspace was opened"
-        if (tuple(now.scope.include), tuple(now.scope.exclude), tuple(now.scope.ports)) != (include, exclude, ports):
+        if _bounds(now) != bounds:
             return "the scope changed"
-        return ""
-    return check
+        return "" if now.store is store else "the workspace was opened again"
+    guard.bounds, guard.valid = bounds, check
+    return guard
+
+
+def _audit(context) -> Optional[Audit]:
+    if context.store is None:
+        return None
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
+    return Audit(context.store.workspace / "autopilot" / f"audit-{stamp}-{uuid.uuid4().hex[:6]}.jsonl")
+
+
+def _number(payload: dict, name: str, default, whole: bool = True):
+    value = payload.get(name)
+    if value is None:
+        return default
+    if isinstance(value, str):
+        raise ValueError(f"{name} must be a number")
+    return (active._positive_integer if whole else active._positive_number)(value, name)
 
 
 def _guard_for(context, payload: Optional[dict] = None) -> Guard:
     payload = payload or {}
-    srv = _server()
     scope = context.scope
-    ceiling = srv.SCHEDULER.default_rate
-    limits = active._limits(context)
-    exclude = payload.get("exclude") or []
-    if not isinstance(exclude, list) or not all(isinstance(v, str) for v in exclude):
-        raise ValueError("exclude must be a list of host names")
+    headers = active._headers(payload.get("headers"), "headers")
+    if any(map(is_credential, headers)):
+        raise ValueError("headers: only what identifies you to the program; give session headers to the hunt")
+    window = payload.get("window") or None
+    if window is not None and not isinstance(window, str):
+        raise ValueError('window must look like "08:00-18:00" (UTC)')
     rules = Rules(
-        include=tuple(scope.include), exclude=(*scope.exclude, *exclude), ports=tuple(scope.ports),
-        rate=min(float(payload.get("rate") or 3.0), ceiling, 20.0),
-        max_requests=min(payload.get("max_requests") or DEFAULT_REQUESTS, limits["max_budget"]),
-        max_minutes=payload.get("max_minutes") or DEFAULT_MINUTES,
-        reviewed=payload.get("reviewed") is True,
-        allow=("safe", "intrusive") if payload.get("intrusive") is True else ("safe",),
+        include=tuple(scope.include), exclude=(*scope.exclude, *active._strings(payload, "exclude", 500, 300)), ports=tuple(scope.ports),
+        rate=min(_number(payload, "rate", DEFAULT_RATE, whole=False), _server().SCHEDULER.default_rate, MAX_RATE),
+        max_requests=min(_number(payload, "max_requests", DEFAULT_REQUESTS), active._limits(context)["max_budget"], MAX_REQUESTS),
+        max_minutes=_number(payload, "max_minutes", DEFAULT_MINUTES),
+        reviewed=active._bool(payload, "reviewed"),
+        allow=("safe", "intrusive") if active._bool(payload, "intrusive") else ("safe",),
         deny_paths=tuple(active._strings(payload, "deny_paths", 500, 500)),
-        headers=tuple((payload.get("headers") or {}).items()) if isinstance(payload.get("headers") or {}, dict) else (("", ""),),
-        window=payload.get("window") or None, respect_robots=payload.get("respect_robots", True))
-    policy = payload.get("policy") or ""
-    if not isinstance(policy, str) or len(policy) > 2_000_000:
-        raise ValueError("policy must be text")
+        headers=tuple(headers.items()), window=window, respect_robots=active._bool(payload, "respect_robots", True))
+    policy = active._text(payload, "policy", 2_000_000)
     if policy.strip():
         rules = with_policy(rules, policy)
-    guard = Guard(rules)
-    guard.valid = _valid(context.workspace_key, tuple(scope.include), tuple(scope.exclude), tuple(scope.ports))
-    return guard
+    return _bind(Guard(rules), context)
 
 
 def current(context=None) -> Guard:
-    """The guard of the open workspace; a fresh Manual one when there is none or its scope is out of date."""
+    """The guard of the open workspace; a Manual one when there is none or its permission no longer holds."""
     context = context or _server()._request_context()
     with _LOCK:
         guard = _GUARDS.get(context.workspace_key)
-        if guard is not None:
-            why = guard.valid()
-            if not why:
-                return guard
+        why = guard.valid() if guard is not None else ""
+        if guard is not None and not why:
+            return guard
+        if guard is None:
+            fresh = _guard_for(context)
+        else:
             guard.manual(why)
-        fresh = _GUARDS[context.workspace_key] = _guard_for(context)
-        if guard is not None:
-            fresh.reason = guard.reason
+            if guard.bounds == _bounds(context):        # its limits, record and paused hosts stay
+                return _bind(guard, context)
+            scope, mine = context.scope, [e for e in guard.rules.exclude if e not in guard.bounds[1]]
+            fresh = _bind(Guard(replace(guard.rules, include=tuple(scope.include), ports=tuple(scope.ports),
+                                        exclude=(*scope.exclude, *mine), reviewed=False)), context)
+            fresh.reason = why
+        _GUARDS[context.workspace_key] = fresh
         return fresh
 
 
@@ -147,103 +199,130 @@ def agent_guard() -> Optional[Guard]:
 
 
 def set_mode(payload: Any) -> dict:
+    """Manual always takes effect, also when the limits sent with it are then refused."""
     active._strict(payload, _MODE_KEYS | {"preview"})
-    context = _server()._request_context()
-    if context.configuration_error or context.store is None:
-        raise ValueError(context.configuration_error or "no workspace is open")
-    mode = payload.get("mode")
+    mode, preview = payload.get("mode"), active._bool(payload, "preview")
     if mode not in MODES:
         raise ValueError("mode must be manual or auto")
+    context = _server()._request_context()
+    if preview:
+        rules = _guard_for(context, payload).rules
+        return {"preview": True, "blockers": rules.auto_blockers(), "rules": rules.to_dict()}
     with _LOCK:
         running = _RUNS.get(context.workspace_key)
         busy = running is not None and _live(running)
+        old = current(context)
         if mode == MANUAL:
-            guard = running.guard if busy else current(context)
-            guard.manual()
+            old.manual()
+            if busy:
+                running.guard.manual()
+        elif context.configuration_error or context.store is None:
+            raise ValueError(context.configuration_error or "no workspace is open")
+        if mode == MANUAL and not set(payload) - {"mode", "preview"}:
             return status()
-        if payload.get("preview") is True:
-            guard = _guard_for(context, payload)
-            return {"preview": True, "blockers": guard.rules.auto_blockers(), "rules": guard.rules.to_dict()}
         guard = _guard_for(context, payload)
         why = guard.valid()
-        if why:
+        if why and mode == AUTO:
             raise ValueError(why)
         if busy:
             # A running hunt keeps its limits: it may go on alone only under rules that are the same.
-            if guard.rules.fingerprint() != running.guard.rules.fingerprint():
-                old = replace(running.guard.rules, reviewed=guard.rules.reviewed)
-                if old.fingerprint() != guard.rules.fingerprint():
-                    raise ValueError("a hunt is running with other limits: stop it first, or keep its limits")
+            if replace(running.guard.rules, reviewed=guard.rules.reviewed).fingerprint() != guard.rules.fingerprint():
+                raise ValueError("a hunt is running with other limits: stop it first, or keep its limits")
+            if mode == AUTO:
+                why = running.guard.valid()
+                if why:
+                    raise ValueError(f"{why} since this hunt began: stop it first")
                 running.guard.rules = guard.rules
             guard = running.guard
-        else:
-            guard.audit = Audit(context.store.workspace / "autopilot" / f"audit-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{uuid.uuid4().hex[:6]}.jsonl")
-        guard.auto()
+        elif mode == AUTO:
+            guard.audit = _audit(context)
+        if mode == AUTO:
+            guard.auto()
+        elif not busy:
+            guard.reason = old.reason
+        if old is not guard:
+            old.manual("the rules were set again")     # also ends a scan that still runs under them
         _GUARDS[context.workspace_key] = guard
     return status()
 
 
 def _live(run: _Run) -> bool:
     job = _server().SCHEDULER.get(run.job_id)
-    return bool(job) and job["state"] not in ("DONE", "FAILED", "CANCELLED")
+    if job and job["state"] not in ("DONE", "FAILED", "CANCELLED"):
+        return True
+    run.hunt = run.mask = None                  # a job cancelled in the queue never reached ended()
+    return False
 
 
 def start(payload: Any) -> dict:
     """Start a hunt in the mode the switch is in."""
     active._strict(payload, _START_KEYS)
-    context = _server()._request_context()
-    with _LOCK:
-        run = _RUNS.get(context.workspace_key)
-        if run is not None and _live(run):
-            raise ValueError("a hunt is already running in this workspace")
-        guard = current(context)
-        if not guard.is_auto():
-            # One guard is one run's record: Manual starts a fresh one with the same rules.
-            valid, guard = guard.valid, Guard(guard.rules, audit=Audit(
-                context.store.workspace / "autopilot" / f"audit-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{uuid.uuid4().hex[:6]}.jsonl")
-                if context.store is not None else None)
-            guard.valid = valid
-            _GUARDS[context.workspace_key] = guard
-        rules = guard.rules
-        limits = active._limits(context)
-        job_args = {k: payload[k] for k in ("headers", "identities", "session_all_hosts") if k in payload}
-        job_args |= {"rate": min(rules.rate, limits["max_rate"]), "budget": min(rules.max_requests, limits["max_budget"]),
-                     "allow": [r for r in rules.allow if r != "safe"], "confirm_intrusive": True}
-        plan = active._common("hunt", job_args)
-        urls = active._strings(payload, "urls", active.MAX_URLS, 8192)
-        text = active._text(payload, "import_text", active.MAX_IMPORT_CHARS)
-        seeds = []
-        if text.strip():
-            fmt = payload.get("import_format") or "auto"
-            if fmt not in active.seeds.FORMATS:
-                raise ValueError("import_format must be one of " + ", ".join(active.seeds.FORMATS))
-            try:
-                seeds = active.seeds.parse(text, fmt)[:active.MAX_SEEDS]
-            except Exception as exc:
-                raise ValueError(f"the import could not be read: {type(exc).__name__}") from None
-        for url in urls:
-            why = guard.refuses(url if "://" in url else f"https://{url}/")
-            if why:
-                raise ValueError(f"{url[:200]}: {why}")
-        plan.seeds = [Req(u if "://" in u else f"https://{u}/") for u in urls] + seeds
-        named = {k.lower() for k in plan.headers}
-        plan.headers = {**{k: v for k, v in rules.headers if k.lower() not in named}, **plan.headers}
-        plan.context = replace(plan.context, scope=guard.scope)
-        options = Options(max_pages=active._positive_integer(payload.get("max_pages") or 150, "max_pages"),
-                          max_rounds=active._positive_integer(payload.get("rounds") or 3, "rounds"),
-                          **{k: active._bool(payload, k, True) for k in ("subdomains", "sweep", "browser")})
-        run = _Run(guard)
+    srv = _server()
+    context = srv._request_context()
+    token = srv._REQUEST_CONTEXT.set(context)           # one workspace from here to the queue
+    try:
+        with _LOCK:
+            return _start(payload, context)
+    finally:
+        srv._REQUEST_CONTEXT.reset(token)
 
-        def work(plan, session: Session):
-            run.hunt = Hunt(session, guard, run.ask(session.client.stop), options)
+
+def _start(payload: dict, context) -> dict:
+    run = _RUNS.get(context.workspace_key)
+    if run is not None and _live(run):
+        raise ValueError("a hunt is already running in this workspace")
+    guard = current(context)
+    rules, limits = guard.rules, active._limits(context)
+    plan = active._common("hunt", {**{k: payload[k] for k in ("headers", "identities", "session_all_hosts") if k in payload},
+                                   "rate": min(rules.rate, limits["max_rate"]), "budget": min(rules.max_requests, limits["max_budget"]),
+                                   "allow": [r for r in rules.allow if r != "safe"], "confirm_intrusive": True})
+    urls = [u if "://" in u else f"https://{u}/" for u in active._strings(payload, "urls", active.MAX_URLS, 8192)]
+    text = active._text(payload, "import_text", active.MAX_IMPORT_CHARS)
+    fmt = payload.get("import_format") or "auto"
+    if fmt not in active.seeds.FORMATS:
+        raise ValueError("import_format must be one of " + ", ".join(active.seeds.FORMATS))
+    seeds = []
+    if text.strip():
+        try:
+            seeds = active.seeds.parse(text, fmt)[:active.MAX_SEEDS]
+        except Exception as exc:
+            raise ValueError(f"the import could not be read: {type(exc).__name__}") from None
+    for url in urls:
+        why = guard.refuses(url)
+        if why:
+            raise ValueError(f"{url[:200]}: {why}")
+    options = Options(max_pages=min(_number(payload, "max_pages", 150), 5000), max_rounds=_number(payload, "rounds", 3),
+                      **{k: active._bool(payload, k, True) for k in ("subdomains", "sweep", "browser")})
+    plan.seeds = [Req(u) for u in urls] + seeds
+    for name, value in (h for r in seeds for h in r.headers):
+        if _SECRET_NAME.search(name):
+            plan.mask.add(name, value)
+    marks = {k.lower() for k, _ in rules.headers}
+    plan.headers = {**{k: v for k, v in plan.headers.items() if k.lower() not in marks}, **dict(rules.headers)}
+    if not guard.is_auto():
+        # One guard is one run's record: Manual starts a fresh one with the same rules.
+        reason, guard = guard.reason, _bind(Guard(rules, audit=_audit(context)), context)
+        guard.reason = reason
+    why = guard.valid()
+    if why:
+        raise ValueError(why)
+    run = _Run(guard, _bounds(context))
+    run.mask = plan.mask
+    plan.context, plan.keep, plan.turn, plan.marks = replace(plan.context, scope=guard.scope), rules.scope, run.turn, rules.headers
+
+    def work(plan, session: Session):
+        run.hunt = Hunt(session, guard, run.ask(session.client.stop), options)
+        try:
             result = run.hunt.run(urls, seeds).to_dict()
-            capsules = result.pop("capsules")
-            result["guard"] = guard.snapshot()
-            result["data"] = {"capsules": capsules}
-            return result, (), ()
-        out = active._submit(plan, work)
-        run.job_id = out["job_id"]
-        _RUNS[context.workspace_key] = run
+        finally:
+            run.ended()
+        capsules = result.pop("capsules")
+        result["guard"] = guard.snapshot()
+        result["data"] = {"capsules": capsules}
+        return result, (), ()
+    out = active._submit(plan, work)
+    run.job_id = out["job_id"]
+    _GUARDS[context.workspace_key], _RUNS[context.workspace_key] = guard, run
     return {"job_id": run.job_id, "state": out["state"], "mode": AUTO if guard.is_auto() else MANUAL}
 
 
@@ -252,8 +331,11 @@ def decide(payload: Any) -> bool:
     answer, action = payload.get("answer"), payload.get("action_id")
     if answer not in ("yes", "no", "stop") or not isinstance(action, str):
         raise ValueError("answer must be yes, no or stop, with the action_id you were shown")
+    context = _server()._request_context()
     with _LOCK:
-        run = _RUNS.get(_server()._request_context().workspace_key)
+        run = _RUNS.get(context.workspace_key)
+    if run and answer == "yes" and run.bounds != _bounds(context):
+        raise ValueError("the scope changed since this hunt began: stop it and start a new one")
     return bool(run and run.decide(action, answer))
 
 
@@ -270,71 +352,117 @@ def resume_host(payload: Any) -> dict:
     return status()
 
 
+def _small(value, items: int = 100, depth: int = 0):
+    """Bounded for a page that polls. The whole result of a hunt is at /api/v7/active/jobs/<id>."""
+    if isinstance(value, str):
+        return value if len(value) <= 1000 else value[:1000] + "..."
+    if depth > 8:
+        return "..."
+    if isinstance(value, dict):
+        return {str(k)[:200]: _small(v, items if depth == 0 else 20, depth + 1) for k, v in list(value.items())[:100]}
+    if isinstance(value, (list, tuple)):
+        return [_small(v, 20, depth + 1) for v in value[:items]]
+    return value
+
+
 def status() -> dict:
     """The switch, the rules behind it and the hunt, for the page to draw."""
     context = _server()._request_context()
     with _LOCK:
         run = _RUNS.get(context.workspace_key)
-    guard = run.guard if run is not None and _live(run) else current(context)
-    out = {**guard.snapshot(), "log": [dict(r) for r in list(guard.audit.recent)[-40:]], "held_items": guard.held[-50:],
+        guard = run.guard if run is not None and _live(run) else current(context)
+    with guard.audit._lock:
+        log = list(guard.audit.recent)[-40:]
+    out = {**guard.snapshot(), "log": _small(log), "held_items": _small(guard.held[-50:]),
            "max_minutes_allowed": MAX_MINUTES, "run": None}
+    out["rules"] = _small(out["rules"], 500)
     if run is not None and run.job_id:
-        job = active.get_job(run.job_id) or {}
-        steps = list(run.hunt.result.steps) if run.hunt else []
-        out["run"] = {"job_id": run.job_id, "state": job.get("state"), "requests": job.get("requests", 0), "pending": run.pending,
-                      "steps": steps[-200:], "error": job.get("error"), "result": job.get("result")}
+        job, mask, pending = active.get_job(run.job_id) or {}, run.mask, run.pending
+        result = job.get("result")
+        if result is not None:                       # its steps are in "steps", its guard is this status
+            result = _small({k: v for k, v in result.items() if k not in ("steps", "guard", "data")})
+        out["run"] = {"job_id": run.job_id, "state": job.get("state"), "requests": job.get("requests", 0),
+                      "pending": _small(mask.obj(pending) if mask and pending else pending),
+                      "steps": _small(run.steps(), 200), "error": job.get("error"), "result": result}
     return out
 
 
 # ── the AI agent's tool calls ────────────────────────────────────────────────
 
 def agent_judge(guard: Guard, name: str, inp: dict, plan=None, send=None, offline_shell: bool = True) -> tuple:
-    """``(verdict, reason)`` for a tool call of the agent while Auto is on."""
+    """``(verdict, reason)`` for a tool call of the agent while Auto is on. Only what would be allowed anyway
+    reads the target's robots.txt, and is then judged again."""
+    if name in ("http_request", "active_scan", "start_hunt") and guard.requests >= guard.rules.max_requests:
+        return "hold", f"request budget reached ({guard.rules.max_requests})"
     if name == "http_request":
         url, method = str(inp.get("url") or ""), str(inp.get("method") or "GET")
-        _learn(guard, [url], send)
-        verdict, reason = guard.judge(method=method, urls=[url], risk="safe")
-        if verdict == "allow" and inp.get("body"):
+        verdict, reason = guard.judge(method=method, urls=[url])
+        if verdict != "allow":
+            return verdict, reason
+        if inp.get("body"):
             return "hold", "a request with a body: yours to approve"
-        return verdict, reason
+        headers = inp.get("headers") if isinstance(inp.get("headers"), dict) else {}
+        odd = sorted({str(k).strip().lower() for k in headers} - _AGENT_HEADERS)
+        if odd:
+            return "hold", f"it sets the header {odd[0][:80]}: yours to approve"
+        _learn(guard, [url], send)
+        return guard.judge(method=method, urls=[url])
     if name == "active_scan":
         from ..active import registry
-        checks = registry.load()
-        tags = {t for c in plan.checks if c in checks for t in checks[c].info.tags}
-        closed = {c for c in plan.checks if {c.lower(), *(t.lower() for t in checks[c].info.tags)} & set(guard.rules.deny_checks)} if plan else set()
-        plan.checks = [c for c in plan.checks if c not in closed]
+        checks, denied = registry.load(), set(guard.rules.deny_checks)
+        plan.checks = [c for c in plan.checks if not {c.lower(), *(t.lower() for t in checks[c].info.tags)} & denied]
         if not plan.checks:
             return "deny", "the program's rules close every check of this scan"
-        _learn(guard, [r.url for r in plan.seeds], send)
-        return guard.judge(urls=[r.url for r in plan.seeds], checks=plan.checks, tags=tags - set(guard.rules.deny_checks))
+        urls = [r.url for r in plan.seeds]
+        verdict, reason = guard.judge(urls=urls, checks=plan.checks)
+        if verdict != "allow":
+            return verdict, reason
+        _learn(guard, urls, send)
+        return guard.judge(urls=urls, checks=plan.checks)
     if name == "run_command":
         return ("allow", "offline sandbox") if offline_shell else ("hold", "this sandbox has network access: yours to approve")
     if name == "start_hunt":
-        return "allow", "the hunt keeps to the same rules"
+        return guard.judge()
     if name == "start_collection":
         return "hold", "use start_hunt instead: it reads robots.txt and keeps to the excluded paths"
     return "hold", "yours to approve"
 
 
 def _learn(guard: Guard, urls, send) -> None:
-    """Read robots.txt of each new origin before anything else is sent there."""
+    """Read robots.txt of each new origin before anything else is sent there, also behind redirects inside the scope."""
     from ..active.engine import origin_of
-    for base in dict.fromkeys(origin_of(u) for u in urls if not guard.refuses(u)):
-        if send is not None and not guard.knows_robots(base):
-            resp = agent_send(guard, Req(base + "robots.txt"), send)
-            guard.learn_robots(base, resp.status, resp.body, resp.ok or bool(resp.status))
+    from ..active.tools.crawl import dangerous
+    for base in dict.fromkeys(map(origin_of, urls)):
+        if guard.knows_robots(base):
+            continue
+        url = base + "robots.txt"
+        for _ in range(4):
+            resp = agent_send(guard, Req(url), send)
+            where = resp.header("location") if 300 <= resp.status < 400 else ""
+            url = urljoin(url, where) if where else ""
+            if not url or dangerous(url) or guard.refuses(url):
+                break
+        guard.learn_robots(base, resp.status, resp.body, resp.ok or bool(resp.status))
+
+
+def halting(send, halt):
+    """``send`` that sends nothing once the agent's run was cancelled: a slow pace can hold a request for a minute."""
+    def go(req: dict) -> dict:
+        why = halt() if halt is not None else None
+        if why:
+            raise StopScan(why)
+        return send(req)
+    return go
 
 
 def agent_send(guard: Guard, req: Req, send, stop: Optional[threading.Event] = None) -> Resp:
     """One request of the agent under the guard: counted, paced, recorded. Raises ``StopScan``."""
-    from urllib.parse import urlsplit
     host = (urlsplit(req.url).hostname or "").lower()
     why = guard.refuses(req.url)
     if why:
         return Resp(blocked=True, error=why)
-    for name, value in guard.rules.headers:
-        if not req.header(name):
-            req = req.with_header(name, value)
+    for name, value in guard.rules.headers:          # the program's identification wins over the agent's
+        req = req.with_header(name, value)
     guard.before(host)
     guard.pace(host, stop or threading.Event())
     if not guard.is_auto():
@@ -358,17 +486,22 @@ def guarded_sender(guard: Guard, send):
 
 
 def local_agent_switch(send):
-    """The Manual/Auto switch for RAVEN-Sec's agent: ``(tool, input) -> (verdict, reason, sender)``."""
-    def judge(name: str, inp: dict) -> tuple:
+    """The Manual/Auto switch for RAVEN-Sec's agent: ``(tool, input, halt) -> (verdict, reason, sender)``."""
+    def judge(name: str, inp: dict, halt=None) -> tuple:
+        from ..claude.tools import describe
         from ..sec_ai.agent import shell_network_enabled
         try:
             guard = agent_guard()
-            if guard is None:
-                return "ask", "", None
-            verdict, reason = agent_judge(guard, name, inp, send=send, offline_shell=not shell_network_enabled())
-            if verdict == "hold":
-                guard.hold(f"RAVEN-Sec: {inp.get('method', '')} {inp.get('url') or inp.get('command') or ''}"[:300], reason)
-            return verdict, reason, guarded_sender(guard, send) if verdict == "allow" and name == "http_request" else None
+        except Exception:                    # no guard, no Auto: the operator is asked
+            guard = None
+        if guard is None:
+            return "ask", "", None
+        go = halting(send, halt)
+        try:
+            verdict, reason = agent_judge(guard, name, inp, send=go, offline_shell=not shell_network_enabled())
         except Exception as exc:             # a limit was reached, or something broke: never run on a doubt
-            return "hold", f"{type(exc).__name__}: {exc}"[:300], None
+            verdict, reason = "hold", f"{type(exc).__name__}: {exc}"[:300]
+        if verdict == "hold":
+            guard.hold(redact(f"RAVEN-Sec: {describe(name, inp)}")[:300], reason)
+        return verdict, reason, guarded_sender(guard, go) if verdict == "allow" and name == "http_request" else None
     return judge

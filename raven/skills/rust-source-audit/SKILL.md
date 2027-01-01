@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:rust
 cwe: CWE-190, CWE-248, CWE-119, CWE-367
+tools: routes
 ---
 # Rust Source Audit
 
@@ -21,7 +22,7 @@ The compiler already rules out a class of bugs. This review spends its time wher
 3. Panics reachable from input: `unwrap`, `expect`, `[i]`, `&s[a..b]` on a non-character boundary, `copy_from_slice` with unequal length, division by zero, `Duration` subtraction, `RefCell::borrow_mut`, `todo!`. Ask what dies: one task, or the process.
 4. `unsafe` blocks. Write down the contract each block needs (length, alignment, validity, aliasing, lifetime) and find the safe public function that could break it. Hot spots: `from_raw_parts`, `set_len`, `transmute`, `get_unchecked`, `MaybeUninit::assume_init`, manual `impl Send` or `Sync`, FFI callbacks.
 5. Serde: missing `deny_unknown_fields` where signatures cover the text, `#[serde(default)]` on a security field, `flatten` absorbing extras, untagged enums that match an earlier variant than intended.
-6. Web layers. In axum, `.layer()` covers the routes that were added before it; a route appended afterwards has no auth. In actix-web, check the scope on which `wrap` sits. Extractors returning `Option<User>` accept anonymous callers.
+6. Web layers. `raven-active routes ./src` extracts axum, actix-web and Rocket handlers; check its unguarded ones against the order of calls. In axum, `.layer()` covers the routes that were added before it; a route appended afterwards has no auth. In actix-web, check the scope on which `wrap` sits. Extractors returning `Option<User>` accept anonymous callers.
 7. Async: a future dropped by `select!`, a timeout or a client disconnect stops at its last `.await`. Look for state changed before and settled after that point, like a debit without credit.
 8. Common with other languages: `Path::join` with an absolute argument replaces the base; `format!` inside `sqlx::query` or `diesel::sql_query`; `Command` arguments beginning with `-`.
 9. Nodes and chains: iteration over `HashMap`, floats, system time and locale in state transition code break determinism.

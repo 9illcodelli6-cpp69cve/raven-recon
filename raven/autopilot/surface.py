@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+from fnmatch import fnmatchcase
 from typing import Dict, Iterable, List
 from urllib.parse import parse_qsl, urlsplit
 
@@ -16,7 +17,7 @@ from ..active.engine import origin_of, request_key
 from ..active.http import Req, Resp, is_credential
 from ..claude import skill_schema as schema, skills
 
-MAX_REQUESTS, MAX_FACTS, MAX_BODY = 5000, 20_000, 300_000
+MAX_REQUESTS, MAX_FACTS, MAX_BODY = 5000, 2000, 300_000      # facts: per origin
 _WORD = re.compile(r"[^a-z0-9_.-]+")
 
 
@@ -61,7 +62,7 @@ _CTYPE_FACTS = (("json", ("has:json", "has:api")), ("xml", ("has:xml",)), ("html
                 ("event-stream", ("has:api",)))
 _BODY_FACTS = tuple((re.compile(rx, re.I), fact) for rx, fact in (
     (r"<input[^>]{0,300}type=[\"']?password", "has:login"), (r"<input[^>]{0,300}type=[\"']?file", "has:upload"),
-    (r"<form[\s>]", "has:form"), (r"<script[\s>]", "has:js"), (r"\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.", "has:jwt"),
+    (r"<form[\s>]", "has:form"), (r"<script[\s>]", "has:js"), (r"(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.", "has:jwt"),
     (r"new WebSocket\(|wss://", "has:websocket"), (r"sourceMappingURL=", "has:sourcemap"),
     (r"<div id=[\"'](?:root|app|__next|__nuxt)[\"']", "has:spa"), (r"\"openapi\"\s*:\s*\"3|\"swagger\"\s*:\s*\"2", "has:openapi"),
     (r"Traceback \(most recent|Exception in thread|stack trace|at [\w.$]+\([\w]+\.java:\d+\)|Warning: \w+\(\)", "has:error"),
@@ -86,8 +87,17 @@ class Surface:
             if key in self.requests or len(self.requests) >= MAX_REQUESTS:
                 return False
             self.requests[key] = req
-            self._facts[key] = self._request_facts(req)
+            self._facts.setdefault(key, set()).update(self._request_facts(req))
             return True
+
+    def forget(self, url: str) -> None:
+        """Take out what is at ``url``'s origin: it gave no usable answer."""
+        base = origin_of(url)
+        with self._lock:
+            for key in [k for k, r in self.requests.items() if origin_of(r.url) == base]:
+                del self.requests[key]
+                self._facts.pop(key, None)
+            self._origin.pop(base, None)
 
     def origin_fact(self, url: str, *facts: str) -> None:
         with self._lock:
@@ -127,7 +137,8 @@ class Surface:
         return out
 
     def observe(self, req: Req, resp: Resp) -> None:
-        """A client observer, used while recon (not attack probes) is running."""
+        """A client observer, used while recon (not attack probes) is running. It keeps facts only: which requests
+        are worth testing is for the crawler to say, it leaves out soft 404s, scripts and duplicates."""
         if not resp.ok:
             return
         origin, here = set(), set()
@@ -154,15 +165,9 @@ class Surface:
                               "has:graphql", "has:openapi", "has:sourcemap", "has:api"})
         key = request_key(req)
         with self._lock:
-            self._origin.setdefault(origin_of(req.url), set()).update(origin)
-            if key in self._facts:
-                self._facts[key].update(here)
-            else:
-                self._facts[key] = self._request_facts(req) | here       # seen, and testable if it is added later
-                if req.method == "GET" and len(self.requests) < MAX_REQUESTS and resp.status < 500 and resp.status != 404:
-                    self.requests[key] = req
-                elif len(self._facts) > 2 * MAX_REQUESTS:
-                    del self._facts[key]
+            self.origin_fact(req.url, *origin)
+            if key in self._facts or len(self._facts) < 2 * MAX_REQUESTS:
+                self._facts.setdefault(key, self._request_facts(req)).update(here)
 
     def technologies(self, rows: Iterable[dict]) -> None:
         """Results of the ``fingerprint`` tool."""
@@ -201,21 +206,30 @@ class Surface:
     def select(self) -> List[dict]:
         """Library skills that apply now: the skill's row plus ``because`` and ``keys`` (the requests it is about)."""
         rows = [r for r in skills.index() if r["pack"] != "core" and r["when"] and r["mode"] in ("auto", "guided")]
-        everything = self.facts()
+        everything, hits = sorted(self.facts()), {}
+
+        def having(term: str) -> list:
+            """The facts that make ``term`` true: looked up once, not for each of thousands of requests."""
+            if term not in hits:
+                hits[term] = [f for f in everything if f == term or any(c in term for c in "*?[") and fnmatchcase(f, term)]
+            return hits[term]
         out = []
         with self._lock:
+            origins = {key: origin_of(r.url) for key, r in self.requests.items()}
             for row in rows:
                 try:
-                    why = schema.matches(row["when"], everything)
-                    if not why:
-                        continue
-                    keys = []
-                    for key, req in self.requests.items():
-                        bag = self._facts.get(key, set()) | self._origin.get(origin_of(req.url), set()) | self.given
-                        if schema.matches(row["when"], bag):
-                            keys.append(key)
+                    groups = [g for g in schema.parse_when(row["when"]) if all(t == "always" or having(t) for t in g)]
                 except ValueError:
                     continue
+                if not groups:
+                    continue
+                why = [t if t == "always" else having(t)[0] for t in groups[0]]
+                wanted = [[set(having(t)) for t in g if t != "always"] for g in groups]
+                keys = []
+                for key, req in self.requests.items():
+                    bags = (self._facts.get(key, ()), self._origin.get(origins[key], ()), self.given)
+                    if any(all(any(not facts.isdisjoint(b) for b in bags) for facts in g) for g in wanted):
+                        keys.append(key)
                 if keys or "always" in why:
                     out.append({**row, "because": why, "keys": keys or list(self.requests)})
         return out

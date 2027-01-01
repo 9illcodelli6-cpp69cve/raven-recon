@@ -30,7 +30,7 @@ Turn a wildcard such as `*.example.com` into a list of names that exist, each wi
 | DNS answer | What it tells |
 |---|---|
 | NXDOMAIN | nothing at this name and nothing below it |
-| NOERROR without records | no address here, but names below it exist: keep the branch |
+| NOERROR without records | no address of that type: the name holds another record type (TXT, MX), or names below it exist. Ask for the other types and keep the branch |
 | SERVFAIL | often a delegation to a name server without the zone, see `dangling-dns-takeover` |
 | Private address (10/8, 172.16/12, 192.168/16) | internal naming leaks; a hint for naming patterns, rarely a finding |
 

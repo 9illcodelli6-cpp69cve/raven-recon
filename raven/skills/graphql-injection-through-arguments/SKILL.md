@@ -26,8 +26,8 @@ GraphQL validates types, not meaning. A `String` is still a string when it is pa
    An `Int`, `Boolean` or enum argument is a dead end unless the server coerces it loosely.
 2. Use variables for payloads, `{"query":"query($q:String){search(q:$q){id}}","variables":{"q":"raven'"}}`. Inline literals need GraphQL escaping on top of JSON escaping, and a syntax error from the GraphQL parser is easily mistaken for a database error.
 3. Save one working operation per candidate as a curl command or HAR, and ask the operator to run
-   `raven-active scan --import gql.har --scope api.example.com --check sqli.error --check sqli.boolean --check nosqli.operator`
-   The engine treats each variable as an insertion point.
+   `raven-active scan --import gql.har --scope api.example.com --check sqli.error --check sqli.boolean --check nosqli.operator --allow state-changing`
+   The engine treats each variable as an insertion point. It counts every POST as a write and skips it without that permission, so import queries only, no mutations.
 4. Sort arguments typed as `String` instead of an enum: send a valid column, an invalid one and `id,(select 1)`. Different errors show whether the name is checked against a list.
 5. JSON scalars: replace a string by `{"$ne": null}` or `{"contains": ""}`. For ORM filters, add a relation or a hidden field as explained in `sqli-json-and-orm-filters`.
 6. Read errors in `errors[].message` and `errors[].extensions`. The HTTP status stays 200, so compare bodies and not codes.

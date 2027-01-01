@@ -35,7 +35,7 @@ Custom precompiles join two worlds: EVM call semantics and native chain code. Ch
 
 **Standard precompiles**
 
-4. Failure semantics: `ecrecover` gives **empty** output for invalid input, so assembly reading its old output buffer sees stale memory. Curve precompiles fail the call and consume the gas. A call to a missing precompile succeeds with empty output: BLS12-381 (`0x0b` to `0x11`) exists since Pectra, P-256 at `0x100` only on chains that adopted it. Require the output length.
+4. Failure semantics: `ecrecover` gives **empty** output for invalid input, so assembly reading its old output buffer sees stale memory. Curve precompiles fail the call and consume the gas. A call to a missing precompile succeeds with empty output: BLS12-381 (`0x0b` to `0x11`) exists since Pectra, P-256 at `0x100` on mainnet since Fusaka (EIP-7951) and earlier on rollups that took RIP-7212; both give empty output for an invalid signature. Require the output length.
 5. Cost and warmth: addresses warm by default, repricing of modular exponentiation in later forks, hard-coded gas stipends.
 
 **Chain differences that break ported contracts**

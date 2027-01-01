@@ -4,7 +4,7 @@ description: Load when a shop runs WooCommerce, to test cart arithmetic, guest o
 pack: stack
 mode: guided
 when: tech:woocommerce, path:*/wc/store/*, param:wc-ajax
-cwe: CWE-639, CWE-840, CWE-862
+cwe: CWE-639, CWE-841, CWE-862
 tools: authz
 ---
 # WooCommerce Logic

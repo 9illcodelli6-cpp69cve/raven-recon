@@ -5,7 +5,7 @@ pack: client
 mode: guided
 when: has:js+has:oauth, has:spa, has:js+has:payment
 cwe: CWE-346, CWE-79, CWE-200
-tools: jsrecon
+tools: jsrecon, browser
 ops: analyzers.postmessage_review, analyzers.iframe_embed_review
 ---
 # postMessage Origin Checks
@@ -19,6 +19,7 @@ Messages between windows bypass the same-origin policy on purpose, so each side 
 
 ## Workflow
 1. Collect listeners: `addEventListener("message"`, `onmessage =`, jQuery `.on("message"`, and wrappers such as `postmate`, `penpal` or `zoid`. Run `toolkit_run("analyzers.postmessage_review")` on each script.
+   `raven-active browser --url https://app.example.com/ --mode render --scope app.example.com` lists the `message` listeners that are registered at run time and marks those without a visible origin check. It posts nothing itself.
 2. For each listener write down the origin test, the accepted message shape and the action taken for each type.
 3. For each `postMessage(data, target)` write down what `data` holds and whether `target` is `"*"` or computed from a parameter.
 4. Check whether an outsider can get a window handle: the page may be framed (no `frame-ancestors`), or opened with `window.open` (then `Cross-Origin-Opener-Policy: same-origin` cuts the link).

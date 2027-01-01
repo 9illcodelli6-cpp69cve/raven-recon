@@ -23,6 +23,7 @@ The document is a promise: which operations need credentials, what they accept, 
 2. Hand the operator the contract run, or let the autopilot do it:
    `raven-active apitest --spec openapi.json --base-url https://api.example.com --scope api.example.com -H 'Authorization: Bearer OWN'`
    It builds a valid request per operation, then breaks one documented rule at a time.
+   Access tokens that live for minutes need `--login recipe.json` in place of the header, or the second half of the run is anonymous.
 3. Run it once more without the session header if the first run had one. `security` in a document is often global boilerplate, so an anonymous 200 matters only when the data is private.
 4. Triage by type using the table below. For each `api.server_error`, resend the valid twin and the invalid request by `http_request` and read the body.
 5. Compare the document with recorded traffic: `analyzers.shadow_api_compare`. Operations seen but not documented go to `undocumented-and-old-versions`.

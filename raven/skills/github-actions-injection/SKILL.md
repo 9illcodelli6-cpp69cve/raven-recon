@@ -25,7 +25,7 @@ A workflow is exploitable when three things meet: an outsider can start it, some
    - `pull_request_target`: base context, see the defaults below.
    - `pull_request` from a fork: read-only token, no secrets; interesting only with self-hosted runners.
 3. Trace outsider text into execution: `github.event.issue.title`, `.body`, `comment.body`, `pull_request.title`, `pull_request.head.ref`, `head_commit.message`, `github.head_ref`, page names in `gollum`. Dangerous sinks are `${{ }}` inside `run:`, inside `script:` of `actions/github-script`, and inside inputs that a composite action itself interpolates into `run:`. Open the called action at its pinned version.
-4. Writes to `$GITHUB_ENV` or `$GITHUB_OUTPUT` with outsider text allow a new line to define a further variable (`LD_PRELOAD`, `NODE_OPTIONS`, `BASH_ENV`).
+4. Writes to `$GITHUB_ENV` or `$GITHUB_OUTPUT` with outsider text allow a new line to define a further variable (`LD_PRELOAD`, `BASH_ENV`). Runners since 2.309.0 refuse `NODE_OPTIONS` there.
 5. Trace fork code: `ref: refs/pull/N/merge`, a head SHA, `git fetch`, `gh pr checkout`. Then find what runs it: install hooks, `make`, test configuration, linters with plugins, a local action `uses: ./...`.
 6. Judge the gate in front: a label, `author_association`, an environment with reviewers. A label stays on the request while new commits arrive, so look for the time gap between approval and checkout.
 
@@ -46,6 +46,6 @@ File, commit and line; the trigger; the exact expression; a log of your own copy
 Your copy printed the marker. Write down what the original's token could do from its `permissions:` block rather than showing it.
 
 ## Common mistakes
-- Flagging `${{ }}` in `if:`, `with:` or `env:`, where nothing is executed by a shell.
+- Flagging `${{ }}` in `if:`, `env:` or an ordinary `with:` input, where nothing executes it. `script:` and inputs that reach a `run:` are the exceptions of step 3.
 - Ignoring `if: github.repository_owner == ...` or an `author_association` check one line above.
 - Using a branch name proof that Git does not allow: no spaces, `~`, `^`, `:` or `?` in a ref.

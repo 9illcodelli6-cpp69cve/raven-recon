@@ -48,5 +48,5 @@ Find out whether an attacker can choose or learn the identifier that the victim 
 When one of the two halves is a clear no. Do not go looking for XSS only to complete this finding.
 
 ## Common mistakes
-- Ignoring that an analytics or load-balancer cookie (`AWSALB`, `BIGipServer...`) naturally stays the same.
+- Judging by an analytics or load-balancer cookie: `_ga` and `BIGipServer...` stay the same by design, and `AWSALB` changes with each answer. Neither is the session.
 - Testing with a private window that still shares cookies with the first one.

@@ -34,7 +34,7 @@ Extend a known route family to its undocumented members. Developers are consiste
 | Answer on a guess | Route exists? |
 |---|---|
 | 401 on everything, also on nonsense | unknown: authentication runs before routing, so the operator repeats with a session |
-| 403 on the guess, 404 on nonsense | yes |
+| 403 on the guess, 404 on nonsense | usually; first ask the same word under an invented folder, since a filter on the word (`admin`) gives the same picture |
 | 405 with `Allow: POST` | yes, write only |
 | 415 or 422 | yes, and it read your request |
 | 200 with an empty array | yes |

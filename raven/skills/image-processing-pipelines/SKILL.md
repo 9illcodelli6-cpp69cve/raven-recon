@@ -30,7 +30,7 @@ A converter is a large native parser fed by strangers. Find out which one it is 
 ## Reading the answers
 | Trace in the output | Points to |
 |---|---|
-| PNG `tEXt` `date:create`, `date:modify` | ImageMagick or GraphicsMagick |
+| PNG `tEXt` `date:create`, `date:modify` | ImageMagick |
 | JPEG comment `CREATOR: gd-jpeg v1.0` | PHP GD |
 | `Lavc`/`Lavf` strings | FFmpeg |
 | Original EXIF with GPS still present | privacy issue for other users' photos |

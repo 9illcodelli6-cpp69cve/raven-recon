@@ -46,7 +46,10 @@ This is the single chokepoint for scope/SSRF invariants.
 The active engine (`raven/active/`, see `ACTIVE_ENGINE.md`) sends through `do_send()` in the app and
 through `sec_ai.cli.make_sender()` on the command line, which enforces the same rules. Framing, race,
 WebSocket, port and TLS probes need raw sockets; `raven/active/raw.py` is the only place that opens them
-and repeats the scope and address checks.
+and repeats the scope and address checks. `raven/active/h2.py` (HTTP/2) uses the same gates.
+
+The autopilot (`raven/autopilot/`, see `AUTOPILOT.md`) adds no egress. It gives those senders a narrower scope
+(`guard.py`) and decides which step of a hunt or of an AI agent runs, is held or is refused.
 
 ## Local API surface
 `GET /` (UI+token), `GET /api/health` (open), and token-gated:

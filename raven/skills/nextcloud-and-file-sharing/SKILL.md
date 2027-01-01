@@ -19,7 +19,7 @@ A share is a set of promises: read only, no download, password, expiry, one fold
 
 ## Workflow
 1. Version: `/status.php` gives `versionstring`, `edition`, `maintenance`. `/ocs/v2.php/cloud/capabilities?format=json` with header `OCS-APIRequest: true` lists public capabilities. Compare with supported releases through `search_trusted`.
-2. ownCloud 10 only: the `graphapi` app versions 0.2.0 to 0.3.0 exposed `phpinfo` with environment secrets (CVE-2023-49103). Report from version and app evidence; that page would show an administrator password.
+2. ownCloud 10 only: the `graphapi` app versions 0.2.0 and 0.3.0 (fixed in 0.2.1 and 0.3.1) exposed `phpinfo` with environment secrets (CVE-2023-49103). Report from version and app evidence; that page would show an administrator password.
 3. Create shares from account A: read-only folder, "hide download", file drop, password, and expiry of yesterday. Note the `permissions` number: 1 read, 2 update, 4 create, 8 delete, 16 share.
 4. For each link compare routes:
    - page `/s/<token>` and `/s/<token>/download`

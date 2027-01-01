@@ -5,7 +5,7 @@ pack: stack
 mode: guided
 when: tech:firebase, path:*/__/firebase/init.js*, path:*/__/auth/*
 cwe: CWE-862, CWE-863, CWE-284
-checks: exposure.files
+checks: exposure.files, storage.public
 tools: jsrecon, mobile
 ops: analyzers.cloud_assets_find, analyzers.cloud_assets_classify_response, analyzers.jwt_inspect_decode
 ---
@@ -22,7 +22,7 @@ Firebase clients read and write the database directly; rules decide. Three produ
 ## Workflow
 1. Get `projectId`, `storageBucket`, `databaseURL`, `apiKey`, `appId` from the bundle, `/__/firebase/init.json` on Firebase Hosting, or the APK's `google_app_id` resources. The API key identifies the project and is meant to be public.
 2. Extract collection names from code: `collection(db,"...")`, `doc(`, `ref(db,"...")`, `.child("`. Rules are per path; random names tell nothing.
-3. Ask each product without a token.
+3. Ask each product without a token. `storage.public` does this for the addresses it finds in a scanned page if the Google host is in scope; it never guesses a collection name, so add those of step 2 yourself.
 
 | Product | Smallest read |
 |---|---|

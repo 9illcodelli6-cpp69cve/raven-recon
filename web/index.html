@@ -1054,6 +1054,26 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
 #ac-log{max-height:180px;max-width:960px}
 #ac-out summary{cursor:pointer;color:var(--txt2);font-size:12px;margin:8px 0}
 /* active view: end */
+/* autopilot view: start */
+#view-autopilot :focus-visible,#navAutopilot:focus-visible,#rsModeGo:focus-visible{outline:2px solid var(--orange);outline-offset:1px}
+#view-autopilot textarea{display:block;max-width:760px;resize:vertical;margin-bottom:6px}
+.ap-switch{display:flex;gap:10px;flex-wrap:wrap;max-width:760px;margin-bottom:8px}
+.ap-mode{flex:1 1 240px;text-align:left;background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:10px;padding:12px 14px;color:var(--txt);cursor:pointer;font:inherit}
+.ap-mode b{display:block;font-size:14px;margin-bottom:3px}
+.ap-mode span{font-size:12px;color:var(--txt2);line-height:1.45}
+.ap-mode[aria-checked="true"]{border-color:var(--orange);background:rgba(249,115,22,.12)}
+.ap-mode:disabled{opacity:.55;cursor:default}
+#ap-pending{border:1px solid var(--orange);border-radius:10px;padding:12px 14px;margin:12px 0;font-size:12px}
+#ap-steps,#ap-out{max-width:960px}
+.ap-step{display:flex;gap:10px;align-items:baseline;font-size:12px;padding:5px 0;border-bottom:1px solid var(--border)}
+.ap-step .pv-badge{flex:none;min-width:64px;text-align:center}
+.ap-step span,.ap-mode{min-width:0;overflow-wrap:anywhere}
+.ap-step small{color:var(--txt3)}
+#view-autopilot fieldset{min-width:0}
+#ap-state,#ap-use,#ap-msg,#ap-blockers,#ap-pending{max-width:760px;overflow-wrap:anywhere}
+#ap-steps summary{cursor:pointer;color:var(--txt2);font-size:12px;margin:8px 0}
+#navAutopilot .ap-on{margin-left:auto;font-size:10px;color:var(--orange)}
+/* autopilot view: end */
 </style>
 </head>
 <body>
@@ -1220,6 +1240,12 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
         Active scan
       </div>
       <!-- active nav: end -->
+      <!-- autopilot nav: start -->
+      <div class="nav-item" data-nav="autopilot" id="navAutopilot" role="button" tabindex="0" title="Hunt inside the scope, with your approval of each step or alone">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 19l8-14 8 14-8-4z"/></svg>
+        Autopilot <span class="ap-on" id="ap-nav-mode"></span>
+      </div>
+      <!-- autopilot nav: end -->
 
       <div class="sb-section">Knowledge</div>
       <div class="nav-item" data-nav="knowledge">
@@ -1561,7 +1587,8 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
             <button class="pv-btn ghost" id="rsCancel" style="display:none">Cancel run</button>
             <select id="rsRuns" style="margin-left:auto;max-width:55%"><option value="">Previous runs…</option></select>
           </div>
-          <div style="font-size:11px;color:var(--txt2);margin-bottom:10px">Search, read and file writes run automatically on trusted sources. Every <b>http</b> request to a target and every <b>shell</b> command waits for your Approve; out-of-scope requests are blocked. Output is advisory.</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin-bottom:8px"><span id="rsMode" role="status">Reading the mode…</span><button type="button" class="pv-btn ghost" id="rsModeGo">Open Autopilot</button></div>
+          <div style="font-size:11px;color:var(--txt2);margin-bottom:10px">Search, read and file writes run automatically on trusted sources. In Manual every <b>http</b> request to a target and every <b>shell</b> command waits for your Approve. In Auto those inside the scope and the limits run without it, the rest is held for you and not sent. Out-of-scope requests are blocked in both. Output is advisory.</div>
           <div id="rsTimeline"></div>
         </div>
         <div style="min-width:0;border-left:1px solid var(--border);padding-left:18px">
@@ -1690,7 +1717,7 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
             <div class="pv-loading"><div class="pv-spinner"></div> Loading AI status…</div>
           </div>
           <div style="font-size:12px;font-weight:600;color:var(--txt2);margin:4px 0 10px">Claude (Anthropic API)</div>
-          <div class="pv-form-hint" style="margin-bottom:10px">With a key saved, <b>Claude Opus 5.5</b> answers AI Chat and runs the Agent page. The key is stored <b>encrypted</b> in RAVEN's data folder and is never shown again; usage is billed to your Anthropic account. Every target request or command the agent proposes still waits for your Approve.</div>
+          <div class="pv-form-hint" style="margin-bottom:10px">With a key saved, <b>Claude Opus 5.5</b> answers AI Chat and runs the Agent page. The key is stored <b>encrypted</b> in RAVEN's data folder and is never shown again; usage is billed to your Anthropic account. Target requests and commands the agent proposes wait for your Approve, unless you switch to Auto on the Autopilot page.</div>
           <div id="claude-status" class="pv-form-hint" style="margin-bottom:10px">Loading…</div>
           <div class="pv-form-row">
             <label class="pv-form-lbl">Anthropic API key</label>
@@ -1856,6 +1883,72 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
       </div>
     </div>
     <!-- active view: end -->
+    <!-- autopilot view: start -->
+    <div class="page-view" id="view-autopilot">
+      <div class="pv-header">
+        <div><div class="pv-title">Autopilot</div><div class="pv-sub">Hunts inside this workspace's scope. Test only what you are authorised to test.</div></div>
+        <button type="button" class="pv-btn ghost" id="ap-refresh">Refresh</button>
+      </div>
+      <div class="pv-body">
+        <div class="ap-switch" role="radiogroup" aria-label="Who approves each step">
+          <button type="button" class="ap-mode" id="ap-manual" role="radio" aria-checked="true"><b>Manual</b><span>You approve every step and every agent request before it is sent.</span></button>
+          <button type="button" class="ap-mode" id="ap-auto" role="radio" aria-checked="false" tabindex="-1"><b>Auto</b><span>Works alone inside the scope and the limits below. What needs you is held, not sent.</span></button>
+        </div>
+        <div id="ap-state" class="tk-note" role="status"></div>
+        <div id="ap-use" class="pv-form-hint"></div>
+        <div id="ap-msg" class="tk-note" role="alert"></div>
+        <ul id="ap-blockers" class="pv-form-hint" hidden></ul>
+        <fieldset class="ac-set" id="ap-limits">
+          <legend>Limits</legend>
+          <div class="pv-form-hint">Auto stays inside them, and so does a hunt that you start in Manual.</div>
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ap-policy">The program's rules, pasted from its page</label>
+            <textarea id="ap-policy" class="pv-form-input" rows="5" spellcheck="false"></textarea>
+            <div class="pv-form-hint">RAVEN reads bans, rate limits, required headers and testing hours from this text. It can only make the limits tighter. Read the rules yourself too: a text can be misread.</div>
+            <div id="ap-policy-note" class="tk-note"></div>
+          </div>
+          <label class="ac-check"><input type="checkbox" id="ap-reviewed"><span>I read the program's rules. They allow automated testing of this scope.</span></label>
+          <label class="ac-check"><input type="checkbox" id="ap-intrusive"><span>Also allow intrusive checks: unusual or slow requests, never changes to data</span></label>
+          <label class="ac-check"><input type="checkbox" id="ap-robots" checked><span>Honour robots.txt</span></label>
+          <div class="ac-row">
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-rate">Requests per second, in total</label><input id="ap-rate" class="pv-form-input" type="number" min="0.01" max="20" step="any" value="3"></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-max">Most requests</label><input id="ap-max" class="pv-form-input" type="number" min="1" placeholder="default"></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-minutes">Most minutes</label><input id="ap-minutes" class="pv-form-input" type="number" min="1" placeholder="default"></div>
+          </div>
+          <div class="ac-row">
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-exclude">Hosts to leave out, one per line</label><textarea id="ap-exclude" class="pv-form-input mono" rows="3" spellcheck="false"></textarea></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-deny">Paths to leave out, one per line</label><textarea id="ap-deny" class="pv-form-input mono" rows="3" spellcheck="false" placeholder="/checkout/*"></textarea></div>
+          </div>
+          <div class="ac-row">
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-header">Headers the program asks for, one per line</label><textarea id="ap-header" class="pv-form-input mono" rows="2" spellcheck="false" placeholder="X-Bug-Bounty: your-name"></textarea></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-window">Testing hours in UTC, if the program sets any</label><input id="ap-window" class="pv-form-input mono" placeholder="08:00-18:00" autocomplete="off"></div>
+          </div>
+          <button type="button" class="pv-btn ghost" id="ap-check">Check these limits</button>
+        </fieldset>
+        <fieldset class="ac-set">
+          <legend>Hunt</legend>
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ap-urls">Start at these addresses, one per line</label>
+            <textarea id="ap-urls" class="pv-form-input mono" rows="3" spellcheck="false"></textarea>
+            <div class="pv-form-hint">Leave empty to start from the hosts of the scope.</div>
+          </div>
+          <div class="ac-row">
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-session">Session header of your test account</label><input id="ap-session" class="pv-form-input mono" type="password" placeholder="Cookie: session=…" autocomplete="new-password"></div>
+            <div class="pv-form-row"><label class="pv-form-lbl" for="ap-second">Same header of a second test account</label><input id="ap-second" class="pv-form-input mono" type="password" placeholder="Cookie: session=…" autocomplete="new-password"></div>
+          </div>
+          <label class="ac-check"><input type="checkbox" id="ap-sub" checked><span>Look for subdomains of wildcard entries</span></label>
+          <label class="ac-check"><input type="checkbox" id="ap-browser" checked><span>Use a local Chrome or Chromium when there is one</span></label>
+          <button type="button" class="pv-btn primary" id="ap-start">Start the hunt</button>
+          <button type="button" class="pv-btn danger" id="ap-cancel" disabled>Stop the hunt</button>
+          <span id="ap-status" class="pv-form-hint" role="status"></span> <span id="ap-count" class="pv-form-hint"></span>
+        </fieldset>
+        <div id="ap-pending" role="group" aria-labelledby="ap-ask" tabindex="-1" hidden><strong id="ap-ask" role="alert"></strong><div id="ap-ask-more"></div></div>
+        <div id="ap-steps"></div>
+        <div id="ap-out"></div>
+      </div>
+    </div>
+    <!-- autopilot view: end -->
+
 
 <!-- RIGHT PANEL -->
     <div class="right-panel">
@@ -2644,6 +2737,7 @@ function loadRavenSec(){
     if(t)t.textContent=(s.training_log&&!s.fine_tuned?'Training: '+s.training_log:(s.manifest?'Trained on '+s.manifest.examples_trained+' examples, final loss '+s.manifest.final_loss:''))+kbt;
   }).catch(function(){});
   _rsLoadRuns();
+  _apLook();
   if(_rsBound)return;_rsBound=true;
   document.getElementById('rsRefresh').addEventListener('click',loadRavenSec);
   document.getElementById('rsStart').addEventListener('click',function(){
@@ -3547,6 +3641,285 @@ $('ac-cancel').addEventListener('click',cancel);
 $('ac-file').appendChild(fileBtn('the import',false,function(v){$('ac-import').value=v;}));
 })();
 /* active view: end */
+
+/* autopilot view: start */
+/* Autopilot page: the Manual/Auto switch and the hunt. Steps and findings quote the target, so everything
+   reaches the DOM only through textContent / value. The limits themselves are enforced by the server.
+   Only a status read draws, and only the newest one: an answer that was overtaken by a click is dropped. */
+var _apLook=(function(){
+var CUT=3000,CAP=100,END=['DONE','FAILED','CANCELLED'],OWN=['Manual is the default','the operator switched to Manual','the rules were set again'],
+  TONE={__proto__:null,critical:'red',high:'red',medium:'amber',low:'blue',reproduced:'green',not_reproduced:'red',cannot_confirm:'amber',
+    done:'green','partly done':'amber',held:'amber',paused:'amber',refused:'red',failed:'red'},
+  PROOF={__proto__:null,reproduced:'proven again',cannot_confirm:'not confirmed',not_reproduced:'not seen again',not_run:'not re-run'},
+  LOST='Could not reach the local API. ';
+var st=null,timer=0,epoch=0,open=0,modeNo=0,lastMode='',asking=false,checkNo=0,starting=false,touched=false,scope='',shownJob='',
+  pendingId='',shownAt=0,answered=false,listed='',heldOpen=true;
+function $(id){return document.getElementById(id);}
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
+function clear(n){n.textContent='';return n;}
+function put(id,text){if($(id).textContent!==text)$(id).textContent=text;}
+function cut(v){v=v==null?'':String(v);return v.length>CUT?v.slice(0,CUT)+'…':v;}
+function list(v){return Array.isArray(v)?v:[];}
+function keys(v){return v&&typeof v==='object'?Object.keys(v):[];}
+function btn(text,cls,fn){var b=el('button','pv-btn '+cls,text);b.type='button';b.addEventListener('click',fn);return b;}
+function badge(v,text){return el('span','pv-badge '+(TONE[v]||'gray'),text||String(v));}
+function say(t){$('ap-msg').textContent=t||'';}
+function lines(id){return $(id).value.split(/\r?\n/).map(function(s){return s.trim();}).filter(Boolean);}
+function header(id,what,rows){
+  var h=null;
+  rows.forEach(function(v){
+    var i=v.indexOf(':');
+    if(i<1)throw[$(id),what+' must look like "Name: value"'];
+    h=h||{};h[v.slice(0,i).trim()]=v.slice(i+1).trim();});
+  return h;
+}
+function number(id,what,whole){
+  var t=$(id).value.trim(),v=Number(t);
+  if(!t)return null;
+  if(!isFinite(v)||v<=0||(whole&&v%1))throw[$(id),what+' must be a '+(whole?'whole ':'')+'number above 0'];
+  return v;
+}
+function guarded(fn){try{return fn();}catch(e){if(!Array.isArray(e))throw e;say(e[1]);e[0].focus();return null;}}
+function limits(){
+  var b={mode:'auto',reviewed:$('ap-reviewed').checked,intrusive:$('ap-intrusive').checked,respect_robots:$('ap-robots').checked,
+    policy:$('ap-policy').value,exclude:lines('ap-exclude'),deny_paths:lines('ap-deny')},v;
+  if((v=number('ap-rate','The rate')))b.rate=v;
+  if((v=number('ap-max','Most requests',true)))b.max_requests=v;
+  if((v=number('ap-minutes','Most minutes',true)))b.max_minutes=v;
+  if((v=$('ap-window').value.trim()))b.window=v;
+  if((v=header('ap-header','The header',lines('ap-header'))))b.headers=v;
+  return b;
+}
+/* The limits the server holds, into the fields: after a reload, and when the scope is another one. Then nothing
+   typed for the old scope may stay, least of all an account's session. */
+function fill(r,moved){
+  $('ap-rate').value=r.rate;$('ap-max').value=r.max_requests;$('ap-minutes').value=r.max_minutes;$('ap-window').value=r.window||'';
+  $('ap-intrusive').checked=list(r.allow).indexOf('intrusive')>=0;$('ap-robots').checked=r.respect_robots!==false;
+  $('ap-exclude').value=list(r.exclude).join('\n');$('ap-deny').value=list(r.deny_paths).join('\n');
+  $('ap-header').value=list(r.headers).map(function(h){return list(h).join(': ');}).join('\n');
+  $('ap-reviewed').checked=!!(st&&st.mode==='auto');
+  if(moved){['ap-policy','ap-urls','ap-session','ap-second'].forEach(function(id){$(id).value='';});blockers([]);
+    say('The scope is another one now. The fields below were set back.');}
+  put('ap-policy-note',!$('ap-policy').value&&(list(r.notes).length||list(r.blockers).length||list(r.deny_checks).length)?
+    'The text you pasted before is not kept in this page. Paste it again before you switch Auto on.':'');
+}
+function blockers(rows,notes){
+  var box=clear($('ap-blockers'));
+  rows=list(rows).concat(list(notes).map(function(n){return 'Read in the rules: '+n;}));box.hidden=!rows.length;
+  rows.forEach(function(r){box.appendChild(el('li','',cut(r)));});
+}
+function send(path,body,done){
+  epoch++;open++;
+  function end(d){epoch++;open--;done(d&&typeof d==='object'?d:{error:'The local API gave no valid answer'});}
+  return _RAV.post(path,body).then(end,function(){end({error:LOST,lost:true});});
+}
+function mode(name){
+  var b={mode:'manual'},auto=name==='auto',n;
+  if(auto){
+    if(asking&&lastMode==='auto')return;
+    b=guarded(limits);
+    if(!b||!confirm('Auto sends requests without asking you, until the time or request limit, inside this scope only. Go on?'))return;
+    asking=true;
+  }
+  say('');blockers([]);n=++modeNo;lastMode=name;
+  send('/api/v7/autopilot/mode',b,function(d){
+    if(auto)asking=false;
+    if(auto&&n!==modeNo&&lastMode==='manual'){mode('manual');return;}   /* Manual was pressed after it: that is the last word */
+    if(d.error&&n===modeNo){if(auto)refused(d);else say((d.lost?LOST:cut(d.error)+'. ')+'It is not certain that Manual is on.');}
+    load();
+  });
+}
+function refused(d){
+  if(/other limits/.test(d.error)){
+    say('Auto stays off: the running hunt began with other limits than the fields below. Set them back to what it runs with, or stop the hunt first.');return;}
+  say('Auto stays off: '+cut(String(d.error).replace(/^Auto stays off: /,'')));
+  if(!d.lost)check(true);
+}
+function check(quiet){
+  var b=guarded(limits),c=++checkNo,n=modeNo;
+  if(!b)return;
+  b.preview=true;if(!quiet)say('');
+  function answer(d){
+    if(c!==checkNo||n!==modeNo)return;
+    if(!d||d.error){if(!quiet)say(cut(d&&d.error||'The local API gave no valid answer'));return;}
+    var r=d.rules||{},rows=list(d.blockers);
+    if(rows.length)say(quiet?'Auto stays off until this is settled:':'Auto cannot start with these limits yet. '+summary(r));
+    else if(!quiet)say('Nothing stands against Auto. '+summary(r));
+    blockers(rows,quiet?[]:r.notes);
+  }
+  _RAV.post('/api/v7/autopilot/mode',b).then(answer,function(){answer({error:LOST});});
+}
+function summary(r){
+  return 'In scope: '+cut(list(r.include).join(', '))+(list(r.exclude).length?' except '+cut(list(r.exclude).join(', ')):'')+'. At most '+r.rate+' requests per second, '+
+    r.max_requests+' requests, '+r.max_minutes+' minutes.'+(r.window?' Only '+cut(r.window)+' UTC.':'')+
+    (list(r.deny_checks).length?' Closed by the rules: '+cut(r.deny_checks.join(', '))+'.':'')+
+    (list(r.deny_paths).length?' Paths left out: '+cut(r.deny_paths.join(', '))+'.':'');
+}
+function visible(){return $('view-autopilot').style.display==='flex'&&!document.hidden;}
+function load(){
+  var at=++epoch;
+  clearTimeout(timer);
+  function next(){if(at===epoch||open)again();}      /* one chain of reads: two would overtake each other for ever on a slow server */
+  function bad(why){put('ap-state',why);put('rsMode','The mode could not be read.');}
+  _RAV.get('/api/v7/autopilot/status').then(function(d){
+    if(at===epoch&&!open){if(d&&!d.error&&d.mode)draw(d);else bad(cut(d&&d.error||'The local API gave no valid answer'));}
+    next();
+  },function(){if(at===epoch)bad(LOST+'The mode shown may be out of date.');next();});
+}
+function live(d){return !!(d&&d.run&&d.run.state&&END.indexOf(d.run.state)<0);}
+/* While another page is open the timer only looks whether this one is back: it sends nothing. */
+function again(){
+  clearTimeout(timer);
+  if(live(st)||(st&&st.mode==='auto'))timer=setTimeout(function(){if(visible())load();else again();},live(st)?1500:5000);
+}
+function draw(d){
+  var auto=d.mode==='auto',run=d.run,r=d.rules||{},key=JSON.stringify([r.include,r.ports]);
+  st=d;
+  if(key!==scope){if(scope||!touched)fill(r,!!scope);scope=key;}
+  $('ap-manual').setAttribute('aria-checked',auto?'false':'true');
+  $('ap-auto').setAttribute('aria-checked',auto?'true':'false');
+  $('ap-manual').tabIndex=auto?-1:0;$('ap-auto').tabIndex=auto?0:-1;
+  put('ap-nav-mode',auto?'AUTO':'');
+  put('rsMode',auto?'Auto: runs alone inside the scope, set on the Autopilot page.':'Manual: you approve each request.');
+  $('ap-limits').disabled=auto;
+  put('ap-state',(auto?'Auto is on: it works alone inside the scope and the limits.':'Manual: you approve each step before it is sent.'+
+    (d.reason&&OWN.indexOf(d.reason)<0?' Auto ended: '+cut(d.reason)+'.':''))+(d.audit_error?' The log could not be written: '+cut(d.audit_error):''));
+  put('ap-use',(auto?'About '+Math.ceil((Number(d.seconds_left)||0)/60)+' min left. ':'')+d.requests+' of '+d.max_requests+' requests used. '+summary(r));
+  $('ap-start').disabled=starting||live(d);$('ap-cancel').disabled=!live(d);
+  put('ap-status',run&&run.state||'');put('ap-count',run?(run.requests||0)+' requests':'');
+  if(!live(d))answered=false;
+  pending(live(d)&&run.pending);
+  steps(d,run);
+  if(run&&END.indexOf(run.state)>=0){if(shownJob!==run.job_id){shownJob=run.job_id;result(run);}}
+  else{clear($('ap-out'));shownJob='';}
+}
+function steps(d,run){
+  var rows=list(run&&run.steps),kept=list(d.held_items),seen={__proto__:null},sig,box;
+  kept.concat(list(run&&run.result&&run.result.held)).forEach(function(h){seen[h.title+'\n'+h.reason]=h;});
+  kept=keys(seen).map(function(k){return seen[k];});
+  sig=JSON.stringify([d.paused,rows,kept,d.held]);
+  if(sig===listed)return;                            /* a redraw would take the focus and close what was opened */
+  listed=sig;box=clear($('ap-steps'));
+  keys(d.paused).forEach(function(h){
+    var row=el('div','ap-step'),b;
+    row.appendChild(badge('paused'));row.appendChild(el('span','',cut(d.paused[h])));
+    b=btn('Resume','ghost',function(){b.disabled=true;
+      send('/api/v7/autopilot/resume-host',{host:h},function(a){if(a.error)say(cut(a.error));listed='';load();});});
+    b.setAttribute('aria-label','Resume '+h);row.appendChild(b);box.appendChild(row);});
+  rows.forEach(function(s){
+    var row=el('div','ap-step'),what=el('span','',cut(s.title));
+    what.appendChild(el('small','',' '+(s.sent||0)+' requests'+(s.note?' · '+cut(s.note):'')));
+    row.appendChild(badge(s.state));row.appendChild(what);box.appendChild(row);});
+  if(kept.length)held(box,kept,Math.max(Number(d.held)||0,kept.length));
+}
+function held(box,rows,total){
+  var d=el('details');d.open=heldOpen;d.addEventListener('toggle',function(){heldOpen=d.open;});
+  d.appendChild(el('summary','','Held for you, not sent ('+total+(total>rows.length?', the newest '+rows.length+' are shown':'')+')'));
+  rows.forEach(function(h){
+    var row=el('div','ap-step'),what=el('span','',cut(h.title)+': '+cut(h.reason));
+    if(list(h.urls).length)what.appendChild(el('small','',' '+cut(h.urls.join('  '))));
+    row.appendChild(what);d.appendChild(row);});
+  box.appendChild(d);
+}
+function pending(p){
+  var box=$('ap-pending'),more,row;
+  if(!p){if(pendingId){pendingId='';box.hidden=true;clear($('ap-ask'));clear($('ap-ask-more'));}return;}
+  if(pendingId===p.id)return;                       /* do not redraw under the operator's finger */
+  pendingId=p.id;shownAt=Date.now();box.hidden=false;more=clear($('ap-ask-more'));
+  $('ap-ask').textContent='Approve this step? '+cut(p.title);
+  more.appendChild(el('div','pv-form-hint',cut(p.why)));
+  more.appendChild(el('div','','Risk: '+String(p.risk).replace(/_/g,' ')+(p.requests?' · at most '+p.requests+' requests':'')+
+    (list(p.checks).length?' · '+cut(p.checks.join(', ')):'')));
+  more.appendChild(el('pre','tk-pre',cut(list(p.urls).join('\n'))));
+  row=el('div','ac-head');
+  [['Approve','primary','yes'],['Skip','ghost','no'],['Stop the hunt','danger','stop']].forEach(function(a){
+    row.appendChild(btn(a[0],a[1],function(){decide(p.id,a[2],row);}));});
+  more.appendChild(row);
+  if(answered){answered=false;if(!document.activeElement||document.activeElement===document.body)box.focus();}   /* the keyboard stays here, but on no button */
+}
+function decide(id,answer,row){
+  if(Date.now()-shownAt<600)return;                  /* the second click of a double click must not answer the next step */
+  Array.prototype.forEach.call(row.children,function(b){b.disabled=true;});
+  send('/api/v7/autopilot/decide',{action_id:id,answer:answer},function(d){
+    if(d.error)say(cut(d.error)+(d.lost?'It is not certain that your answer arrived.':''));
+    else if(d.ok!==true)say('This step no longer waits for an answer.');
+    else{say('');answered=true;}
+    pendingId='?';load();
+  });
+}
+/* A Manual hunt keeps to the limits below as well, and Auto can only take over a hunt that runs under the same ones. */
+function start(){
+  if(starting||asking)return;
+  var auto=!!st&&st.mode==='auto',b=guarded(function(){
+    var x={urls:lines('ap-urls'),subdomains:$('ap-sub').checked,browser:$('ap-browser').checked},h;
+    if((h=header('ap-session','The session header',lines('ap-session'))))x.headers=h;
+    if((h=header('ap-second','The second account',lines('ap-second'))))x.identities={second:h};
+    return x;}),l=b&&(auto||guarded(limits));
+  if(!l)return;
+  function end(d){starting=false;if(d.error||!d.job_id)say(cut(d.error||'The local API gave no valid answer'));load();}
+  function go(){send('/api/v7/autopilot/start',b,end);}
+  say('');blockers([]);starting=true;$('ap-start').disabled=true;
+  if(auto){go();return;}
+  l.mode=lastMode='manual';modeNo++;
+  send('/api/v7/autopilot/mode',l,function(d){if(d.error)end(d);else go();});
+}
+function cancel(){
+  if(!live(st))return;
+  $('ap-cancel').disabled=true;
+  send('/api/jobs/'+encodeURIComponent(st.run.job_id)+'/cancel',{},function(d){if(d.error)say(cut(d.error));load();});
+}
+/* The status shortens long texts. Half a command would do something else, so it is left out. */
+function command(c){c=String(c);return c.length>1000&&/\.\.\.$/.test(c)?'(too long to show here, it is in the saved result)':c;}
+function finding(f){
+  var box=el('div','ac-find'),head=el('div','ac-head'),proof=f.proof||{};
+  head.appendChild(badge(f.severity));if(proof.verdict)head.appendChild(badge(proof.verdict,PROOF[proof.verdict]));
+  head.appendChild(el('strong','',cut(f.title)));box.appendChild(head);
+  box.appendChild(el('div','ac-url',cut((f.method||'')+' '+f.url+(f.param?'  ['+f.param+']':''))));
+  box.appendChild(el('div','','Evidence: '+cut(f.evidence)));
+  if(proof.reason)box.appendChild(el('div','pv-form-hint','Second look: '+cut(proof.reason)));
+  if(list(f.reproduce).length)box.appendChild(el('pre','tk-pre',f.reproduce.map(command).join('\n')));
+  if(f.remediation)box.appendChild(el('div','pv-form-hint','Fix: '+cut(f.remediation)));
+  return box;
+}
+function chain(c){
+  return c.title+' ('+c.severity_before+' to '+c.severity_after+', '+c.confidence+')\n  Gives: '+c.gives+'\n  To prove it: '+c.prove+'\n  Against it: '+c.refute+
+    list(c.links).map(function(l){return '\n  - '+l.title+', '+l.where;}).join('');
+}
+function result(run){
+  var out=clear($('ap-out')),r=run.result,fs;
+  if(run.error)out.appendChild(el('div','tk-note','The hunt ended with an error: '+cut(run.error)));
+  if(!r)return;
+  fs=list(r.findings);
+  out.appendChild(el('strong','','Findings: '+fs.length+(fs.length>=CAP?', more may be in the saved result':'')));
+  out.appendChild(el('div','pv-form-hint',fs.length?'Candidates, nothing was reported to anyone. Confirm each one by hand before you report it.':'Nothing was found. That is not proof that nothing is there.'));
+  if(r.stopped)out.appendChild(el('div','tk-note','Stopped early: '+cut(r.stopped)));
+  fs.forEach(function(f){out.appendChild(finding(f));});
+  more(out,'Possible chains, not proven',list(r.chains).map(chain),'\n\n');
+  more(out,'Skills worth a look by hand',list(r.skills).filter(function(s){var b=list(s.because);return !list(s.ran).length&&!(b.length===1&&b[0]==='always');})
+    .map(function(s){return s.name+(list(s.because).length?' ('+s.because.join(', ')+')':'')+': '+s.description;}));
+  more(out,'Not tested',list(r.not_tested));
+  more(out,'Errors',list(r.errors));
+}
+function more(out,title,rows,gap){
+  if(!rows.length)return;
+  var d=el('details');d.appendChild(el('summary','',title+' ('+rows.length+(rows.length>=CAP?', more may be in the saved result':'')+')'));
+  d.appendChild(el('pre','tk-pre',rows.map(cut).join(gap||'\n')));out.appendChild(d);
+}
+var nav=$('navAutopilot');
+nav.addEventListener('click',load);
+nav.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();nav.click();}});
+['ap-manual','ap-auto'].forEach(function(id,i,all){
+  $(id).addEventListener('click',function(){var want=id==='ap-auto'?'auto':'manual';if(want==='manual'||!st||st.mode!=='auto')mode(want);});
+  $(id).addEventListener('keydown',function(e){if(/^Arrow/.test(e.key)){e.preventDefault();$(all[1-i]).focus();}});});
+['input','change'].forEach(function(t){$('ap-limits').addEventListener(t,function(){touched=true;if($('ap-policy').value)put('ap-policy-note','');});});
+$('ap-refresh').addEventListener('click',load);
+$('ap-check').addEventListener('click',function(){check(false);});
+$('ap-start').addEventListener('click',start);
+$('ap-cancel').addEventListener('click',cancel);
+$('rsModeGo').addEventListener('click',function(){nav.click();});
+return load;
+})();
+/* autopilot view: end */
 
 /* Inline handlers (onclick="fn()") resolve their names on `window`, but every
    function above is local to this strict-mode closure. Without this export each

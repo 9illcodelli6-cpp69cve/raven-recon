@@ -24,7 +24,7 @@ With one URL for everything, path-based controls see nothing and the method name
    | Code | Text | Meaning |
    |---|---|---|
    | -32601 | Method not found | absent, or hidden for your role |
-   | -32602 | Invalid params | exists, and you passed its access check |
+   | -32602 | Invalid params | exists; you passed its access check, unless params are validated first, so confirm with valid params |
    | -32600, -32700 | Invalid request, Parse error | your envelope is wrong |
    | -32603 | Internal error | the handler failed; compare with valid params |
    | -32000 to -32099 | implementation defined | often "unauthorized", read the message |

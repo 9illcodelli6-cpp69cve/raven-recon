@@ -31,9 +31,10 @@ Each route of an API Gateway has its own authorization setting, so one forgotten
 ## Reading the answers
 | Answer | Meaning |
 |---|---|
-| 403 `Missing Authentication Token` | REST API: no such route and method; not an authorization result |
+| 403 `Missing Authentication Token` | REST API: no such route and method, **or** a route with IAM authorization called unsigned. The two look the same; compare with a path that cannot exist and do not count it as open or absent |
 | 404 `{"message":"Not Found"}` | HTTP API: no matching route |
-| 403 `{"message":"Forbidden"}` | API key missing or wrong, WAF, or resource policy |
+| 403 `{"message":"Forbidden"}` | API key missing or wrong, or WAF |
+| 403 `User: anonymous is not authorized to perform: execute-api:Invoke` | resource policy |
 | 401 `{"message":"Unauthorized"}` | an authorizer exists and its identity source was absent |
 | 403 `User is not authorized to access this resource` | the authorizer ran and denied |
 | 500 `Internal server error` with `AuthorizerConfigurationException` | the authorizer failed on your input; find out which input, do not repeat it in bulk |

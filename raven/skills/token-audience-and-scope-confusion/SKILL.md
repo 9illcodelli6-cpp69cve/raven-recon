@@ -4,7 +4,7 @@ description: Load when several apps, APIs or environments share one token issuer
 pack: identity
 mode: guided
 when: has:jwt+has:oauth, has:jwt+has:subdomains, has:oauth+has:api, param:access_token, param:id_token
-cwe: CWE-863, CWE-345, CWE-1270
+cwe: CWE-863, CWE-345, CWE-287
 ops: reqlab.jwt_claims, analyzers.oauth_oidc_token_response, analyzers.authz_matrix_build
 ---
 # Token Audience and Scope Confusion

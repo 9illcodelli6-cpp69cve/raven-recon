@@ -20,7 +20,7 @@ A verifier that looks into the untrusted header to find its key can be handed th
 ## Workflow
 1. Decode the header. Save the issuer's key set (`jwks_uri` from the discovery document) and note for each key `kid`, `kty`, `alg`, `use`.
 2. Run the three checks with the operator's token on one authenticated route per service. `key_confusion` reads the key set from `/.well-known/jwks.json` and `/jwks.json` on the same origin only. If the issuer lives elsewhere, the operator has to sign by hand with the downloaded key.
-3. Key confusion by hand: take the RSA key as PEM, sign the unchanged payload with HS256 and the PEM text as secret. Variants that matter are SPKI or PKCS#1, and with or without the last newline. PyJWT before 2.4.0 (CVE-2022-29217) and `jsonwebtoken` before 4.2.2 are known cases; python-jose has one for ECDSA keys (CVE-2024-33663).
+3. Key confusion by hand: take the RSA key as PEM, sign the unchanged payload with HS256 and the PEM text as secret. Variants that matter are SPKI or PKCS#1, and with or without the last newline. `jsonwebtoken` before 4.2.2 (CVE-2015-9235) is the known RSA case. PyJWT 1.5.0 to 2.3.0 (CVE-2022-29217) and python-jose up to 3.3.0 (CVE-2024-33663) already refuse RSA PEM text: they fail with Ed25519 or ECDSA keys in OpenSSH format, when the application also allows HS256.
 4. `kid` by hand, one request each, signature valid wherever possible:
 
 | `kid` value | Watch for |
@@ -31,7 +31,7 @@ A verifier that looks into the untrusted header to find its key can be handed th
 | very different type: number, `null`, object | stack trace |
 
 5. `jku` and `x5u`: put a URL on the operator's callback host. A request that arrives proves the fetch, already a limited SSRF. If the server then accepts a token signed by the key served there, that is forgery. Where an allow-list answers, try what it compares: prefix, or an open redirect on the allowed host.
-6. Key set hygiene: a `d`, `p` or `q` member in a published key is a private key. Report at once and do not sign with it.
+6. Key set hygiene: a `d`, `p` or `q` member, or `k` in an `oct` entry, is a private or shared key. Report at once and do not sign with it.
 
 ## Reading the answers
 A finding needs the pair: forged token accepted, and the same token with one detail broken refused. The engine reports `confirmed` only with that pair; keep to the same rule by hand.

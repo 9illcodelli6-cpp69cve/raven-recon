@@ -5,6 +5,7 @@ pack: code-report
 mode: offline
 when: file:java, file:kotlin
 cwe: CWE-502, CWE-917, CWE-89, CWE-611
+tools: routes
 ops: analyzers.deserialization_markers
 ---
 # Java Source Audit
@@ -18,6 +19,7 @@ Read JVM server code for the defects its ecosystem produces: object graphs rebui
 
 ## Workflow
 1. Locate entry points: `@RequestMapping` family, `@Path` (JAX-RS), `web.xml` servlets and filters, `@MessageMapping`, `@KafkaListener`, RMI or Hessian exporters, actuator endpoints.
+   Spring MVC and WebFlux mappings come ready with their annotations from `raven-active routes ./src`; servlets, JAX-RS, messaging and RMI do not.
 2. Bytes to objects: `ObjectInputStream.readObject`, `XMLDecoder`, XStream without an allow-list, Hessian, Kryo without class registration, SnakeYAML before 2.0 with the default constructor, Jackson `activateDefaultTyping` or `@JsonTypeInfo(use = Id.CLASS)`, Fastjson auto-type. An `ObjectInputFilter` may already narrow it: look for one globally.
 3. Strings to behaviour:
    - SpEL `parseExpression(x)` with `StandardEvaluationContext`; OGNL, MVEL, JEXL; `ScriptEngine.eval`

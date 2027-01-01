@@ -21,17 +21,17 @@ Answer one question per domain: if somebody forges `From: billing@example.com`, 
 2. `toolkit_run("analyzers.dns_mail_analyze", {"domain": "example.com", "text": ...})`, then `analyzers.dns_mail_posture` for the summary.
 3. Find the DKIM selectors in real mail. A message the operator received from the company contains `DKIM-Signature: ... d=...; s=selector`. `importers.eml_import` reads the saved file. Selectors cannot be listed from DNS.
 4. Work out alignment. DMARC passes when SPF *or* DKIM passes **and** its domain matches the From domain (`aspf`, `adkim`: relaxed accepts a subdomain, strict does not).
-5. Check inheritance: a subdomain without its own record uses the organisational domain's `sp`, and `p` when `sp` is absent. `p=reject; sp=none` leaves every subdomain open.
+5. Check inheritance: a subdomain without its own record uses the organisational domain's `sp`, and `p` when `sp` is absent; `np`, if present, covers names that do not exist. `p=reject; sp=none` leaves every subdomain open.
 6. Look for the side door: an SPF `include` of a shared mailing platform lets that platform's other customers pass SPF for the envelope, but DMARC still fails unless alignment holds.
 
 ## Reading the records
 | Record | Meaning |
 |---|---|
 | `p=none` | monitor only: a forged mail is delivered as the receiver sees fit |
-| `p=quarantine; pct=10` | the policy is asked for one mail in ten |
+| `p=quarantine; pct=10` | one mail in ten under RFC 7489. RFC 9989 (May 2026) dropped `pct` and has `t=y` for testing, so receivers differ |
 | `p=reject`, SPF `~all` | fine: soft fail is normal beside an enforcing DMARC policy |
 | SPF `+all`, or a huge `ip4` range | any host passes SPF; alignment passes too |
-| more than 10 DNS lookups in SPF | permanent error: SPF never passes, legitimate mail depends on DKIM |
+| more than 10 DNS lookups in SPF | permanent error for every sender not matched before the limit is reached; their mail depends on DKIM |
 | two SPF records on one name | permanent error as well |
 | no MX, SPF `-all`, DMARC reject | a correctly parked domain |
 

@@ -5,6 +5,7 @@ pack: client
 mode: guided
 when: has:form+has:cookie, param:csrf*, param:*authenticity_token*, param:_token, param:__requestverificationtoken, header:x-csrf-token
 cwe: CWE-352
+checks: csrf.token
 ops: analyzers.csrf_review, analyzers.html_forms_analyze
 ---
 # CSRF Token Review
@@ -26,6 +27,9 @@ A token field in a form proves nothing. Check that the server refuses the reques
    - D: a token taken from account B's session, used with account A's cookie;
    - E: an old token from before logout;
    - F: same request as GET with the fields in the query.
+   The engine does A, and a token replaced by another of the same shape, for URL-encoded forms, and states the cookie's `SameSite` with the result:
+   `raven-active scan --import form.curl --scope HOST --check csrf.token --allow state-changing -H 'Cookie: OWN'`
+   It writes up to five times. JSON and multipart bodies, one-time tokens and variants B, D, E and F remain manual.
 3. After each, read the value back in the interface. A 200 with an error text is a refusal; a 302 may be either.
 4. Double-submit designs (cookie equals field): change both to the same made-up value. If that passes, whoever can plant a cookie wins; see `cookie-tossing-and-scope`.
 5. No token but an origin check: send a foreign `Origin`, then none, then `null`; the same for `Referer`, including `https://other.test/?app.example.com`.

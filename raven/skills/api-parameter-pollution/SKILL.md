@@ -4,7 +4,7 @@ description: Load when a request passes through more than one component, such as
 pack: api
 mode: guided
 when: has:api+has:params, has:payment+has:params, has:oauth+has:params
-cwe: CWE-235, CWE-88
+cwe: CWE-235, CWE-74
 ops: analyzers.param_pollution_review, reqlab.query_diff, reqlab.textdiff_responses
 ---
 # API Parameter Pollution
@@ -30,7 +30,8 @@ Two readers, two opinions about which value counts. The bug exists only when the
 |---|---|
 | PHP, Django, Rails, Starlette/FastAPI | `2` |
 | Servlet `getParameter`, Go `Query().Get`, Werkzeug/Flask | `1` |
-| ASP.NET | `1,2` |
+| ASP.NET `Request.QueryString["a"]` | `1,2` |
+| ASP.NET MVC and Core, bound to a scalar argument | `1` |
 | Express with the usual parser | `["1","2"]` |
 | Spring `@RequestParam String` | `1,2` |
 

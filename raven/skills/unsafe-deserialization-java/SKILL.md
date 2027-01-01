@@ -3,7 +3,7 @@ name: unsafe-deserialization-java
 description: Load when a Java application takes serialized objects, JSF view state, rememberMe cookies, or JSON, XML or YAML that names classes. Covers recognising the format, wrong-type probes that run no gadget, and reading the exception.
 pack: injection
 mode: guided
-when: param:javax.faces.viewstate, ctype:application/x-java-serialized-object, tech:*shiro*, tech:*jsf*, tech:*weblogic*, tech:*jboss*
+when: param:javax.faces.viewstate, ctype:application/x-java-serialized-object, tech:*shiro*, tech:javaserver-faces, tech:*weblogic*, tech:wildfly
 cwe: CWE-502
 tools: oob-listen
 ops: analyzers.deserialization_markers, reqlab.encoders_smart_decode

@@ -4,6 +4,7 @@ description: Load when a program or vendor says a reported bug is fixed, or a re
 pack: code-report
 mode: guided
 when: file:report
+tools: verify
 ops: reportkit.retest_plan, reqlab.assertions_retest, reqlab.textdiff_responses, reportkit.tracker_update
 ---
 # Retest of a Fix
@@ -21,6 +22,7 @@ Answer one question with proof: does the reported bug still work on the fixed ve
 2. Build the plan with `reportkit.retest_plan` from the recorded steps. Do not rewrite them from memory.
 3. Check preconditions first. Accounts still active, object still present, token fresh, and the legitimate owner can still see it. Without this positive control a 401 or 404 proves nothing.
 4. Replay the original proof unchanged and compare with the stored answer using `reqlab.textdiff_responses`.
+   For a finding of an engine check, `raven-active verify --content scan.json --scope app.example.com --rounds 3` sends exactly that probe with a fresh baseline and answers `reproduced`, `not_reproduced` or `cannot_confirm` with the reason. The last one is not a fix. Findings of tools are only listed, never run.
 5. Read the kind of refusal:
 
 | New answer | Meaning |

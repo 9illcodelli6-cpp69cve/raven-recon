@@ -25,7 +25,7 @@ The recovery address is the key to the account. Show whether it can be replaced 
 5. **Whose session.** Open A's confirmation link while logged in as B. B must not get A's address, and A must not change because of B's click.
 6. **Taken address.** Change A to B's address. Watch for a silent merge, a duplicate user, or a confirmation page that leaks that B exists.
 7. **Old tokens.** Use a reset link that was sent to the old address after the change is complete.
-8. A parallel change and confirm (step 4 in the same instant) needs the `race` tool and the operator's state-changing permission.
+8. A parallel change and confirm (step 4 in the same instant) needs two different requests released together, which `race` and `h2race` do not do (they send copies of one). Prepare a small script for the operator, with the operator's state-changing permission.
 
 ## Reading the answers
 | Finding | Typical rating |

@@ -30,7 +30,7 @@ Django is safe where developers stay with its defaults. This skill looks where t
 |---|---|
 | `name__startswith=a` | query keys reach `filter(**params)` |
 | `owner__email__icontains=x` | relations can be crossed |
-| `ordering=owner__password` | `ordering_fields = "__all__"`; order leaks hidden columns |
+| `ordering=password` on a user list | `ordering_fields = "__all__"` allows each column of the model itself; order leaks hidden ones. `owner__password` works only where code passes the value to `order_by()` |
 | `search=` with `user__` paths in the schema | search over private relations |
 
 6. With such a dictionary expansion, check the release. `_connector` or `_negated` as a key is CVE-2025-64459, fixed in 4.2.26, 5.1.14 and 5.2.8. Aliases from user-controlled keys were fixed in 4.2.28, 5.2.11 and 6.0.2 (CVE-2026-1287), and percent signs in `range` and `in` lookups in 5.2.20, 6.0.11 and 6.1.4 (CVE-2026-132092).

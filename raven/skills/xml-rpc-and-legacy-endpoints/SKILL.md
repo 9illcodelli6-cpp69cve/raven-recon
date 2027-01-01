@@ -26,7 +26,7 @@ Interfaces built before the current login, MFA and logging often still work. Fin
    `<?xml version="1.0"?><methodCall><methodName>system.listMethods</methodName><params/></methodCall>`
    A `methodResponse` with names, or a `fault` carrying `faultCode`, identifies the service.
 4. Compare controls with the modern counterpart, using your own account: does the old login accept a password without the second factor, a deactivated user, an old password? Does it return more fields?
-5. Parser check: the operator scans the captured POST with `raven-active scan --import call.txt --scope HOST --check xxe.internal_entity`. Evidence of entity expansion continues in `xxe-inband`.
+5. Parser check: the operator saves the captured POST as a curl command and scans it with `raven-active scan --import call.txt --scope HOST --check xxe.internal_entity --allow state-changing` (a POST is a write for the engine; take a harmless method). Evidence of entity expansion continues in `xxe-inband`.
 6. For `.cgi` and `.cfm`, read the public page first and treat parameters like any other input; the injection skills apply unchanged.
 7. Deep SOAP work has its own playbook, `soap-wsdl-testing`; for WordPress use `wordpress-core-and-rest`.
 

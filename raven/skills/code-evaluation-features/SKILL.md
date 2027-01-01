@@ -5,6 +5,7 @@ pack: injection
 mode: guided
 when: param:*formula*, param:*expression*, param:*script*, param:*rule*, path:*/calculat*, path:*/workflow*, path:*/automation*
 cwe: CWE-94, CWE-95
+checks: evali.expression
 ops: analyzers.error_leak
 ---
 # Formula and Script Features
@@ -30,6 +31,7 @@ Here `7*6 = 42` is no finding, since computing is what the product sells. The op
 | `1==1.0` | true | True | true | error, `=` is used |
 | `typeof 1` | number | error | error | error |
 
+   The check `evali.expression` sends one such expression per language family, a product between two joined random strings. On a field that is *meant* to compute, a hit only names the family. On any other parameter of the same product it is a finding, so scan those.
 3. Use errors: an unbalanced bracket mostly yields a parser name (`SyntaxError`, `org.mvel2.CompileException`, `NCalc.EvaluationException`, `lua: [string "..."]`).
 4. Ask about the fence, in one expression each:
    - JavaScript: `typeof process`, `typeof require`, `typeof constructor`, `typeof this`
@@ -38,7 +40,7 @@ Here `7*6 = 42` is no finding, since computing is what the product sells. The op
    - Lua: `type(os)`, `type(io)`
 5. Evaluate what runs *where*. An expression computed in the browser preview and again on the server may use two engines; compare the saved result.
 6. Cross the tenancy line on paper: does the evaluation context contain objects from other customers, such as a global cache or an `org` list? Check with two own workspaces.
-7. Look up the sandbox library: Node's `vm` module is documented as not being a security boundary, and `vm2` was given up by its maintainers after repeated escapes.
+7. Look up the sandbox library: Node's `vm` module is documented as not being a security boundary, and `vm2` has a long record of escapes: it was declared discontinued in 2023, releases resumed later, and 3.10.2 fixed one more (CVE-2026-22709). Compare the version.
 
 ## Judging the result
 | Found | Conclusion |

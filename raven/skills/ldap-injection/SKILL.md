@@ -2,9 +2,10 @@
 name: ldap-injection
 description: Load when a login, people search or group lookup is backed by a directory such as Active Directory or OpenLDAP. Covers filter and DN contexts, narrowing conditions, wildcard signs and the empty-password bind.
 pack: injection
-mode: guided
+mode: auto
 when: param:uid, param:cn, param:samaccountname, param:*group*+has:login, path:*/directory*, path:*/people*, path:*/ldap*
 cwe: CWE-90
+checks: ldapi.error, ldapi.boolean
 ops: analyzers.ldap_injection_surface, analyzers.error_leak
 ---
 # LDAP Injection
@@ -20,13 +21,14 @@ Directory filters are built in prefix notation, `(&(uid=VALUE)(active=TRUE))`, s
 ## Workflow
 1. Recognise the back end: `sAMAccountName`, `DC=`, `CN=`, messages with `LdapErr: DSID-`, a "domain" selector at the login, single sign-on for intranet tools.
 2. Rank the captured inputs with `toolkit_run("analyzers.ldap_injection_surface", ...)`.
-3. Syntax test on a search field: `jsmith(` against `jsmith\28`. The first breaks an unescaped filter, the second is the legal escape for the same character.
-4. Narrowing pair inside an `&` filter, with your own name:
+3. `active_scan(urls, checks=["ldapi.error", "ldapi.boolean"])` on GET inputs that return results. The first needs a filter error that the escaped twin does not cause, the second compares `alic\65` with `alic\66` and the two conditions of step 5. A value that selects nothing shows it no difference, so failed logins stay with the manual steps.
+4. Syntax test on a search field: `jsmith(` against `jsmith\28`. The first breaks an unescaped filter, the second is the legal escape for the same character.
+5. Narrowing pair inside an `&` filter, with your own name:
    - `jsmith)(objectClass=person` keeps the result
    - `jsmith)(objectClass=zq81` empties it
-5. Wildcard: compare `jsmi*` with `jsmith`. In a search box partial matching is normal; in a login, a token check or a "does this name exist" call it is not.
-6. At a login, test the *empty* password once with your own user. Many servers treat a bind with a name and no password as an anonymous success (RFC 4513, unauthenticated bind), and a careless application takes that as authentication.
-7. DN context: when the value builds `uid=VALUE,ou=people,dc=...`, a comma or `+` matters instead. `jsmith,ou=zq81` changes the answer from "wrong password" to "invalid DN" or "no such object".
+6. Wildcard: compare `jsmi*` with `jsmith`. In a search box partial matching is normal; in a login, a token check or a "does this name exist" call it is not.
+7. At a login, test the *empty* password once with your own user. Many servers treat a bind with a name and no password as an anonymous success (RFC 4513, unauthenticated bind), and a careless application takes that as authentication.
+8. DN context: when the value builds `uid=VALUE,ou=people,dc=...`, a comma or `+` matters instead. `jsmith,ou=zq81` changes the answer from "wrong password" to "invalid DN" or "no such object".
 
 ## Reading the answers
 | Text | Meaning |

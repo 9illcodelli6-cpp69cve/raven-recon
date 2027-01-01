@@ -34,6 +34,7 @@ Translate prose into settings that RAVEN can obey, so that a forbidden technique
 | test credentials supplied | use only those, store outside the repo |
 
 4. Choose the operating mode with a reason. Ask-every-time suits unclear rules, production accounts and fragile hosts. Unattended work needs all of these: scope confirmed, automation permitted, rate known, safe class only, a stop contact or emergency stop understood.
+   Check the result before any traffic: `raven-active auto --scope app.example.com --policy rules.txt --dry-run` shows the limits it read from the saved page and the first steps. The text can only tighten them, and Auto stays closed until the operator adds `--rules-reviewed`.
 5. Note reward facts that direct effort: paid severity levels, excluded bug types, rules for known CVEs, duplicates, chains and root causes, disclosure limits.
 6. Write `profile.md` with the settings, the quoted rule behind each and the list of open questions. Before testing a newly found host, run `reportkit.scope_check`.
 7. When the page changes, `reportkit.program_policy_diff` shows what became stricter; stricter rules apply immediately, looser ones after confirmation.

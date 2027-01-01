@@ -34,7 +34,7 @@ Most paid Laravel findings are one of four: a leaked `APP_KEY` or debug page, an
 
 5. Livewire versions: 3.0.0 to 3.6.3 carry CVE-2025-54068 (unauthenticated code execution through property updates). Version only. From 4.3.0 to 4.4.7 the `#[Authorize]` attribute could check one model and run on another when argument keys were reordered (GHSA-mhf7-xp6r-6qrc); testable with two own records.
 6. Eloquent: add `role`, `is_admin`, `team_id` or `email_verified_at` to your own profile update, read back, revert.
-7. Framework versions. Before 12.68.0 and 13.29.0 the `token` guard accepted `api_token[]=0` on MySQL with unhashed tokens and signed in the first user (CVE-2026-114509). The result would be somebody else's identity, so propose it to the operator first: one request to the smallest signed-in route, then stop. Before 12.68.0 and 13.27.0 nested JSON:API includes could call arbitrary model methods, `truncate` among them (CVE-2026-114508): never test this live.
+7. Framework versions. Before 12.68.0 and 13.29.0 the `token` guard accepted `api_token[]=0` on MySQL with unhashed tokens and signed in the first user (CVE-2026-114509). Success means somebody else's identity, so prove it from the version and the guard setting, or in a lab, not live. From 12.45.0 until 12.68.0 and 13.27.0 nested JSON:API includes could call arbitrary model methods, `truncate` among them (CVE-2026-114508): never test this live.
 8. Signed links (`?expires=&signature=`): change the id, drop `expires`, change the host. Then check whether the same controller is also reachable on an unsigned route.
 
 ## Evidence to keep

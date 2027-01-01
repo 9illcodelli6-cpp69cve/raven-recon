@@ -15,11 +15,11 @@ An account contract replaces the protocol's signature check with its own code. V
 
 ## Boundaries
 - Use a local EntryPoint and call `handleOps` yourself. Do not send operations to a public bundler or spend a sponsor's deposit: real money is charged even for a failing operation.
-- The reference EntryPoint is a separate program. Note its version, since behaviour differs: v0.6 `0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789`, v0.7 `0x0000000071727De22E5E9d8BAf0edAc6f37da032`.
+- The reference EntryPoint is a separate program. Note its version, since behaviour differs: v0.6 `0x5FF137D4b0FDCD49DcA30c7CF57E578a026d2789`, v0.7 `0x0000000071727De22E5E9d8BAf0edAc6f37da032`; v0.8 and later have addresses of their own.
 
 ## Workflow
 **Account**
-1. `validateUserOp`: caller must be the EntryPoint; the signature covers `userOpHash` (it includes EntryPoint address and chain id); wrong signatures **return** 1 rather than revert. The return word packs authoriser (20 bytes), `validUntil` (6), `validAfter` (6): look for a swapped order or a `bool` cast that drops the times.
+1. `validateUserOp`: caller must be the EntryPoint; the signature covers `userOpHash` (it includes EntryPoint address and chain id); wrong signatures **return** 1 rather than revert. The return word packs, from the low end, authoriser (20 bytes), `validUntil` (6), `validAfter` (6): look for a swapped order or a `bool` cast that drops the times.
 2. `execute`, `executeBatch`, `installModule`, upgrade functions: reachable only by EntryPoint, self or owner? A module or fallback handler that can call `execute` has the owner's power.
 3. Separate paths: `isValidSignature` (ERC-1271) must bind the account address, or a signature for one wallet serves each wallet of the same owner. Check also that session keys are limited there, and not only in `validateUserOp`.
 4. Session and plug-in limits: selector and target checked on the **inner** call; batch and `delegatecall` modes included; spending caps counted across nonce keys (the nonce is a 192-bit key plus 64-bit sequence, so several channels run in parallel).

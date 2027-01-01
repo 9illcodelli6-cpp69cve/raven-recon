@@ -1,6 +1,6 @@
 ---
 name: request-smuggling-http2-downgrade
-description: Load when a host speaks HTTP/2 to clients and may rewrite requests to HTTP/1.1 for the origin. Covers H2.CL, H2.TE and header injection as an operator-led test, since RAVEN itself sends HTTP/1.1 only.
+description: Load when a host speaks HTTP/2 to clients and may rewrite requests to HTTP/1.1 for the origin. Covers H2.CL, H2.TE and header injection as an operator-led test, since RAVEN never sends malformed HTTP/2.
 pack: server
 mode: guided
 when: has:http2+has:cdn, has:http2+header:via, has:http2+tech:*haproxy*, has:http2+tech:*envoy*, has:http2+has:cache
@@ -13,7 +13,7 @@ ops: analyzers.request_smuggling_review, reqlab.http_raw_diff_requests
 In HTTP/2 the frame layer defines message length, so `content-length` and `transfer-encoding` are only claims. A front end that copies them into an HTTP/1.1 request lets the sender lie to the origin. Plan that test, have the operator carry it out, and interpret it.
 
 ## Boundaries
-- RAVEN has no HTTP/2 client. The agent prepares and evaluates; the operator sends from Burp Suite, whose Inspector can edit HTTP/2 headers.
+- RAVEN's HTTP/2 client serves `h2race` and `grpc` and sends well-formed requests only, so none of these tests can go through it. The agent prepares and evaluates; the operator sends from Burp Suite, whose Inspector can edit HTTP/2 headers.
 - Ask for the programme's position on desync testing and for the intrusive permission before preparing anything.
 - Requests must not leave bytes behind for a stranger. Use one connection per test, low-traffic routes, and timing before content.
 
