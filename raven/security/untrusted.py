@@ -137,7 +137,8 @@ _RUN = re.compile(r"[A-Za-z0-9_-]{16,}")
 _URL = re.compile(r"https?://[^\s\"'<>\\]{1,4096}", re.I)
 _STATIC = re.compile(r"\.(?:js|mjs|css|map|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|mp4|webm|wasm)$", re.I)
 _B64 = re.compile(r"[A-Za-z0-9+/_-]{12,}")
-_HEX = re.compile(r"(?:[0-9a-fA-F]{2}){8,}")
+_HEX = re.compile(r"[0-9a-fA-F]{16,}")
+MAX_RUNS = 2000             # encoded pieces of one request that are decoded
 
 
 def host_of(url: str) -> str:
@@ -197,17 +198,24 @@ def _forms(text: str) -> List[str]:
         plain = unquote(now)
         if plain != now:
             todo.append((plain, depth))
-        for run in [piece for r in _B64.findall(now)[:100] for piece in dict.fromkeys((r, *r.split("/"))) if len(piece) >= 11]:
-            try:
-                raw = base64.b64decode(run.replace("-", "+").replace("_", "/") + "=" * (-len(run) % 4))
-            except (binascii.Error, ValueError):
-                continue
-            if sum(32 <= b < 127 for b in raw) >= 0.9 * len(raw) >= 7:
-                todo.append((raw.decode("latin-1"), depth + 1))
-        for run in _HEX.findall(now)[:100]:
-            raw = bytes.fromhex(run)
-            if all(32 <= b < 127 for b in raw):
-                todo.append((raw.decode("latin-1"), depth + 1))
+        # A letter in front moves the border of the groups, so each run is read from every border.
+        found = []
+        for run in [piece for r in _B64.findall(now)[:MAX_RUNS] for piece in dict.fromkeys((r, *r.split("/"))) if len(piece) >= 11]:
+            for piece in (run[i:] for i in range(4)):
+                piece = piece[:len(piece) - (len(piece) % 4 == 1)]
+                try:
+                    raw = base64.b64decode(piece.replace("-", "+").replace("_", "/") + "=" * (-len(piece) % 4))
+                except (binascii.Error, ValueError):
+                    continue
+                if sum(32 <= b < 127 for b in raw) >= 0.9 * len(raw) >= 7:
+                    found.append(raw.decode("latin-1"))
+        for run in _HEX.findall(now)[:MAX_RUNS]:
+            for piece in (run, run[1:]):
+                raw = bytes.fromhex(piece[:len(piece) // 2 * 2])
+                if all(32 <= b < 127 for b in raw):
+                    found.append(raw.decode("latin-1"))
+        if found:                                # as one text: how many there are must not decide what is looked at
+            todo.append(("\n".join(found), depth + 1))
     return out + [t[::-1] for t in out]
 
 

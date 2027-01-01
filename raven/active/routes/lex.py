@@ -135,7 +135,14 @@ class Src:
         self.m = [-1] * len(self.t)
         self._loose: dict = {}
         self.up = [-1] * len(self.t)
+        self._says: dict = {}
         self._match()
+
+    def says(self, word: str) -> bool:
+        """Does the file hold this lower-case word, in any case? Searched once: this is asked for single tokens."""
+        if word not in self._says:
+            self._says[word] = word in self.text.lower()
+        return self._says[word]
 
     def _add(self, t, k, pos, first):
         self.t.append(t)

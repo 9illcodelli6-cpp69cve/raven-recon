@@ -232,7 +232,7 @@ class DotNet:
         scope = self.scopes[s.name] = Scopes()
         for i in range(s.n):
             x = s.t[i]
-            if x == "Build" and s.t[i - 1] == "." and s.t[i + 1] == "(" and "WebApplication" in s.text:
+            if x == "Build" and s.t[i - 1] == "." and s.t[i + 1] == "(" and s.says("webapplication"):
                 j = i
                 while j > i - 30 and s.t[j] != "=" and not s.first[j]:
                     j -= 1

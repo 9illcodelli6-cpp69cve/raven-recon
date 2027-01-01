@@ -287,7 +287,10 @@ class ToolBox:
                 out["notes"].append(f"The whole body is in the file {file} of this run.")
             except (OSError, UnicodeError):
                 file = None
-            out["hidden"] = {"chars": cut.hidden, "fields": unseen_fields(body, cut)[:100], "file": file}
+            rows = unseen_fields(body, cut)
+            if len(rows) > 100:                  # many of one's own can push the one that matters off the list
+                out["notes"].append(f"{len(rows) - 100} more fields of the hidden part are not listed: read the whole body.")
+            out["hidden"] = {"chars": cut.hidden, "fields": rows[:100], "file": file}
         self._shown = (name, _digest(inp))
         return out
 
@@ -495,8 +498,10 @@ class ToolBox:
     def _t_http_request(self, inp):
         req = _request(inp)
         r = self._auto_send(req) if self._auto else self.ctx["send"](req)
-        if r.get("blocked") or (r.get("error") and not r.get("status")):
-            return _Refusal(f"BLOCKED/FAILED: {one_line(r.get('error') or 'blocked by RAVEN', 500)}"), True
+        if r.get("blocked"):
+            return _Refusal(f"BLOCKED: {one_line(r.get('error') or 'blocked by RAVEN', 500)}"), True
+        if r.get("error") and not r.get("status"):       # may quote the target, which can answer with anything: not RAVEN's words
+            return f"no usable answer: {one_line(r['error'], 500)}", True
         hdrs = "\n".join(f"{k}: {v}" for k, v in list((r.get("headers") or {}).items())[:40])
         body = str(r.get("body", ""))
         oid = self.log.new_id()

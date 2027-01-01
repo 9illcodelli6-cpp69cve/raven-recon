@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import posixpath
+import re
 
 from .model import ANY, METHODS, Endpoint, Guard, Node, Result, Scopes, body_guards, kind_of, type_name
 
@@ -22,6 +23,7 @@ class RsFile(Scopes):
         self.src = src
         self.fns: dict = {}
         self.uses: dict = {}                        # local name -> full path as a list
+        self.mods = set(re.findall(r"\bmod (\w+)", src.text))
         self.made: dict = {}                        # first token of a router expression -> Node
         t, k = src.t, src.k
         attrs: list = []
@@ -106,7 +108,7 @@ class Rust:
             return (f, f.fns[parts[-1]]) if parts[-1] in f.fns else None
         here = posixpath.dirname(f.src.name)
         hits = [r for r in rows if r[0].src.name.endswith((f"/{mod}.rs", f"/{mod}/mod.rs")) or r[0].src.name in (f"{mod}.rs", f"{mod}/mod.rs")]
-        hits = hits or ([r for r in rows if r[0] is f] if f"mod {mod}" in f.src.text else []) or (rows if len(rows) == 1 else [])
+        hits = hits or ([r for r in rows if r[0] is f] if mod in f.mods else []) or (rows if len(rows) == 1 else [])
         return max(hits, key=lambda r: len(posixpath.commonprefix([r[0].src.name, here])), default=None)
 
     # ── handlers ─────────────────────────────────────────────────────────────
@@ -281,7 +283,7 @@ class Rust:
             if x in ("Router", "App") and s.t[j] == "::":
                 j = s.skip_generic(j + 1) if s.t[j + 1] == "<" else j
                 j += s.t[j] == "::"
-                if s.t[j] not in ("new", "default") or s.t[j + 1] != "(" or x == "Router" and "axum" not in s.text:
+                if s.t[j] not in ("new", "default") or s.t[j + 1] != "(" or x == "Router" and not s.says("axum"):
                     continue
                 node = self.new("axum" if x == "Router" else "actix", s, i, "router" if x == "Router" else "App", True, style="colon" if x == "Router" else "brace")
                 close = s.end(j + 1)

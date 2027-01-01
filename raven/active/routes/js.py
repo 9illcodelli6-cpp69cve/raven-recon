@@ -56,6 +56,7 @@ class JsFile(Scopes):
         self.classes: dict = {}                 # "{" -> class name
         self.made: dict = {}                    # token of a constructor call -> Node
         self._arrow_end = (0, -1)
+        self._ends: dict = {}                   # token -> end of the expression it was passed in, see ``stop``
         self._read()
 
     def _read(self) -> None:
@@ -92,14 +93,19 @@ class JsFile(Scopes):
                     self.values.setdefault(x, (j + 1, self.stop(j + 1)))
 
     def stop(self, i: int) -> int:
-        """End of the expression that starts at ``i``."""
+        """End of the expression that starts at ``i``. An expression inside one that was read ends where that one
+        does, so a line such as ``a = b = c = ...`` is read once and not once for each name."""
         s = self.src
         t, m, k = s.t, s.m, s.k
-        j = i
-        while j < min(s.n, i + 2000) and t[j] not in (";", ",", ")", "]", "}"):
+        if i in self._ends:
+            return self._ends[i]
+        j, last, passed = i, min(s.n, i + 2000), []
+        while j < last and t[j] not in (";", ",", ")", "]", "}"):
             if j > i and s.first[j] and k[j] == "i" and (k[j - 1] in "isdn" and t[j - 1] not in ("new", "await", "async", "return") or t[j - 1] in (")", "]", "}")):
                 break
+            passed.append(j)
             j = m[j] + 1 if m[j] > j else j + 1
+        self._ends.update((p, j) for p in passed if j < i + 2000 or p < i + 1000)
         return j
 
     def _import(self, i: int) -> None:
@@ -529,7 +535,7 @@ class Program:
         if index not in fn.nodes:
             name, typ = fn.params[index]
             f = fn.file
-            fw = _TYPED.get(typ) or _PARAMS.get(name) or ("express" if name.endswith("Router") else "fastify" if name in _LOOSE and "fastify" in f.src.text.lower() else "")
+            fw = _TYPED.get(typ) or _PARAMS.get(name) or ("express" if name.endswith("Router") else "fastify" if name in _LOOSE and f.src.says("fastify") else "")
             node = None
             if name and fw:
                 node = Node(fw, f.src, fn.a, fn.name or name, style="colon")

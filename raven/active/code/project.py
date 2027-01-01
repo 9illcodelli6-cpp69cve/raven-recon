@@ -38,6 +38,7 @@ _HEIRS = {
     "php": re.compile(r"\bclass[ \t]+(\w+)\s+((?:extends|implements)\s[^{]{1,400})\{", re.I),
     "js": re.compile(r"\bclass[ \t]+([\w$]+)(?:<[^{]{0,80}>)?\s+((?:extends|implements)\s[^{]{1,300})\{"),
 }
+_SCRIPT, _SCRIPT_END = re.compile(r"<script\b", re.I), re.compile(r"</script\s*>", re.I)
 _SHORTCODE = re.compile(r"add_shortcode\(\s*[^,\n]{1,80},\s*(?:(?:array\(|\[)\s*[^,\n]{1,60},\s*)?['\"]([\w:]+)['\"]")
 # Method names too common to say which class is meant.
 _COMMON = frozenset("""get set run call init main start stop close open read write add remove delete update create save load find send exec execute query filter map reduce forEach push pop append join split replace format render
@@ -339,10 +340,14 @@ class Project:
 
 def _scripts(text: str) -> str:
     """Only the script blocks of a Vue or Svelte file, on their own lines."""
-    out, at = [], 0
-    for m in re.finditer(r"<script\b[^>]*>([\s\S]*?)</script\s*>", text, re.I):
-        out += [re.sub(r"[^\n]+", "", text[at:m.start(1)]), m[1]]
-        at = m.end(1)
+    out, at, pos = [], 0, 0
+    while begin := _SCRIPT.search(text, pos):            # one step forward each time: a tag without an end must not be read again and again
+        first = text.find(">", begin.end()) + 1
+        last = _SCRIPT_END.search(text, first) if first else None
+        if last is None:
+            break
+        out += [re.sub(r"[^\n]+", "", text[at:first]), text[first:last.start()]]
+        at, pos = last.start(), last.end()
     return "".join(out)
 
 

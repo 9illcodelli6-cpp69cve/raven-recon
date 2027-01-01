@@ -135,10 +135,11 @@ def _contradicted(kind: str, seen: Observation, quote: str) -> Optional[str]:
         where, own = _header(seen, "location"), urlsplit(str(seen.request.get("url"))).hostname
         target = urlsplit(where.replace("\\", "/")).hostname
         if 300 <= status < 400 and (not target or target == own):
-            return f"{seen.id} does not lead to another host (Location: {where[:100] or 'none'})"
+            return f"{seen.id} does not lead to another host ({'its Location stays here' if where else 'it has no Location'})"
     if kind == "xss":
-        if re.search(r"json|text/plain", _header(seen, "content-type"), re.I):
-            return f"{seen.id} is not a page a browser would run ({_header(seen, 'content-type')[:60]})"
+        kind_of = re.search(r"json|text/plain", _header(seen, "content-type"), re.I)
+        if kind_of:                              # no text of the target in here: this is told in RAVEN's name
+            return f"{seen.id} is not a page a browser would run ({kind_of[0].lower()})"
         if not re.search(r"[<>\"'`]|javascript:", quote, re.I):
             return f"the quote of {seen.id} holds no character that ends its context: it came back encoded"
     if kind == "cors" and not _header(seen, "access-control-allow-origin"):

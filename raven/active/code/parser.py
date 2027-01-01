@@ -104,4 +104,7 @@ def number(text: str):
 
 
 def cat(line: int, left, right) -> ir.Cat:
+    if isinstance(left, ir.Cat) and len(left.parts) > 50:         # a long chain is extended, not copied for each part
+        left.parts.append(right)
+        return left
     return ir.Cat(line, [*(left.parts if isinstance(left, ir.Cat) else [left]), right])

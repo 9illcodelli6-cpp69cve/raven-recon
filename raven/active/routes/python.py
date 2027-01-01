@@ -286,7 +286,7 @@ class PyProgram:
                 typ = f.src.dotted(note[0])[0].rpartition(".")[2] if note else ""
                 fw = _MAKERS.get(typ, (_PARAMS.get(name),))[0]
                 if fw == "" and name in _PARAMS:
-                    fw = "fastapi" if "fastapi" in f.src.text.lower() else "flask"
+                    fw = "fastapi" if f.src.says("fastapi") else "flask"
                 if fw:
                     d.nodes[index] = self._new(fw, f.src, d.at, d.name)
         return d.nodes[index]
@@ -301,7 +301,7 @@ class PyProgram:
         t = s.t
         for i in range(s.n):
             name = t[i]
-            if name == "namespace" and t[i - 1] == "." and t[i + 1] == "(" and "restx" in s.text:
+            if name == "namespace" and t[i - 1] == "." and t[i + 1] == "(" and s.says("restx"):
                 self._namespace(f, i)
             if name not in _MAKERS or s.k[i] != "i" or t[i + 1] != "(":
                 continue

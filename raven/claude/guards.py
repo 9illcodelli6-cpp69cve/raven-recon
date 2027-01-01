@@ -18,8 +18,13 @@ _READS = ("GET", "HEAD", "OPTIONS")
 
 
 def call_key(name: str, inp: Dict[str, Any]) -> str:
-    """The call without the reason given for it."""
-    return json.dumps([name, {k: v for k, v in inp.items() if k != "purpose"}], sort_keys=True, default=str)
+    """What the call does: without the reason given for it, and a request as it is sent, however it was written down."""
+    what = {k: v for k, v in inp.items() if k != "purpose"}
+    if name == "http_request":
+        from .tools import _request
+        what = _request(inp)
+        what["headers"] = sorted((k.strip().lower(), v.strip()) for k, v in what["headers"].items())
+    return json.dumps([name, what], sort_keys=True, default=str)
 
 
 def changes_something(name: str, inp: Dict[str, Any]) -> bool:

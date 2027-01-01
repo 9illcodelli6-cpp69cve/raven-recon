@@ -400,10 +400,11 @@ def sandbox_ready() -> str:
 
 def _write_nofollow(directory: Path, name: str, data: str) -> None:
     """Create/replace ``directory/name`` WITHOUT following a symlink planted there by a
-    sandboxed command (O_NOFOLLOW) and only as a regular file."""
+    sandboxed command (O_NOFOLLOW) and only as a regular file: a pipe in its place must not
+    make RAVEN wait for a reader (O_NONBLOCK)."""
     import stat
     path = directory / name
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags, 0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -837,8 +838,12 @@ class AgentRun:
     def _perform(self, tool: str, inp: str, req: Optional[dict], sender: Callable) -> Optional[str]:
         if tool == "http":
             r = sender(req)
-            if r.get("blocked") or r.get("error"):
+            if r.get("blocked"):
                 return f"BLOCKED: {one_line(r.get('error') or 'blocked by RAVEN', 500)}"
+            if r.get("error"):                   # may quote the target: not RAVEN's words
+                out = f"no usable answer: {one_line(r['error'], 500)}"
+                self.watch.read(out, host_of(req["url"]), sent=f"{req['url']}\n{request_text(req['headers'], req['body'])}")
+                return neutralise(out)
             hdrs = "\n".join(f"{k}: {v}" for k, v in list((r.get('headers') or {}).items())[:15])
             out = f"HTTP {r.get('status')} {r.get('reason', '')} · {r.get('bytes')} bytes · {r.get('elapsed_ms')} ms\n{hdrs}\n\n{str(r.get('body', ''))[:1200]}"
             self.watch.read(out, host_of(req["url"]), sent=f"{req['url']}\n{request_text(req['headers'], req['body'])}")

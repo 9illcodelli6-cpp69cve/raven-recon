@@ -151,7 +151,8 @@ class Notifier:
             self._log("no desktop notification: this system has no notify-send, osascript or PowerShell")
             return
         argv, extra = command
-        subprocess.run(argv, env={**os.environ, **extra}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        from .runtime.process_executor import child_env
+        subprocess.run(argv, env=child_env(extra, display=True, proxy=False), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        timeout=TIMEOUT + 10, check=True)
 
     def _post(self, kind: str, text: str, counts: dict) -> None:
