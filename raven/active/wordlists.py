@@ -43,7 +43,7 @@ queue tasks tools resources import install install.php setup setup.php upgrade u
 control panel admin-panel adminpanel sysadmin admin/dashboard admin/users admin/config admin/settings admin/logs
 feature-flags app apps mobile sitemap_index.xml feed intranet extranet partner developer developers client clients
 member members team teams staff employee agent agents store product categories category posts events forum community
-jobs careers activity history usage plans pricing wallet secure 2fa verify activate invitations hooks connect node
+jobs careers activity history usage plans pricing wallet secure 2fa verify invitations hooks connect node
 nexus sonar traefik flower sidekiq common shared resource misc sample samples examples demo sandbox tests testing
 yarn.lock manifest.json service-worker.js LICENSE README readme.html wp-includes _nuxt artisan
 """

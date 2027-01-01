@@ -43,6 +43,8 @@ OPERATOR_TOOLS = {"race": "state_changing", "h2race": "state_changing", "upload"
 
 WATCHED = frozenset({"browser", "fingerprint"})     # tools whose requests are ordinary visits, not guesses
 # What feeds the others first, then what finds most per request, then the guesses.
+_OWN_PAGE = re.compile(r"/(?:me|self|whoami|profile|my-?profile|account|my-?account|user-?info|current-?user|session|settings)/?$", re.I)
+_MARK = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|(?<![\w.])\d{6,19}(?![\w.])", re.I)
 TOOL_ORDER = ("history", "jsrecon", "authz", "apitest", "graphql", "mcp", "grpc", "browser", "params", "discover")
 
 
@@ -654,8 +656,23 @@ class Hunt:
             return
         urls = self._new("authz", self._reads(list(self.surface.requests.values())), 150)
         if urls:
-            self._tool("authz", f"Replay {len(urls)} reads as your second account", 0.12, urls=urls[:50], skills=tuple(skills),
-                       requests="\n".join(urls), max_requests=self._share(0.12))
+            marks: list = []
+            own = [u for u in urls if _OWN_PAGE.search(urlsplit(u).path)][:3]
+            if own:
+                self._step(f"Learn what is yours from {len(own)} page(s) about your account", lambda: marks.extend(self._marks(own)),
+                           why="Reads them as both accounts: what only the first one sees marks its data.",
+                           requests=2 * len(own), urls=own, skills=tuple(skills))
+            self._tool("authz", f"Replay {len(urls)} reads as your second account", 0.25, urls=urls[:50], skills=tuple(skills),
+                       requests="\n".join(urls), owner_ids=marks, max_requests=self._share(0.25))
+
+    def _marks(self, urls: list) -> list:
+        """E-mail addresses, uuids and long ids that account A's own pages show and account B's do not."""
+        other = next(iter(self.session.identities.values()))
+        mine, theirs = set(), set()
+        for url in urls:
+            mine |= set(_MARK.findall(self.client.send(Req(url)).body[:200_000]))
+            theirs |= set(_MARK.findall(self.client.send(Req(url, headers=dict(other)), identity=False).body[:200_000]))
+        return sorted(mine - theirs)[:20]
 
     # ── checks ───────────────────────────────────────────────────────────────
     def _scan(self, plan: Dict[tuple, set], who: Dict[str, set], label: str) -> None:

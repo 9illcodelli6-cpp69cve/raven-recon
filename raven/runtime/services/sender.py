@@ -189,6 +189,9 @@ def _send_in_context(payload, context):
         return {"blocked": True, "error": str(exc)}
     except BudgetExhausted as exc:
         return {"blocked": True, "error": str(exc)}
+    admitted = getattr(ctl, "admitted", None)
+    if admitted is not None:                 # the limits of an autopilot run may have ended while this request waited
+        admitted(host)
     try:
         conn.request(method, target, body=data, headers=headers)
         resp = conn.getresponse()  # http.client never auto-follows redirects

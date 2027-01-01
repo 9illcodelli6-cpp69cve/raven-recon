@@ -121,7 +121,7 @@ class Plan:
     module: Any = None
     params: dict = field(default_factory=dict)
     guard: Any = None                          # raven.autopilot.guard.Guard of an agent scan in Auto
-    turn: Optional[Callable] = None            # (host, stop) under a guard: waits for the slot, asks Auto once more
+    turn: Optional[Callable] = None            # (host, stop) under a guard: waits for the slot unless stop is None, then asks Auto once more
     marks: tuple = ()                          # headers the program asks for: on every request, anonymous ones too
     keep: Any = None                           # the scope for storing, when the sending scope also leaves out paused hosts
 
@@ -347,6 +347,11 @@ def _session(plan: Plan, control, stopped: list) -> Session:
             control.rate(host)
         except Cancelled as exc:
             raise cancelled(exc) from None
+        if plan.turn is not None:
+            plan.turn(host, None)
+
+    if plan.turn is not None:
+        control.admitted = lambda host: plan.turn(host, None)      # asked again after the scheduler's own wait
 
     def send(req):
         if plan.turn is not None:
@@ -553,7 +558,8 @@ def submit_agent_scan(params, guard=None, checks=()) -> dict:
         plan.keep = guard.rules.scope
 
         def turn(host, stop):
-            guard.pace(host, stop)
+            if stop is not None:
+                guard.pace(host, stop)
             if not guard.is_auto():
                 raise StopScan(guard.reason)
         plan.turn = turn

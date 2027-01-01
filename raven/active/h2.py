@@ -643,6 +643,8 @@ class H2Sender:
                 if warmup:
                     early = conn.open(first, end=True)
                     conn.run(lambda: early.done)
+                    if client.record is not None:
+                        client.record(warm, _resp(early, started))
                 for head, body in zip(heads, bodies):
                     streams.append(conn.open(head, end=False))
                     conn.send_body(streams[-1], body[:-1], end=False)

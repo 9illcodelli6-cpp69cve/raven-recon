@@ -2,7 +2,7 @@
 name: idor-two-account-replay
 description: Load as the first access-control pass when the operator has two own accounts of equal rank and captured traffic. Replays account A's reads as B and anonymously, then sorts the answers.
 pack: access-logic
-mode: guided
+mode: auto
 when: has:two-accounts, has:login+has:api, has:session+has:json
 cwe: CWE-639, CWE-862
 tools: authz

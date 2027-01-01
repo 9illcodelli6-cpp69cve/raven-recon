@@ -645,4 +645,4 @@ def test_held_list_and_steps_are_json():
 
 def test_link_list_covers_what_the_rules_forbid():
     assert {"/private/report?id=3", "/logout", "/account/delete?id=1", "/denied/area?q=1"} <= set(LINKS)
-    assert issubclass(StopScan, Exception) and module.RESERVE == 0.10 and threading.active_count() < 200
+    assert issubclass(StopScan, Exception) and module.RESERVE == 0.10

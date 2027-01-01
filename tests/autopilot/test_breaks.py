@@ -32,6 +32,7 @@ def test_the_second_accounts_credential_stays_with_the_named_hosts():
 @pytest.mark.parametrize("url", [
     "/pay", "/transfer?to=1&amount=5", "/approve", "/account/close", "/users/5/block", "/invite/accept?token=a", "/x?_method=PUT",
     "/x?_method=patch", "/x?X-HTTP-Method-Override=DELETE", "/cart?action=purchase", "/a/confirm", "/x%3F_method=PUT", "/users/confirmEmail",
+    "/cart/add", "/verify-email?token=ab", "/subscription/end", "/items/5?action=update", "/approve/17",
 ])
 def test_reads_that_act_are_not_followed(url):
     assert dangerous("https://a.example.com" + url)
@@ -39,7 +40,8 @@ def test_reads_that_act_are_not_followed(url):
 
 @pytest.mark.parametrize("url", [
     "/payments", "/search?q=pay", "/blog/how-to-pay-your-bills", "/x?_method=GET", "/products?sort=close", "/closed", "/blocks/5",
-    "/transfers/list", "/api/users?action=view", "/accepted-cards", "/reset-password", "/subscribers",
+    "/transfers/list", "/api/users?action=view", "/accepted-cards", "/reset-password", "/subscribers", "/policies/refund-policy",
+    "/buy/phones?id=3", "/js/transfer.js", "/verify-email", "/address", "/help/how-do-i-close-my-account",
 ])
 def test_ordinary_pages_are_still_read(url):
     assert not dangerous("https://a.example.com" + url)
@@ -88,3 +90,33 @@ def test_intrusive_hunt_sends_reads_only_and_logs_each_one():
         assert {r.method for r in lab.hits} <= {"GET", "HEAD", "OPTIONS"}
         assert all(r.headers.get("x-bug-bounty") == "me" for r in lab.hits)
         assert len(logged) >= len(lab.hits) > 100
+
+
+def test_a_session_header_with_an_unusual_name_is_not_the_programs_header(tmp_path):
+    from raven.active.cli import parser
+    from raven.autopilot.cli import rules_from
+    args = parser().parse_args(["auto", "--scope", "a.example.com", "-H", "X-JWT: eyJhbGciOi", "-H", "X-User: 1001", "-H", "X-Bug-Bounty: me"])
+    assert rules_from(args).headers == (("X-Bug-Bounty", "me"),)
+
+
+@pytest.mark.parametrize("bad", [True, False])
+def test_auto_replays_reads_as_the_second_account(bad):
+    lab = site(False)
+    
+    def note(r):
+        who = {"session=alice": "alice", "session=bob": "bob"}.get(r.headers.get("cookie", ""))
+        if who is None or who == "bob" and not bad:
+            return 403, {"Content-Type": "application/json"}, '{"error": "no"}'
+        return 200, {"Content-Type": "application/json"}, '{"id": 7, "owner": "alice", "email": "alice@example.com", "note": "ravenA-private-words-of-alice"}'
+    lab.routes["/api/notes/7"] = note
+    names = {"session=alice": "alice", "session=bob": "bob"}
+    lab.routes["/api/me"] = lambda r: (200, {"Content-Type": "application/json"}, '{"email": "%s@example.com"}' % names.get(r.headers.get("cookie"), "no"))
+    home = lab.routes["/"]
+    lab.routes["/"] = lambda r: (200, {"Content-Type": "text/html"}, home(r)[2] + '<a href="/api/notes/7">n</a><a href="/api/me">me</a>')
+    with guarded(lab, rules(lab), identities={"bob": {"Cookie": "session=bob"}}) as (guard, session):
+        session.client.headers = (("Cookie", "session=alice"),)
+        session.client.bind_credentials([lab.url("/")])
+        guard.auto()
+        result = Hunt(session, guard, None, Options(browser=False, sweep=False, max_rounds=1)).run([lab.url("/")]).to_dict()
+    hits = [f for f in result["findings"] if f["check_id"].startswith("authz") and "/api/notes/7" in f["url"]]
+    assert bool(hits) is bad, [(s["title"], s["note"]) for s in result["steps"]]

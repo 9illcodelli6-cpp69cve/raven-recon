@@ -59,9 +59,13 @@ class _Run:
         self._steps = self.steps()
         self.hunt = self.mask = None
 
-    def turn(self, host: str, stop: threading.Event) -> None:
-        """Just before each request: one pace for the hunt and the agents, and no request after Auto ended."""
-        self.guard.pace(host, stop)
+    def turn(self, host: str, stop: Optional[threading.Event]) -> None:
+        """Just before each request (``stop`` None: after another wait, no new slot): one pace for the hunt and the agents, and no request after Auto ended."""
+        if stop is not None:
+            self.guard.pace(host, stop)
+        why = self.guard.valid()
+        if why:
+            raise StopScan(why)
         if (self.alone or self.guard._alone) and not self.guard.is_auto():
             raise StopScan(self.guard.reason)
 

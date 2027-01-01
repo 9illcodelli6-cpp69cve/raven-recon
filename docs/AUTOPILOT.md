@@ -156,8 +156,8 @@ raven-active auto --profile program.json --policy rules.txt --dry-run
 - `reviewed` is your statement that you read the rules. `automation` is `allowed`, `forbidden` or `unknown`.
 - `window` is the program's testing hours in **UTC**. It can be set here, on the page and in the API, not by a flag.
 - `deny_checks` takes check ids, tags and tool names. A name that does not exist keeps Auto off.
-- `headers` holds what identifies you to the program. Give a session with `-H` instead. On the command line an `X-...` or
-  `User-Agent` header given with `-H` counts as identification too.
+- `headers` holds what identifies you to the program. Give a session with `-H` instead. On the command line a header given
+  with `-H` counts as identification when the policy text names it or its name says so (`X-Bug-Bounty`, `User-Agent`, ...).
 - With `--scope` as well, the profile must cover every host you name there, and both exclude lists count.
 
 ## What stands between Auto and the target
@@ -195,7 +195,7 @@ Auto lists these under **Held for you** and goes on without them:
 - GraphQL, MCP and gRPC reviews and the `smuggling.timing` check: they send `POST` even when they only read
 - intrusive checks, unless you allowed that class
 - addresses that look like a log-out, a deletion or an action, such as `/pay`, `/invite/accept` or `?_method=PUT`
-- tools that need your data or a write: `race`, `h2race`, `ports`, `upload`, `stored`, `llm`, and the offline tools
+- not listed, but never run by Auto: tools that need your data, a write or ports outside the scope's list: `race`, `h2race`, `ports`, `upload`, `stored`, `llm`, and the offline tools
   `routes`, `contract`, `mobile`
 - browser tests when no browser is installed
 
@@ -248,6 +248,9 @@ it is in scope and that the data is yours.
 
 - **Chains** are suggestions from findings that were seen separately. Nobody ran them together. Each one says
   what would prove it.
+- **Two accounts.** With a session header and `--identity` (or the second account on the page), Auto replays the reads of the first
+  account as the second one and anonymously. It learns which e-mail addresses and ids are yours from pages such as `/me`, and reports an
+  answer that shows them to the other account. Answers it cannot attribute are listed to check by hand.
 - **Skills that fit and need you** are the next things to look at by hand.
 - **Held for you** was not sent. **Not tested** says what was left out and why. No finding does not mean that
   nothing is there.

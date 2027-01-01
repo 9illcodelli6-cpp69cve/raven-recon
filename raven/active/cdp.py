@@ -121,7 +121,7 @@ def browser_flags(profile: str, proxy_port: int, *, pipe: bool, root: bool) -> l
         "--disable-features=Translate,MediaRouter,DialMediaRouteProvider,OptimizationHints,AutofillServerCommunication,"
         "CertificateTransparencyComponentUpdater,InterestFeedContentSuggestions,Prerender2,HttpsUpgrades,"
         "HttpsFirstBalancedModeAutoEnable,LocalNetworkAccessChecks,AvoidCorsURLLoaderRestartOnRedirect,"     # breaks paused redirects
-        "NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch,msForceBrowserSignIn",
+        "NetworkTimeServiceQuerying,AimEnabled,IsolateSandboxedIframes,PreconnectToSearch,msForceBrowserSignIn",
         "--disable-field-trial-config", "--disable-component-extensions-with-background-pages",
         # a quiet, disposable browser
         "--no-first-run", "--no-default-browser-check", "--no-startup-window", "--deny-permission-prompts",

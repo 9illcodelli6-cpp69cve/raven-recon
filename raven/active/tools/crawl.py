@@ -81,7 +81,10 @@ _BAD_WORDS = frozenset((
 # Actions that some applications accept as a plain GET. Words in a value count only behind a parameter that names an action.
 _ACTS = frozenset(("pay", "transfer", "withdraw", "buy", "purchase", "refund", "redeem", "approve", "reject", "decline", "accept",
                    "confirm", "close", "block", "unblock", "suspend", "activate", "enable", "publish", "unpublish", "subscribe",
-                   "follow", "unfollow", "vote", "send", "resend", "submit", "rotate", "regenerate", "impersonate", "promote", "grant"))
+                   "follow", "unfollow", "vote", "send", "resend", "submit", "rotate", "regenerate", "impersonate", "promote", "grant",
+                   "add", "end", "stop", "save"))
+_ABOUT = frozenset("policy policies info information terms faq help guide guides options methods history status page pages list news rates".split())
+_TOKEN_ARG = re.compile(r"(?:token|code|key|hash|sig|signature|otp|ticket)", re.I)
 _ACTION_ARG = frozenset(("action", "act", "do", "cmd", "command", "op", "operation", "task", "event", "func", "function"))
 _METHOD_ARG = re.compile(r"_?(?:http_?)?method(?:_?override)?|x-http-method(?:-override)?", re.I)
 _BAD_PAIRS = frozenset((("log", "out"), ("log", "off"), ("sign", "out"), ("sign", "off"), ("opt", "out"),
@@ -119,8 +122,7 @@ def _bad_words(words: list, strict: bool = True) -> bool:
         or (strict and any(w in _BAD_WORDS for w in words))
 
 
-def dangerous(url: str) -> bool:
-    """True when the words of the path or query say that a request ends the session, destroys something or acts on it."""
+def _plain(url: str) -> str:
     u = urlsplit(url)
     text = u.path + "?" + u.query
     for _ in range(3):
@@ -128,18 +130,36 @@ def dangerous(url: str) -> bool:
         if decoded == text:
             break
         text = decoded
+    return text
+
+
+def acts(url: str) -> bool:
+    """True when the address names an action (pay, accept, block ...) that some applications carry out on a plain GET."""
+    path, _, query = _plain(url).partition("?")
+    pairs = [(n.strip(), v.strip()) for n, _, v in (p.partition("=") for p in re.split(r"[&;?]", query))]
+    for name, value in pairs:
+        if _METHOD_ARG.fullmatch(name) and value.upper() not in ("", "GET", "HEAD") or \
+                set(_words(name)) & _ACTION_ARG and set(_words(value)) & (_ACTS | {"update", "create", "set", "edit", "verify"}):
+            return True
+    # The last part of the path that is no id names the action: /users/5/block, /approve/17, but not /buy/phones.
+    parts = [p for p in re.split(r"[/;]", path) if p and not (
+        re.fullmatch(r"[\W\d_]+|[0-9a-f-]{12,}|.{32,}", p, re.I) or len(p) > 11 and re.search(r"\d", p))]
+    if not parts or _STATIC.search(parts[-1]) or parts[-1].lower().endswith(_SCRIPT_EXT):
+        return False
+    last = _words(parts[-1])
+    if last and len(last) <= 2 and last[0] in _ACTS and last[-1] not in _ABOUT:
+        return True
+    return "verify" in last and any(_TOKEN_ARG.fullmatch(name) for name, _ in pairs)
+
+
+def dangerous(url: str, get: bool = True) -> bool:
+    """True when the words of the address say that a request ends the session or destroys something, and, with ``get``,
+    that a plain GET already acts."""
+    text = _plain(url)
     everything = _words(text)
     if {"password", "passwd", "pwd", "forgot"} & set(everything):    # a "reset password" page is only a form
         text = re.sub("reset", "", text, flags=re.I)
-    path, _, query = text.partition("?")
-    for pair in re.split(r"[&;?]", query):
-        name, _, value = pair.partition("=")
-        if _METHOD_ARG.fullmatch(name.strip()) and value.strip().upper() not in ("", "GET", "HEAD"):
-            return True
-        if set(_words(name)) & _ACTION_ARG and set(_words(value)) & _ACTS:
-            return True
-    return any(w in _ACTS for piece in re.split(r"[/;]", path) if len(words := _words(piece)) <= 2 for w in words) \
-        or any(_bad_words(_words(piece)) for piece in re.split(r"[/?&=;]", text))
+    return any(_bad_words(_words(piece)) for piece in re.split(r"[/?&=;]", text)) or get and acts(url)
 
 
 # ── URL shapes and sample values ─────────────────────────────────────────────
@@ -365,7 +385,7 @@ def form_requests(form, page_url: str) -> list:
             continue
         elif not value and not f.is_hidden:
             value = sample_value(f.name, f.type, "test")
-        risky = risky or f.is_hidden and dangerous("/?" + encode_pairs([(f.name, value)]))
+        risky = risky or f.is_hidden and dangerous("/?" + encode_pairs([(f.name, value)]), form.method.upper() != "POST")
         pairs.append((f.name, value))
     out = []
     for button in form.submit_buttons[:5] or (None,):
@@ -382,7 +402,7 @@ def form_requests(form, page_url: str) -> list:
         else:
             continue
         label = f"{button.name} {button.value}" if button else ""
-        out.append((req, risky or dangerous(action) or _bad_words(_words(label))))
+        out.append((req, risky or dangerous(action, method.upper() != "POST") or _bad_words(_words(label))))
     return out
 
 
@@ -515,7 +535,7 @@ class _Crawler:
 
     def offer_call(self, method: str, url: str, sampled: bool = False, req: Req = None) -> None:
         """A non-GET request: returned, never sent."""
-        if method == "DELETE" or dangerous(url):
+        if method == "DELETE" or dangerous(url, get=False):
             return self.refuse(url, method)
         if len(self.unsent) < MAX_REQUESTS:
             self.unsent.append(req or Req(url, method))

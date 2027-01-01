@@ -333,7 +333,7 @@ def test_real_domxss_link_and_reflection(quick):
                "/reflected": lambda r: (200, HTML, "<title>r</title><p>" + r.query.get("q", ""))})
     with lab.session() as s:
         out = go(s, [lab.url("/link?q=1"), lab.url("/reflected?q=1")], "domxss")
-    got = {f.url.removeprefix(lab.base): (f.check_id, f.severity, f.detail["needs_click"]) for f in out.findings}
+    got = {f.url.removeprefix(lab.base).partition("?")[0]: (f.check_id, f.severity, f.detail["needs_click"]) for f in out.findings}
     assert got == {"/link": ("browser.domxss", "medium", True), "/reflected": ("browser.reflected_xss", "high", False)}, told(out)
 
 
