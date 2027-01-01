@@ -168,6 +168,8 @@ class _Walk:
                 self._condition(s.name)
             elif s.name not in self.fragments or s.name in active:
                 raise _Refused("a fragment is missing, or holds itself")
+            elif len(active) >= MAX_DEPTH:
+                raise _Refused("nested too deeply")
             else:
                 self.used.add(s.name)
                 inner, here = self.fragments[s.name].selections, (*active, s.name)

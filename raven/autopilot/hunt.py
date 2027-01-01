@@ -859,7 +859,9 @@ class Hunt:
             status = {**{u: s for u, (s, _) in self._asked.items()}, **{r.url: self._status[k] for k, r in known if k in self._status}}
             thin = [u for u, (_, nothing) in self._asked.items() if nothing]
             found = follow.further([r for _, r in known], status, thin, self._by_script, self._ledger) if self._ledger is not None else ()
-            fresh = [r for r in dict.fromkeys(found) if self._reads([Req(r.url)]) and (r.url not in status or own_headers(r))]
+            have = {k for k, _ in known}                          # an answer that recon saw and did not keep is asked for once more
+            fresh = [r for r in dict.fromkeys(found) if self._reads([Req(r.url)]) and (
+                r.url not in status or own_headers(r) or status[r.url] < 300 and request_key(r) not in have)]
             with self._entire():
                 todo = self._new("follow", fresh, min(MAX_FOLLOWED, max(1, self.client.remaining - self._floor)))
                 if not todo:
