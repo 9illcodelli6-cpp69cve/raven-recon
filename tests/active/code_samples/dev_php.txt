@@ -1,0 +1,679 @@
+=== wp_ajax_orders vuln
+--- plugin/class-orders.php
+<?php
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class Shop_Orders {
+	public function __construct() {
+		add_action( 'wp_ajax_shop_orders', array( $this, 'orders' ) );
+		add_action( 'wp_ajax_nopriv_shop_orders', array( $this, 'orders' ) );
+	}
+
+	public function orders() {
+		global $wpdb;
+		$customer = sanitize_text_field( wp_unslash( $_POST['customer'] ) );
+		$orderby  = isset( $_POST['orderby'] ) ? sanitize_text_field( $_POST['orderby'] ) : 'id';
+		$table    = $wpdb->prefix . 'shop_orders';
+		$rows     = $wpdb->get_results( "SELECT * FROM {$table} WHERE customer = '{$customer}' ORDER BY {$orderby}" ); // HIT sql
+		wp_send_json_success( $rows );
+	}
+}
+new Shop_Orders();
+=== wp_ajax_orders_prepared safe
+--- plugin/class-orders.php
+<?php
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+class Shop_Orders {
+	const SORTABLE = array( 'id', 'created', 'total' );
+
+	public function __construct() {
+		add_action( 'wp_ajax_shop_orders', array( $this, 'orders' ) );
+	}
+
+	public function orders() {
+		global $wpdb;
+		check_ajax_referer( 'shop_orders', 'nonce' );
+		$customer = sanitize_text_field( wp_unslash( $_POST['customer'] ) );
+		$orderby  = isset( $_POST['orderby'] ) ? sanitize_text_field( $_POST['orderby'] ) : 'id';
+		if ( ! in_array( $orderby, self::SORTABLE, true ) ) {
+			$orderby = 'id';
+		}
+		$limit = absint( $_POST['limit'] );
+		$table = $wpdb->prefix . 'shop_orders';
+		$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT * FROM {$table} WHERE customer = %s ORDER BY {$orderby} LIMIT {$limit}", $customer ) );
+		wp_send_json_success( $rows );
+	}
+}
+new Shop_Orders();
+=== wp_ids_unquoted vuln
+--- plugin/export.php
+<?php
+add_action( 'admin_post_export_users', 'acme_export_users' );
+
+function acme_export_users() {
+	global $wpdb;
+	if ( ! current_user_can( 'read' ) ) {
+		wp_die( 'no' );
+	}
+	$ids  = esc_sql( $_GET['ids'] );
+	$rows = $wpdb->get_results( "SELECT user_login FROM {$wpdb->users} WHERE ID IN ($ids)" ); // HIT sql
+	foreach ( $rows as $row ) {
+		echo esc_html( $row->user_login ) . "\n";
+	}
+}
+=== wp_ids_cast safe
+--- plugin/export.php
+<?php
+add_action( 'admin_post_export_users', 'acme_export_users' );
+
+function acme_export_users() {
+	global $wpdb;
+	if ( ! current_user_can( 'list_users' ) ) {
+		wp_die( 'no' );
+	}
+	$ids   = array_map( 'absint', explode( ',', $_GET['ids'] ) );
+	$marks = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+	$rows  = $wpdb->get_results( $wpdb->prepare( "SELECT user_login FROM {$wpdb->users} WHERE ID IN ($marks)", $ids ) );
+	$list  = implode( ',', $ids );
+	$more  = $wpdb->get_col( "SELECT ID FROM {$wpdb->users} WHERE ID IN ($list)" );
+	$name  = esc_sql( wp_unslash( $_GET['name'] ) );
+	$one   = $wpdb->get_row( "SELECT ID FROM {$wpdb->users} WHERE user_login = '$name'" );
+	foreach ( $rows as $row ) {
+		echo esc_html( $row->user_login ) . "\n";
+	}
+}
+=== wp_shortcode_xss vuln
+--- plugin/shortcode.php
+<?php
+function acme_button( $atts ) {
+	$a = shortcode_atts( array( 'url' => '#', 'label' => 'Go', 'color' => 'blue' ), $atts );
+	$html  = '<a class="btn btn-' . $a['color'] . '" href="' . esc_url( $a['url'] ) . '">';
+	$html .= esc_html( $a['label'] ) . '</a>';
+	return $html; // HIT xss
+}
+add_shortcode( 'acme_button', 'acme_button' );
+
+function acme_notice() {
+	if ( isset( $_GET['acme_msg'] ) ) {
+		?>
+		<div class="notice"><p><?php echo wp_unslash( $_GET['acme_msg'] ); ?></p></div> <!-- HIT xss -->
+		<?php
+	}
+}
+add_action( 'admin_notices', 'acme_notice' );
+=== wp_shortcode_escaped safe
+--- plugin/shortcode.php
+<?php
+function acme_button( $atts ) {
+	$a = shortcode_atts( array( 'url' => '#', 'label' => 'Go', 'color' => 'blue', 'size' => 1 ), $atts );
+	$html  = '<a class="btn btn-' . esc_attr( $a['color'] ) . '" data-n="' . intval( $a['size'] ) . '" href="' . esc_url( $a['url'] ) . '">';
+	$html .= esc_html( $a['label'] ) . '</a>';
+	return $html;
+}
+add_shortcode( 'acme_button', 'acme_button' );
+
+function acme_notice() {
+	if ( isset( $_GET['acme_msg'] ) ) {
+		?>
+		<div class="notice"><p><?php echo esc_html( wp_unslash( $_GET['acme_msg'] ) ); ?></p></div>
+		<?php
+		printf( '<input name="tab" value="%s" data-page="%d">', esc_attr( $_GET['tab'] ), $_GET['paged'] );
+	}
+}
+add_action( 'admin_notices', 'acme_notice' );
+=== laravel_reports vuln
+--- app/Http/Controllers/ReportController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\ReportService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+class ReportController extends Controller
+{
+    public function __construct(private ReportService $reports)
+    {
+    }
+
+    public function index(Request $request)
+    {
+        $sort = $request->input('sort', 'created_at');
+        $rows = DB::table('reports')->orderByRaw($sort . ' desc')->paginate(20); // HIT sql
+        return view('reports.index', compact('rows'));
+    }
+
+    public function export(Request $request)
+    {
+        return $this->reports->export($request->query('name'));
+    }
+}
+--- app/Services/ReportService.php
+<?php
+
+namespace App\Services;
+
+class ReportService
+{
+    private string $dir = '/srv/reports/';
+
+    public function export(string $name)
+    {
+        $file = $this->dir . $name . '.csv';
+        exec('gzip -k ' . $file, $out, $code); // HIT cmd
+        return response()->download($file . '.gz'); // HIT path
+    }
+}
+=== laravel_reports_validated safe
+--- app/Http/Controllers/ReportController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\ReportService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+
+class ReportController extends Controller
+{
+    public function __construct(private ReportService $reports)
+    {
+    }
+
+    public function index(Request $request)
+    {
+        $data = $request->validate(['sort' => 'in:created_at,name', 'dir' => 'required|in:asc,desc', 'q' => 'string']);
+        $rows = DB::table('reports')->orderByRaw($data['sort'] . ' ' . $data['dir'])
+            ->where('title', 'like', '%' . $request->input('q') . '%')
+            ->whereRaw('lower(owner) = ?', [$request->input('owner')])->paginate(20);
+        return view('reports.index', compact('rows'));
+    }
+
+    public function export(Request $request, int $id)
+    {
+        return $this->reports->export($request->query('name'), $id);
+    }
+}
+--- app/Services/ReportService.php
+<?php
+
+namespace App\Services;
+
+class ReportService
+{
+    private string $dir = '/srv/reports/';
+
+    public function export(string $name, int $id)
+    {
+        $file = $this->dir . basename($name) . '.csv';
+        exec('gzip -k ' . escapeshellarg($file) . ' -' . $id, $out, $code);
+        return response()->download($file . '.gz');
+    }
+}
+=== plain_page_include vuln
+--- public/index.php
+<?php
+session_start();
+$page = $_GET['page'] ?? 'home';
+$lang = $_COOKIE['lang'] ?? 'en';
+require 'partials/header.php';
+include 'pages/' . $page . '.php'; // HIT include
+require_once __DIR__ . "/lang/$lang.php"; // HIT include
+=== plain_page_include_map safe
+--- public/index.php
+<?php
+session_start();
+$pages = ['home' => 'home.php', 'about' => 'about.php'];
+$page = $_GET['page'] ?? 'home';
+$lang = $_COOKIE['lang'] ?? 'en';
+if (!isset($pages[$page])) {
+    http_response_code(404);
+    exit;
+}
+if (!preg_match('/^[a-z]{2}$/', $lang)) {
+    $lang = 'en';
+}
+require 'partials/header.php';
+include 'pages/' . $pages[$page];
+include 'more/' . $page . '.php';
+require_once __DIR__ . "/lang/$lang.php";
+=== mysqli_login vuln
+--- login.php
+<?php
+require 'db.php';
+function find_user($conn, $name) {
+    $sql = "SELECT id, hash FROM users WHERE name = '" . $name . "'";
+    return mysqli_query($conn, $sql); // HIT sql
+}
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $name = trim($_POST['name']);
+    $res = find_user($conn, $name);
+    $row = mysqli_fetch_assoc($res);
+    if ($row && password_verify($_POST['pass'], $row['hash'])) {
+        header('Location: ' . $_POST['back']); // HIT redirect
+        exit;
+    }
+    echo '<p>Unknown user ' . $name . '</p>'; // HIT xss
+}
+=== mysqli_login_stmt safe
+--- login.php
+<?php
+require 'db.php';
+function find_user($conn, $name) {
+    $stmt = $conn->prepare("SELECT id, hash FROM users WHERE name = ?");
+    $stmt->bind_param('s', $name);
+    $stmt->execute();
+    return $stmt->get_result();
+}
+function legacy($conn, $name) {
+    $name = mysqli_real_escape_string($conn, $name);
+    return mysqli_query($conn, "SELECT id FROM old_users WHERE name = '$name'");
+}
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $name = trim($_POST['name']);
+    $res = find_user($conn, $name);
+    legacy($conn, $name);
+    header('Location: /account.php?tab=' . $_POST['tab']);
+    echo '<p>Unknown user ' . htmlspecialchars($name, ENT_QUOTES) . '</p>';
+}
+=== cookie_unserialize vuln
+--- lib/Cart.php
+<?php
+class Cart
+{
+    private array $items = [];
+
+    public static function restore(string $raw): self
+    {
+        $cart = new self();
+        $cart->items = unserialize(base64_decode($raw)); // HIT deser
+        return $cart;
+    }
+}
+--- cart.php
+<?php
+require_once 'lib/Cart.php';
+$cart = isset($_COOKIE['cart']) ? Cart::restore($_COOKIE['cart']) : new Cart();
+=== cookie_json safe
+--- lib/Cart.php
+<?php
+class Cart
+{
+    private array $items = [];
+
+    public static function restore(string $raw): self
+    {
+        $cart = new self();
+        $cart->items = json_decode(base64_decode($raw), true) ?: [];
+        $old = unserialize($raw, ['allowed_classes' => false]);
+        return $cart;
+    }
+}
+--- cart.php
+<?php
+require_once 'lib/Cart.php';
+$cart = isset($_COOKIE['cart']) ? Cart::restore($_COOKIE['cart']) : new Cart();
+=== curl_proxy vuln
+--- api/fetch.php
+<?php
+function http_fetch($url, $timeout = 10)
+{
+    $ch = curl_init();
+    curl_setopt($ch, CURLOPT_URL, $url); // HIT ssrf
+    curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+    curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+    return curl_exec($ch);
+}
+$input = json_decode(file_get_contents('php://input'), true);
+header('Content-Type: application/json');
+echo json_encode(['body' => http_fetch($input['url'])]);
+=== curl_proxy_fixed safe
+--- api/fetch.php
+<?php
+function http_fetch($url, $timeout = 10)
+{
+    $ch = curl_init();
+    curl_setopt($ch, CURLOPT_URL, $url);
+    curl_setopt($ch, CURLOPT_TIMEOUT, $timeout);
+    return curl_exec($ch);
+}
+$input = json_decode(file_get_contents('php://input'), true);
+$host = parse_url($input['image'], PHP_URL_HOST);
+header('Content-Type: application/json');
+if (in_array($host, ['img.example.net', 'cdn.example.net'], true)) {
+    http_fetch($input['image']);
+}
+echo json_encode(['body' => http_fetch('https://api.example.net/v1/items/' . $input['id'])]);
+=== upload_avatar vuln
+--- upload.php
+<?php
+$dir = __DIR__ . '/uploads/';
+if (!empty($_FILES['avatar'])) {
+    $name = $_FILES['avatar']['name'];
+    move_uploaded_file($_FILES['avatar']['tmp_name'], $dir . $name); // HIT upload
+    echo 'stored';
+}
+if (isset($_GET['remove'])) {
+    unlink($dir . $_GET['remove']); // HIT path
+}
+=== upload_avatar_checked safe
+--- upload.php
+<?php
+$dir = __DIR__ . '/uploads/';
+if (!empty($_FILES['avatar'])) {
+    $name = $_FILES['avatar']['name'];
+    $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    if (!in_array($ext, ['png', 'jpg'], true)) {
+        die('type');
+    }
+    move_uploaded_file($_FILES['avatar']['tmp_name'], $dir . $name);
+    move_uploaded_file($_FILES['avatar']['tmp_name'], $dir . bin2hex(random_bytes(8)) . '.png');
+}
+if (isset($_GET['remove'])) {
+    unlink($dir . basename($_GET['remove']));
+    $real = realpath($dir . $_GET['other']);
+    if ($real !== false && strpos($real, $dir) === 0) {
+        unlink($real);
+    }
+}
+=== symfony_controller vuln
+--- src/Controller/DocController.php
+<?php
+
+namespace App\Controller;
+
+use Doctrine\DBAL\Connection;
+use Symfony\Component\HttpFoundation\RedirectResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Attribute\Route;
+
+class DocController extends AbstractController
+{
+    public function __construct(private readonly Connection $db)
+    {
+    }
+
+    #[Route('/docs/{type}', methods: ['GET'])]
+    public function list(string $type, Request $request): Response
+    {
+        $rows = $this->db->fetchAllAssociative('SELECT * FROM doc WHERE type = ?', [$type]);
+        $extra = $this->db->executeQuery("SELECT count(*) FROM doc WHERE type = '$type'"); // HIT sql
+        return new Response('<h1>' . $request->query->get('title') . '</h1>'); // HIT xss
+    }
+
+    #[Route('/docs/back', methods: ['GET'])]
+    public function back(Request $request): Response
+    {
+        return new RedirectResponse($request->query->get('to', '/')); // HIT redirect
+    }
+}
+=== symfony_controller_safe safe
+--- src/Controller/DocController.php
+<?php
+
+namespace App\Controller;
+
+use Doctrine\DBAL\Connection;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\Routing\Attribute\Route;
+
+class DocController extends AbstractController
+{
+    public function __construct(private readonly Connection $db)
+    {
+    }
+
+    #[Route('/docs/{type}/{page}', methods: ['GET'])]
+    public function list(string $type, int $page, Request $request): Response
+    {
+        $rows = $this->db->fetchAllAssociative('SELECT * FROM doc WHERE type = ?', [$type]);
+        $extra = $this->db->executeQuery("SELECT count(*) FROM doc LIMIT 10 OFFSET " . $page * 10);
+        $named = $this->db->executeQuery('SELECT * FROM doc WHERE t = ' . $this->db->quote($request->query->get('t')));
+        return new Response('<h1>' . htmlspecialchars($request->query->get('title')) . '</h1>');
+    }
+
+    #[Route('/docs/raw', methods: ['GET'])]
+    public function raw(Request $request): Response
+    {
+        return new JsonResponse(['q' => $request->query->get('q'), 'n' => $request->query->getInt('n')]);
+    }
+
+    #[Route('/docs/back', methods: ['GET'])]
+    public function back(Request $request): Response
+    {
+        return $this->redirectToRoute('docs', ['to' => $request->query->get('to')]);
+    }
+}
+=== wp_rest_settings vuln
+--- plugin/rest.php
+<?php
+add_action( 'rest_api_init', function () {
+	register_rest_route( 'acme/v1', '/log/(?P<name>[^/]+)', array(
+		'methods'             => 'GET',
+		'callback'            => 'acme_rest_log',
+		'permission_callback' => '__return_true',
+	) );
+} );
+
+function acme_rest_log( WP_REST_Request $request ) {
+	$name = $request->get_param( 'name' );
+	$path = WP_CONTENT_DIR . '/acme-logs/' . $name;
+	$body = file_get_contents( $path ); // HIT path
+	$hook = $request['hook'];
+	wp_remote_post( $hook, array( 'body' => $body ) ); // HIT ssrf
+	return new WP_REST_Response( array( 'log' => $body ) );
+}
+=== wp_rest_settings_safe safe
+--- plugin/rest.php
+<?php
+add_action( 'rest_api_init', function () {
+	register_rest_route( 'acme/v1', '/log', array(
+		'methods'             => 'GET',
+		'callback'            => 'acme_rest_log',
+		'permission_callback' => function () { return current_user_can( 'manage_options' ); },
+	) );
+} );
+
+function acme_rest_log( WP_REST_Request $request ) {
+	$name = sanitize_file_name( $request->get_param( 'name' ) );
+	$path = WP_CONTENT_DIR . '/acme-logs/' . $name;
+	$key  = sanitize_key( $request['section'] );
+	$body = file_get_contents( $path ) . file_get_contents( WP_CONTENT_DIR . "/acme/$key.txt" );
+	$hook = $request['hook'];
+	wp_safe_remote_post( $hook, array( 'body' => $body ) );
+	update_option( 'acme_last', $request->get_param( 'name' ) );
+	return new WP_REST_Response( array( 'log' => $body ) );
+}
+=== eval_hooks vuln
+--- tools/run.php
+<?php
+class Runner
+{
+    protected $code;
+
+    public function setCode($code)
+    {
+        $this->code = $code;
+    }
+
+    public function go()
+    {
+        return eval('return ' . $this->code . ';'); // HIT code
+    }
+}
+
+$r = new Runner();
+$r->setCode($_POST['formula']);
+echo (int) $r->go();
+$action = $_GET['a'];
+$action(); // HIT code
+=== eval_hooks_switch safe
+--- tools/run.php
+<?php
+class Runner
+{
+    protected $code = '1 + 1';
+
+    public function setName($name)
+    {
+        $this->name = $name;
+    }
+
+    public function go()
+    {
+        return eval('return ' . $this->code . ';');
+    }
+}
+
+$r = new Runner();
+$r->setName($_POST['formula']);
+echo (int) $r->go();
+switch ($_GET['a']) {
+    case 'clear':
+    case 'rebuild':
+        $action = $_GET['a'];
+        $action();
+        break;
+    default:
+        exit('no');
+}
+=== xml_soap vuln
+--- soap/endpoint.php
+<?php
+$raw = file_get_contents('php://input');
+$doc = new DOMDocument();
+$doc->loadXML($raw, LIBXML_NOENT | LIBXML_DTDLOAD); // HIT xml
+$action = $doc->getElementsByTagName('action')->item(0)->nodeValue;
+$sx = simplexml_load_string($_POST['xml'], 'SimpleXMLElement', LIBXML_NOENT); // HIT xml
+=== xml_soap_plain safe
+--- soap/endpoint.php
+<?php
+$raw = file_get_contents('php://input');
+$doc = new DOMDocument();
+$doc->loadXML($raw);
+$action = $doc->getElementsByTagName('action')->item(0)->nodeValue;
+$sx = simplexml_load_string($_POST['xml'], 'SimpleXMLElement', LIBXML_NONET);
+=== generic_model_save vuln
+--- app/Model.php
+<?php
+abstract class Model
+{
+    protected $table = '';
+    protected PDO $pdo;
+
+    public function __construct(PDO $pdo)
+    {
+        $this->pdo = $pdo;
+    }
+
+    public function update($id, array $data)
+    {
+        $set = [];
+        foreach ($data as $column => $value) {
+            $set[] = "`$column` = " . $this->pdo->quote($value);
+        }
+        $sql = 'UPDATE ' . $this->table . ' SET ' . implode(', ', $set) . ' WHERE id = :id';
+        $stmt = $this->pdo->prepare($sql); // HIT sql
+        return $stmt->execute([':id' => $id]);
+    }
+}
+--- app/Article.php
+<?php
+class Article extends Model
+{
+    protected $table = 'articles';
+}
+--- public/save.php
+<?php
+require '../bootstrap.php';
+$article = new Article($pdo);
+$article->update((int) $_GET['id'], $_POST);
+=== generic_model_fillable safe
+--- app/Model.php
+<?php
+abstract class Model
+{
+    protected $table = '';
+    protected $fillable = ['title', 'body'];
+    protected PDO $pdo;
+
+    public function __construct(PDO $pdo)
+    {
+        $this->pdo = $pdo;
+    }
+
+    public function update($id, array $data)
+    {
+        $set = [];
+        foreach ($data as $column => $value) {
+            if (!in_array($column, $this->fillable, true)) {
+                continue;
+            }
+            $set[] = "`$column` = " . $this->pdo->quote($value);
+        }
+        $sql = 'UPDATE ' . $this->table . ' SET ' . implode(', ', $set) . ' WHERE id = ' . $id;
+        return $this->pdo->exec($sql);
+    }
+}
+--- app/Article.php
+<?php
+class Article extends Model
+{
+    protected $table = 'articles';
+}
+--- public/save.php
+<?php
+require '../bootstrap.php';
+$article = new Article($pdo);
+$article->update((int) $_GET['id'], $_POST);
+=== ci_heredoc vuln
+--- application/controllers/Ping.php
+<?php
+class Ping extends CI_Controller
+{
+    public function index()
+    {
+        $host = $this->input->get('host');
+        $cmd = <<<CMD
+ping -c 3 {$host}
+CMD;
+        $out = `$cmd 2>&1`; // HIT cmd
+        $html = "<pre>$out</pre>";
+        $html .= sprintf('<a href="?host=%s">again</a>', $host);
+        echo $html; // HIT xss
+    }
+}
+=== ci_heredoc_valid safe
+--- application/controllers/Ping.php
+<?php
+class Ping extends CI_Controller
+{
+    private function valid($host)
+    {
+        return filter_var($host, FILTER_VALIDATE_IP) !== false;
+    }
+
+    public function index()
+    {
+        $host = $this->input->get('host');
+        if (!$this->valid($host)) {
+            show_error('host', 400);
+        }
+        $cmd = <<<CMD
+ping -c 3 {$host}
+CMD;
+        $out = `$cmd 2>&1`;
+        $html = "<pre>$out</pre>";
+        $html .= sprintf('<a href="?host=%s">again</a>', urlencode($host));
+        echo $html;
+    }
+}

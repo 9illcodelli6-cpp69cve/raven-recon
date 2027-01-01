@@ -1,0 +1,1057 @@
+=== events_calendar vuln
+--- events/events.php
+<?php
+/* Plugin Name: Events */
+if ( ! defined( 'WPINC' ) ) { die; }
+
+function events_get_filters() {
+	$filters = array();
+	foreach ( array( 'venue', 'month', 'sort' ) as $name ) {
+		if ( isset( $_GET[ 'ev_' . $name ] ) ) {
+			$filters[ $name ] = sanitize_text_field( wp_unslash( $_GET[ 'ev_' . $name ] ) );
+		}
+	}
+	return $filters;
+}
+
+function events_query( $limit = 20 ) {
+	global $wpdb;
+	$filters = events_get_filters();
+	$sql     = 'SELECT p.ID FROM ' . $wpdb->posts . " p WHERE p.post_type = 'event'";
+	if ( ! empty( $filters['venue'] ) ) {
+		$sql .= $wpdb->prepare( ' AND p.post_parent = %d', $filters['venue'] );
+	}
+	$sql .= ' ORDER BY ' . ( $filters['sort'] ?? 'p.post_date' );
+	$sql .= ' LIMIT ' . (int) $limit;
+	return $wpdb->get_col( $sql ); // HIT sql
+}
+add_shortcode( 'events', function () { return count( events_query() ); } );
+=== events_calendar_sorted safe
+--- events/events.php
+<?php
+/* Plugin Name: Events */
+if ( ! defined( 'WPINC' ) ) { die; }
+
+function events_get_filters() {
+	$filters = array();
+	foreach ( array( 'venue', 'month', 'sort' ) as $name ) {
+		if ( isset( $_GET[ 'ev_' . $name ] ) ) {
+			$filters[ $name ] = sanitize_text_field( wp_unslash( $_GET[ 'ev_' . $name ] ) );
+		}
+	}
+	return $filters;
+}
+
+function events_orderby( $requested ) {
+	$map = array( 'date' => 'p.post_date', 'title' => 'p.post_title' );
+	return isset( $map[ $requested ] ) ? $map[ $requested ] : 'p.post_date';
+}
+
+function events_query( $limit = 20 ) {
+	global $wpdb;
+	$filters = events_get_filters();
+	$sql     = 'SELECT p.ID FROM ' . $wpdb->posts . " p WHERE p.post_type = 'event'";
+	if ( ! empty( $filters['venue'] ) ) {
+		$sql .= $wpdb->prepare( ' AND p.post_name = %s', $filters['venue'] );
+	}
+	$sql .= ' ORDER BY ' . events_orderby( $filters['sort'] ?? '' );
+	return $wpdb->get_col( $sql . ' LIMIT ' . (int) $limit );
+}
+add_shortcode( 'events', function () { return count( events_query() ); } );
+=== members_directory vuln
+--- members/includes/class-view.php
+<?php
+class Members_View {
+	private $vars = array();
+
+	public function set( $key, $value ) {
+		$this->vars[ $key ] = $value;
+		return $this;
+	}
+
+	public function render() {
+		$out = '<form class="members-search">';
+		foreach ( $this->vars as $name => $value ) {
+			$out .= '<input name="' . esc_attr( $name ) . '" value="' . $value . '">';
+		}
+		echo $out . '</form>'; // HIT xss
+	}
+}
+--- members/members.php
+<?php
+defined( 'ABSPATH' ) || exit;
+require_once plugin_dir_path( __FILE__ ) . 'includes/class-view.php';
+
+add_action( 'wp_footer', 'members_search_form' );
+function members_search_form() {
+	$view = new Members_View();
+	$view->set( 'q', isset( $_REQUEST['q'] ) ? stripslashes( $_REQUEST['q'] ) : '' );
+	$view->render();
+}
+=== members_directory_attr safe
+--- members/includes/class-view.php
+<?php
+class Members_View {
+	private $vars = array();
+
+	public function set( $key, $value ) {
+		$this->vars[ $key ] = esc_attr( $value );
+		return $this;
+	}
+
+	public function render() {
+		$out = '<form class="members-search">';
+		foreach ( $this->vars as $name => $value ) {
+			$out .= '<input name="' . esc_attr( $name ) . '" value="' . $value . '">';
+		}
+		echo $out . '</form>';
+	}
+}
+--- members/members.php
+<?php
+defined( 'ABSPATH' ) || exit;
+require_once plugin_dir_path( __FILE__ ) . 'includes/class-view.php';
+
+add_action( 'wp_footer', 'members_search_form' );
+function members_search_form() {
+	$view = new Members_View();
+	$view->set( 'q', isset( $_REQUEST['q'] ) ? stripslashes( $_REQUEST['q'] ) : '' );
+	$view->set( 'page', max( 1, intval( $_REQUEST['page'] ) ) );
+	$view->render();
+	wp_localize_script( 'members', 'membersData', array( 'q' => $_REQUEST['q'] ) );
+}
+=== template_editor vuln
+--- editor/class-templates.php
+<?php
+namespace Acme\Editor;
+
+class Templates {
+	const DIR = WP_CONTENT_DIR . '/acme-templates';
+
+	public static function boot() {
+		add_action( 'wp_ajax_acme_save_template', [ self::class, 'save' ] );
+		add_action( 'wp_ajax_acme_load_template', [ self::class, 'load' ] );
+	}
+
+	protected static function file( string $slug ): string {
+		return self::DIR . '/' . $slug . '.html';
+	}
+
+	public static function save() {
+		if ( ! current_user_can( 'edit_posts' ) ) {
+			wp_send_json_error( 'forbidden', 403 );
+		}
+		$written = file_put_contents( self::file( $_POST['slug'] ), wp_kses_post( wp_unslash( $_POST['html'] ) ) ); // HIT path
+		wp_send_json_success( [ 'bytes' => $written ] );
+	}
+
+	public static function load() {
+		$slug = isset( $_GET['slug'] ) ? sanitize_text_field( $_GET['slug'] ) : 'default';
+		wp_send_json_success( [ 'html' => file_get_contents( self::file( $slug ) ) ] ); // HIT path
+	}
+}
+Templates::boot();
+=== template_editor_slug safe
+--- editor/class-templates.php
+<?php
+namespace Acme\Editor;
+
+class Templates {
+	const DIR = WP_CONTENT_DIR . '/acme-templates';
+
+	public static function boot() {
+		add_action( 'wp_ajax_acme_save_template', [ self::class, 'save' ] );
+		add_action( 'wp_ajax_acme_load_template', [ self::class, 'load' ] );
+	}
+
+	protected static function file( string $slug ): string {
+		return self::DIR . '/' . sanitize_title( $slug ) . '.html';
+	}
+
+	public static function save() {
+		if ( ! current_user_can( 'edit_posts' ) ) {
+			wp_send_json_error( 'forbidden', 403 );
+		}
+		$written = file_put_contents( self::file( $_POST['slug'] ), wp_kses_post( wp_unslash( $_POST['html'] ) ) );
+		wp_send_json_success( [ 'bytes' => $written ] );
+	}
+
+	public static function load() {
+		$slug = isset( $_GET['slug'] ) ? sanitize_text_field( $_GET['slug'] ) : 'default';
+		wp_send_json_success( [ 'html' => file_get_contents( self::file( $slug ) ), 'slug' => $slug ] );
+	}
+}
+Templates::boot();
+=== laravel_backup vuln
+--- app/Services/Backup/Dumper.php
+<?php
+
+namespace App\Services\Backup;
+
+interface Dumper
+{
+    public function dump(string $database, string $target): string;
+}
+--- app/Services/Backup/MysqlDumper.php
+<?php
+
+namespace App\Services\Backup;
+
+class MysqlDumper implements Dumper
+{
+    public function dump(string $database, string $target): string
+    {
+        $options = config('backup.options', '--single-transaction');
+
+        return shell_exec("mysqldump {$options} {$database} > {$target}") ?? ''; // HIT cmd
+    }
+}
+--- app/Http/Controllers/BackupController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\Backup\Dumper;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class BackupController extends Controller
+{
+    public function __construct(private readonly Dumper $dumper)
+    {
+    }
+
+    public function store(Request $request)
+    {
+        $this->authorize('backup');
+        $target = storage_path('backups/' . now()->format('Ymd') . '.sql');
+        $this->dumper->dump($request->string('database'), $target);
+
+        return back()->with('status', 'done');
+    }
+
+    public function show(Request $request)
+    {
+        return response()->file(storage_path('backups') . '/' . $request->query('file')); // HIT path
+    }
+}
+=== laravel_backup_listed safe
+--- app/Services/Backup/Dumper.php
+<?php
+
+namespace App\Services\Backup;
+
+interface Dumper
+{
+    public function dump(string $database, string $target): string;
+}
+--- app/Services/Backup/MysqlDumper.php
+<?php
+
+namespace App\Services\Backup;
+
+use Symfony\Component\Process\Process;
+
+class MysqlDumper implements Dumper
+{
+    public function dump(string $database, string $target): string
+    {
+        $process = new Process(['mysqldump', '--result-file=' . $target, $database]);
+        $process->mustRun();
+
+        return $process->getOutput();
+    }
+}
+--- app/Http/Controllers/BackupController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Backup;
+use App\Services\Backup\Dumper;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
+
+class BackupController extends Controller
+{
+    public function __construct(private readonly Dumper $dumper)
+    {
+    }
+
+    public function store(Request $request)
+    {
+        $this->authorize('backup');
+        $target = storage_path('backups/' . now()->format('Ymd') . '.sql');
+        $this->dumper->dump($request->string('database'), $target);
+
+        return redirect()->route('backups.index', ['from' => $request->input('from')]);
+    }
+
+    public function show(Backup $backup)
+    {
+        return response()->file(storage_path('backups') . '/' . $backup->file);
+    }
+}
+=== laravel_filter_trait vuln
+--- app/Models/Concerns/Filterable.php
+<?php
+
+namespace App\Models\Concerns;
+
+use Illuminate\Database\Eloquent\Builder;
+
+trait Filterable
+{
+    public function scopeFilter(Builder $query, array $filters): Builder
+    {
+        foreach ($filters as $column => $value) {
+            $query->whereRaw("LOWER($column) LIKE ?", ['%' . strtolower($value) . '%']); // HIT sql
+        }
+
+        return $query;
+    }
+}
+--- app/Models/Customer.php
+<?php
+
+namespace App\Models;
+
+use App\Models\Concerns\Filterable;
+use Illuminate\Database\Eloquent\Model;
+
+class Customer extends Model
+{
+    use Filterable;
+
+    public static function searchWith(array $filters)
+    {
+        return (new self())->scopeFilter(self::query(), $filters)->limit(50)->get();
+    }
+}
+--- routes/api.php
+<?php
+
+use App\Models\Customer;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
+
+Route::middleware('auth:sanctum')->get('/customers', function (Request $request) {
+    return Customer::searchWith($request->except(['page']));
+});
+=== laravel_filter_trait_columns safe
+--- app/Models/Concerns/Filterable.php
+<?php
+
+namespace App\Models\Concerns;
+
+use Illuminate\Database\Eloquent\Builder;
+
+trait Filterable
+{
+    public function scopeFilter(Builder $query, array $filters): Builder
+    {
+        foreach ($this->filterable as $column) {
+            if (!empty($filters[$column])) {
+                $query->whereRaw("LOWER($column) LIKE ?", ['%' . strtolower($filters[$column]) . '%']);
+            }
+        }
+
+        return $query;
+    }
+}
+--- app/Models/Customer.php
+<?php
+
+namespace App\Models;
+
+use App\Models\Concerns\Filterable;
+use Illuminate\Database\Eloquent\Model;
+
+class Customer extends Model
+{
+    use Filterable;
+
+    protected $filterable = ['name', 'email'];
+
+    public static function searchWith(array $filters)
+    {
+        return (new self())->scopeFilter(self::query(), $filters)->limit(50)->get();
+    }
+}
+--- routes/api.php
+<?php
+
+use App\Models\Customer;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
+
+Route::middleware('auth:sanctum')->get('/customers', function (Request $request) {
+    return Customer::searchWith($request->except(['page']));
+});
+=== guestbook vuln
+--- guestbook/config.php
+<?php
+$db = new mysqli('localhost', 'book', 'secret', 'book');
+function q($sql) {
+    global $db;
+    $res = $db->query($sql); // HIT sql
+    if ($res === false) {
+        die('Query failed');
+    }
+    return $res;
+}
+--- guestbook/index.php
+<?php
+require 'config.php';
+$page = isset($_GET['p']) ? $_GET['p'] : 1;
+$offset = ($page - 1) * 10;
+$res = q("SELECT * FROM entries ORDER BY id DESC LIMIT $offset, 10");
+while ($row = $res->fetch_assoc()) {
+    echo '<div>' . nl2br(htmlspecialchars($row['text'])) . '</div>';
+}
+if (isset($_GET['author'])) {
+    $res = q("SELECT COUNT(*) AS n FROM entries WHERE author = '" . $_GET['author'] . "'");
+    $row = $res->fetch_assoc();
+    echo "<p>{$row['n']} entries by {$_GET['author']}</p>"; // HIT xss
+}
+echo "<a href=\"?p=" . ($page + 1) . "\">next</a>";
+=== guestbook_bound safe
+--- guestbook/config.php
+<?php
+$db = new mysqli('localhost', 'book', 'secret', 'book');
+function q($sql, $params = []) {
+    global $db;
+    $stmt = $db->prepare($sql);
+    if ($params) {
+        $stmt->bind_param(str_repeat('s', count($params)), ...$params);
+    }
+    $stmt->execute();
+    return $stmt->get_result();
+}
+--- guestbook/index.php
+<?php
+require 'config.php';
+$page = isset($_GET['p']) ? max(1, (int) $_GET['p']) : 1;
+$offset = ($page - 1) * 10;
+$res = q("SELECT * FROM entries ORDER BY id DESC LIMIT $offset, 10");
+while ($row = $res->fetch_assoc()) {
+    echo '<div>' . nl2br(htmlspecialchars($row['text'])) . '</div>';
+}
+if (isset($_GET['author'])) {
+    $res = q("SELECT COUNT(*) AS n FROM entries WHERE author = ?", [$_GET['author']]);
+    $row = $res->fetch_assoc();
+    $author = htmlspecialchars($_GET['author']);
+    echo "<p>{$row['n']} entries by {$author}</p>";
+}
+echo "<a href=\"?p=" . ($page + 1) . "\">next</a>";
+=== mailer_cli vuln
+--- lib/Mailer.php
+<?php
+namespace Lib;
+
+class Mailer
+{
+    protected static $sendmail = '/usr/sbin/sendmail';
+
+    public static function send($to, $subject, $body, array $headers = [])
+    {
+        $command = static::$sendmail . ' -t -f ' . ($headers['From'] ?? 'root');
+        $pipe = popen($command, 'w'); // HIT cmd
+        fwrite($pipe, "To: $to\nSubject: $subject\n\n$body");
+        return pclose($pipe) === 0;
+    }
+}
+--- contact/send.php
+<?php
+require_once '../lib/Mailer.php';
+use Lib\Mailer;
+
+$from = filter_input(INPUT_POST, 'email');
+$text = filter_input(INPUT_POST, 'text', FILTER_SANITIZE_SPECIAL_CHARS);
+if ($from && Mailer::send('team@example.net', 'Contact', $text, ['From' => $from])) {
+    header('Location: thanks.php');
+}
+=== mailer_cli_escaped safe
+--- lib/Mailer.php
+<?php
+namespace Lib;
+
+class Mailer
+{
+    protected static $sendmail = '/usr/sbin/sendmail';
+
+    public static function send($to, $subject, $body, array $headers = [])
+    {
+        $command = static::$sendmail . ' -t -f ' . escapeshellarg($headers['From'] ?? 'root');
+        $pipe = popen($command, 'w');
+        fwrite($pipe, "To: $to\nSubject: $subject\n\n$body");
+        return pclose($pipe) === 0;
+    }
+}
+--- contact/send.php
+<?php
+require_once '../lib/Mailer.php';
+use Lib\Mailer;
+
+$from = filter_input(INPUT_POST, 'email', FILTER_VALIDATE_EMAIL);
+$text = filter_input(INPUT_POST, 'text', FILTER_SANITIZE_SPECIAL_CHARS);
+if ($from && Mailer::send('team@example.net', 'Contact', $text, ['From' => $from])) {
+    header('Location: thanks.php');
+    exit;
+}
+echo '<p>' . $text . '</p>';
+=== import_remote vuln
+--- src/Feed/Reader.php
+<?php
+
+namespace App\Feed;
+
+use GuzzleHttp\ClientInterface;
+
+final class Reader
+{
+    public function __construct(private ClientInterface $http)
+    {
+    }
+
+    public function read(string $address): array
+    {
+        $body = (string) $this->http->request('GET', $address)->getBody(); // HIT ssrf
+        $xml = simplexml_load_string($body);
+
+        return iterator_to_array($xml->channel->item, false);
+    }
+}
+--- src/Controller/FeedController.php
+<?php
+
+namespace App\Controller;
+
+use App\Feed\Reader;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Attribute\Route;
+
+final class FeedController extends AbstractController
+{
+    #[Route('/feeds/preview', methods: ['POST'])]
+    public function preview(Request $request, Reader $reader): JsonResponse
+    {
+        $payload = json_decode($request->getContent(), true);
+        $items = $reader->read($payload['address']);
+
+        return $this->json(['count' => \count($items)]);
+    }
+}
+=== import_remote_hosts safe
+--- src/Feed/Reader.php
+<?php
+
+namespace App\Feed;
+
+use GuzzleHttp\ClientInterface;
+
+final class Reader
+{
+    private const HOSTS = ['feeds.example.net', 'news.example.net'];
+
+    public function __construct(private ClientInterface $http)
+    {
+    }
+
+    private function assertAllowed(string $address): void
+    {
+        $parts = parse_url($address);
+        if (($parts['scheme'] ?? '') !== 'https' || !\in_array($parts['host'] ?? '', self::HOSTS, true)) {
+            throw new \DomainException('host');
+        }
+    }
+
+    public function read(string $address): array
+    {
+        $this->assertAllowed($address);
+        $body = (string) $this->http->request('GET', $address)->getBody();
+        $xml = simplexml_load_string($body);
+
+        return iterator_to_array($xml->channel->item, false);
+    }
+}
+--- src/Controller/FeedController.php
+<?php
+
+namespace App\Controller;
+
+use App\Feed\Reader;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Attribute\Route;
+
+final class FeedController extends AbstractController
+{
+    #[Route('/feeds/preview', methods: ['POST'])]
+    public function preview(Request $request, Reader $reader): JsonResponse
+    {
+        $payload = json_decode($request->getContent(), true);
+        $items = $reader->read($payload['address']);
+
+        return $this->json(['count' => \count($items), 'address' => $payload['address']]);
+    }
+}
+=== view_engine vuln
+--- core/View.php
+<?php
+class View
+{
+    protected $data = [];
+    protected $theme;
+
+    public function __construct($theme = 'default')
+    {
+        $this->theme = $theme;
+    }
+
+    public function assign(array $data)
+    {
+        $this->data = array_merge($this->data, $data);
+    }
+
+    public function display($template)
+    {
+        extract($this->data, EXTR_SKIP);
+        include APP . '/themes/' . $this->theme . '/' . $template . '.phtml'; // HIT include
+    }
+}
+--- core/Controller.php
+<?php
+abstract class Controller
+{
+    protected $view;
+
+    public function __construct()
+    {
+        $this->view = new View(isset($_COOKIE['theme']) ? $_COOKIE['theme'] : 'default');
+    }
+
+    protected function redirect($to)
+    {
+        header('Location: ' . $to); // HIT redirect
+        exit;
+    }
+}
+--- controllers/PageController.php
+<?php
+class PageController extends Controller
+{
+    public function show()
+    {
+        $this->view->assign(['title' => 'Page']);
+        $this->view->display('page');
+    }
+
+    public function jump()
+    {
+        $this->redirect($_GET['target']);
+    }
+}
+=== view_engine_themes safe
+--- core/View.php
+<?php
+class View
+{
+    protected $data = [];
+    protected $theme = 'default';
+    protected $themes = ['default', 'dark'];
+
+    public function __construct($theme = 'default')
+    {
+        if (in_array($theme, $this->themes, true)) {
+            $this->theme = $theme;
+        }
+    }
+
+    public function assign(array $data)
+    {
+        $this->data = array_merge($this->data, $data);
+    }
+
+    public function display($template)
+    {
+        extract($this->data, EXTR_SKIP);
+        include APP . '/themes/' . $this->theme . '/' . $template . '.phtml';
+    }
+}
+--- core/Controller.php
+<?php
+abstract class Controller
+{
+    protected $view;
+
+    public function __construct()
+    {
+        $this->view = new View(isset($_COOKIE['theme']) ? $_COOKIE['theme'] : 'default');
+    }
+
+    protected function redirect($to, array $query = [])
+    {
+        header('Location: ' . BASE_URL . '/' . ltrim($to, '/') . '?' . http_build_query($query));
+        exit;
+    }
+}
+--- controllers/PageController.php
+<?php
+class PageController extends Controller
+{
+    public function show()
+    {
+        $this->view->assign(['title' => $_GET['title']]);
+        $this->view->display('page');
+    }
+
+    public function jump()
+    {
+        $this->redirect('pages/list', ['q' => $_GET['target']]);
+    }
+}
+=== attachment_store vuln
+--- forum/attach.php
+<?php
+require_once 'init.php';
+if (!$user->loggedIn()) {
+    header('HTTP/1.1 403 Forbidden');
+    exit;
+}
+$errors = 0;
+foreach ($_FILES['files']['name'] as $i => $name) {
+    $target = 'uploads/' . $user->id . '_' . $name;
+    if (!move_uploaded_file($_FILES['files']['tmp_name'][$i], $target)) { // HIT upload
+        $errors++;
+    }
+}
+if (isset($_GET['download'])) {
+    $file = 'uploads/' . str_replace('../', '', $_GET['download']);
+    header('Content-Disposition: attachment');
+    readfile($file); // HIT path
+}
+=== attachment_store_random safe
+--- forum/attach.php
+<?php
+require_once 'init.php';
+if (!$user->loggedIn()) {
+    header('HTTP/1.1 403 Forbidden');
+    exit;
+}
+$errors = 0;
+$types = ['png' => 'image/png', 'pdf' => 'application/pdf'];
+foreach ($_FILES['files']['name'] as $i => $name) {
+    $extension = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+    if (!isset($types[$extension])) {
+        $errors++;
+        continue;
+    }
+    $target = 'uploads/' . $user->id . '_' . uniqid('', true) . '.' . $extension;
+    move_uploaded_file($_FILES['files']['tmp_name'][$i], $target);
+}
+if (isset($_GET['download'])) {
+    $id = filter_var($_GET['download'], FILTER_VALIDATE_INT);
+    if ($id === false) {
+        exit('id');
+    }
+    header('Content-Disposition: attachment');
+    readfile('uploads/' . $id . '.pdf');
+}
+=== job_queue vuln
+--- queue/Job.php
+<?php
+class Job
+{
+    public $handler;
+    public $payload = [];
+
+    public static function fromString(string $raw): ?Job
+    {
+        $decoded = base64_decode($raw, true);
+        if ($decoded === false || strlen($decoded) > 65536) {
+            return null;
+        }
+        $job = unserialize($decoded); // HIT deser
+        return $job instanceof Job ? $job : null;
+    }
+}
+--- queue/push.php
+<?php
+require 'Job.php';
+$raw = file_get_contents('php://input');
+$data = json_decode($raw);
+$job = Job::fromString($data->job);
+if ($job === null) {
+    http_response_code(422);
+    exit('bad job');
+}
+echo json_encode(['handler' => $job->handler]);
+=== job_queue_json safe
+--- queue/Job.php
+<?php
+class Job
+{
+    public $handler;
+    public $payload = [];
+
+    public static function fromString(string $raw): ?Job
+    {
+        $decoded = base64_decode($raw, true);
+        if ($decoded === false) {
+            return null;
+        }
+        $row = json_decode($decoded, true);
+        $job = new Job();
+        $job->handler = $row['handler'];
+        $job->payload = unserialize($decoded, ['allowed_classes' => false]);
+        return $job;
+    }
+}
+--- queue/push.php
+<?php
+require 'Job.php';
+$raw = file_get_contents('php://input');
+$data = json_decode($raw);
+$job = Job::fromString($data->job);
+if ($job === null) {
+    http_response_code(422);
+    exit('bad job');
+}
+header('Content-Type: application/json');
+echo json_encode(['handler' => $job->handler]);
+=== widget_builder vuln
+--- builder/widget.php
+<?php
+defined( 'ABSPATH' ) || exit;
+
+function builder_widget_shortcode( $atts, $content = '' ) {
+	$defaults = array(
+		'width' => '100%',
+		'class' => 'widget',
+		'link'  => '',
+	);
+	$atts = shortcode_atts( $defaults, $atts, 'builder_widget' );
+	ob_start();
+	?>
+	<div class="<?php echo esc_attr( $atts['class'] ); ?>" style="width:<?php echo $atts['width']; ?>"> <!-- HIT xss -->
+		<a href="<?php echo esc_url( $atts['link'] ); ?>"><?php echo wp_kses_post( $content ); ?></a>
+	</div>
+	<?php
+	return ob_get_clean();
+}
+add_shortcode( 'builder_widget', 'builder_widget_shortcode' );
+
+add_action( 'wp_ajax_nopriv_builder_proxy', 'builder_proxy' );
+function builder_proxy() {
+	$target   = esc_url_raw( $_POST['target'] );
+	$response = wp_remote_get( $target, array( 'timeout' => 5 ) ); // HIT ssrf
+	wp_send_json_success( wp_remote_retrieve_body( $response ) );
+}
+=== widget_builder_escaped safe
+--- builder/widget.php
+<?php
+defined( 'ABSPATH' ) || exit;
+
+function builder_widget_shortcode( $atts, $content = '' ) {
+	$defaults = array(
+		'width' => 100,
+		'class' => 'widget',
+		'link'  => '',
+	);
+	$atts  = shortcode_atts( $defaults, $atts, 'builder_widget' );
+	$width = absint( $atts['width'] );
+	ob_start();
+	?>
+	<div class="<?php echo esc_attr( $atts['class'] ); ?>" style="width:<?php echo $width; ?>%">
+		<a href="<?php echo esc_url( $atts['link'] ); ?>"><?php echo wp_kses_post( $content ); ?></a>
+	</div>
+	<?php
+	return ob_get_clean();
+}
+add_shortcode( 'builder_widget', 'builder_widget_shortcode' );
+
+add_action( 'wp_ajax_nopriv_builder_proxy', 'builder_proxy' );
+function builder_proxy() {
+	$id       = sanitize_key( $_POST['target'] );
+	$response = wp_remote_get( 'https://api.example.net/widgets/' . $id, array( 'timeout' => 5 ) );
+	wp_send_json_success( wp_remote_retrieve_body( $response ) );
+}
+=== orders_repository vuln
+--- src/Repository/OrderRepository.php
+<?php
+declare(strict_types=1);
+
+namespace Shop\Repository;
+
+use PDO;
+
+final class OrderRepository
+{
+    private array $wheres = [];
+
+    public function __construct(private PDO $pdo)
+    {
+    }
+
+    public function byState(?string $state): static
+    {
+        if ($state !== null) {
+            $this->wheres[] = "state = '{$state}'";
+        }
+
+        return $this;
+    }
+
+    public function newerThan(int $days): static
+    {
+        $this->wheres[] = "created_at > NOW() - INTERVAL {$days} DAY";
+
+        return $this;
+    }
+
+    public function all(): array
+    {
+        $sql = 'SELECT * FROM orders';
+        if ($this->wheres !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $this->wheres);
+        }
+
+        return $this->pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC); // HIT sql
+    }
+}
+--- public/orders.php
+<?php
+use Shop\Repository\OrderRepository;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$repository = new OrderRepository(new PDO($_ENV['DSN']));
+$orders = $repository->byState($_GET['state'] ?? null)->newerThan((int) ($_GET['days'] ?? 7))->all();
+header('Content-Type: application/json');
+echo json_encode($orders);
+=== orders_repository_bound safe
+--- src/Repository/OrderRepository.php
+<?php
+declare(strict_types=1);
+
+namespace Shop\Repository;
+
+use PDO;
+
+final class OrderRepository
+{
+    private array $wheres = [];
+    private array $values = [];
+
+    public function __construct(private PDO $pdo)
+    {
+    }
+
+    public function byState(?string $state): static
+    {
+        if ($state !== null) {
+            $this->wheres[] = 'state = ?';
+            $this->values[] = $state;
+        }
+
+        return $this;
+    }
+
+    public function newerThan(int $days): static
+    {
+        $this->wheres[] = "created_at > NOW() - INTERVAL {$days} DAY";
+
+        return $this;
+    }
+
+    public function all(): array
+    {
+        $sql = 'SELECT * FROM orders';
+        if ($this->wheres !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $this->wheres);
+        }
+        $statement = $this->pdo->prepare($sql);
+        $statement->execute($this->values);
+
+        return $statement->fetchAll(PDO::FETCH_ASSOC);
+    }
+}
+--- public/orders.php
+<?php
+use Shop\Repository\OrderRepository;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$repository = new OrderRepository(new PDO($_ENV['DSN']));
+$orders = $repository->byState($_GET['state'] ?? null)->newerThan((int) ($_GET['days'] ?? 7))->all();
+header('Content-Type: application/json');
+echo json_encode($orders);
+=== page_builder_eval vuln
+--- pb/blocks.php
+<?php
+interface Block
+{
+    public function output(array $settings);
+}
+
+class CodeBlock implements Block
+{
+    public function output(array $settings)
+    {
+        $code = trim($settings['code']);
+        ob_start();
+        eval('?>' . $code); // HIT code
+        return ob_get_clean();
+    }
+}
+
+class TextBlock implements Block
+{
+    public function output(array $settings)
+    {
+        return htmlspecialchars($settings['text']);
+    }
+}
+--- pb/preview.php
+<?php
+require 'blocks.php';
+$blocks = ['code' => new CodeBlock(), 'text' => new TextBlock()];
+$input = json_decode($_POST['block'], true);
+$type = $input['type'] === 'code' ? 'code' : 'text';
+$block = $blocks[$type];
+echo json_encode(['html' => $block->output($input['settings'])]);
+=== page_builder_blocks safe
+--- pb/blocks.php
+<?php
+interface Block
+{
+    public function output(array $settings);
+}
+
+class CodeBlock implements Block
+{
+    public function output(array $settings)
+    {
+        return '<pre>' . htmlspecialchars($settings['code']) . '</pre>';
+    }
+}
+
+class TextBlock implements Block
+{
+    public function output(array $settings)
+    {
+        return htmlspecialchars($settings['text']);
+    }
+}
+--- pb/preview.php
+<?php
+require 'blocks.php';
+$blocks = ['code' => new CodeBlock(), 'text' => new TextBlock()];
+$input = json_decode($_POST['block'], true);
+$type = $input['type'] === 'code' ? 'code' : 'text';
+$block = $blocks[$type];
+echo $block->output($input['settings']);

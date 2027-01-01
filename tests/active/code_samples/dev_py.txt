@@ -1,0 +1,826 @@
+=== flask_search_blueprint vuln
+--- shop/search.py
+from flask import Blueprint, request, jsonify
+from .store import ProductStore
+
+bp = Blueprint("search", __name__, url_prefix="/search")
+store = ProductStore()
+
+
+@bp.get("/products")
+def products():
+    term = request.args.get("term", "").strip()
+    order = request.args.get("order", "name")
+    page = request.args.get("page", 1, type=int)
+    rows = store.find(term, order, page)
+    return jsonify([dict(r) for r in rows])
+--- shop/store.py
+import sqlite3
+
+
+class ProductStore:
+    def __init__(self, path="shop.db"):
+        self.conn = sqlite3.connect(path)
+
+    def find(self, term, order, page):
+        sql = "SELECT id, name, price FROM products WHERE name LIKE ?"
+        sql += f" ORDER BY {order} LIMIT 20 OFFSET ?"
+        return self.conn.execute(sql, (f"%{term}%", page * 20)).fetchall()  # HIT sql
+=== flask_search_blueprint_allowlist safe
+--- shop/search.py
+from flask import Blueprint, request, jsonify
+from .store import ProductStore
+
+bp = Blueprint("search", __name__, url_prefix="/search")
+store = ProductStore()
+SORTABLE = {"name": "name", "price": "price", "new": "created_at"}
+
+
+@bp.get("/products")
+def products():
+    term = request.args.get("term", "").strip()
+    order = SORTABLE.get(request.args.get("order"), "name")
+    page = int(request.args.get("page", 1))
+    rows = store.find(term, order, page)
+    return jsonify([dict(r) for r in rows])
+--- shop/store.py
+import sqlite3
+
+
+class ProductStore:
+    def __init__(self, path="shop.db"):
+        self.conn = sqlite3.connect(path)
+
+    def find(self, term, order, page):
+        sql = "SELECT id, name, price FROM products WHERE name LIKE ?"
+        sql += f" ORDER BY {order} LIMIT 20 OFFSET {page * 20}"
+        return self.conn.execute(sql, (f"%{term}%",)).fetchall()
+=== django_raw_report vuln
+--- reports/views.py
+from django.contrib.auth.decorators import login_required
+from django.db import connection
+from django.http import JsonResponse
+
+
+@login_required
+def usage(request):
+    team = request.GET.get("team")
+    since = request.GET["since"]
+    where = ["deleted = false"]
+    if team:
+        where.append("team = '%s'" % team)
+    query = "SELECT day, hits FROM usage WHERE " + " AND ".join(where) + " AND day > %s"
+    with connection.cursor() as cursor:
+        cursor.execute(query, [since])  # HIT sql
+        rows = cursor.fetchall()
+    return JsonResponse({"rows": rows})
+=== django_raw_report_bound safe
+--- reports/views.py
+from django.contrib.auth.decorators import login_required
+from django.db import connection
+from django.http import JsonResponse
+
+
+@login_required
+def usage(request):
+    team = request.GET.get("team")
+    since = request.GET["since"]
+    where, params = ["deleted = false"], []
+    if team:
+        where.append("team = %s")
+        params.append(team)
+    query = "SELECT day, hits FROM usage WHERE " + " AND ".join(where) + " AND day > %s"
+    with connection.cursor() as cursor:
+        cursor.execute(query, params + [since])
+        rows = cursor.fetchall()
+    return JsonResponse({"rows": rows})
+=== fastapi_convert vuln
+--- app/main.py
+import subprocess
+from fastapi import FastAPI, UploadFile
+from pydantic import BaseModel
+
+app = FastAPI()
+
+
+class ConvertJob(BaseModel):
+    source: str
+    width: int = 800
+    fmt: str = "png"
+
+
+def build_command(job):
+    return "convert %s -resize %d out.%s" % (job.source, job.width, job.fmt)
+
+
+@app.post("/convert")
+async def convert(job: ConvertJob):
+    command = build_command(job)
+    done = subprocess.run(command, shell=True, capture_output=True)  # HIT cmd
+    return {"ok": done.returncode == 0}
+=== fastapi_convert_list safe
+--- app/main.py
+import subprocess
+from enum import Enum
+from fastapi import FastAPI
+from pydantic import BaseModel
+
+app = FastAPI()
+
+
+class Fmt(str, Enum):
+    png = "png"
+    webp = "webp"
+
+
+class ConvertJob(BaseModel):
+    source: str
+    width: int = 800
+
+
+@app.post("/convert/{job_id}")
+async def convert(job_id: int, job: ConvertJob):
+    command = ["convert", "--", job.source, "-resize", str(job.width), f"out-{job_id}.png"]
+    done = subprocess.run(command, capture_output=True)
+    subprocess.run(f"logger job={job_id} width={job.width}", shell=True)
+    return {"ok": done.returncode == 0}
+=== flask_download vuln
+--- files/app.py
+import os
+from flask import Flask, request, send_file, abort
+
+app = Flask(__name__)
+ROOT = "/srv/files"
+
+
+@app.route("/download")
+def download():
+    name = request.args.get("name")
+    if not name:
+        abort(400)
+    target = os.path.join(ROOT, name)
+    if not os.path.exists(target):
+        abort(404)
+    return send_file(target, as_attachment=True)  # HIT path
+=== flask_download_resolved safe
+--- files/app.py
+import os
+from flask import Flask, request, send_file, abort
+
+app = Flask(__name__)
+ROOT = "/srv/files"
+
+
+@app.route("/download")
+def download():
+    name = request.args.get("name")
+    if not name:
+        abort(400)
+    target = os.path.realpath(os.path.join(ROOT, name))
+    if not target.startswith(ROOT + os.sep):
+        abort(403)
+    return send_file(target, as_attachment=True)
+=== flask_preview_ssrf vuln
+--- preview/service.py
+import requests
+
+
+class LinkPreview:
+    timeout = 5
+
+    def __init__(self, agent):
+        self.agent = agent
+
+    def fetch(self, url):
+        headers = {"User-Agent": self.agent}
+        return requests.get(url, headers=headers, timeout=self.timeout)  # HIT ssrf
+--- preview/api.py
+from flask import Flask, request, jsonify
+from preview.service import LinkPreview
+
+app = Flask(__name__)
+
+
+@app.post("/preview")
+def preview():
+    body = request.get_json(force=True)
+    page = LinkPreview("raven").fetch(body["url"])
+    return jsonify(title=page.text[:200])
+=== flask_preview_host_list safe
+--- preview/service.py
+import requests
+from urllib.parse import urlparse
+
+HOSTS = ("cdn.example.net", "img.example.net")
+
+
+def checked(url):
+    parts = urlparse(url)
+    if parts.scheme != "https" or parts.hostname not in HOSTS:
+        raise ValueError("host")
+    return url
+
+
+class LinkPreview:
+    def fetch(self, url):
+        return requests.get(checked(url), timeout=5)
+
+    def avatar(self, name):
+        return requests.get("https://avatars.example.net/u/" + name, timeout=5)
+--- preview/api.py
+from flask import Flask, request, jsonify
+from preview.service import LinkPreview
+
+app = Flask(__name__)
+
+
+@app.post("/preview")
+def preview():
+    body = request.get_json(force=True)
+    page = LinkPreview().fetch(body["url"])
+    face = LinkPreview().avatar(body["user"])
+    return jsonify(title=page.text[:200], face=face.status_code)
+=== flask_email_template vuln
+--- mail/preview.py
+from flask import Blueprint, request, render_template_string
+
+bp = Blueprint("mail", __name__)
+LAYOUT = "<html><body>{body}</body></html>"
+
+
+@bp.route("/mail/preview", methods=["POST"])
+def preview():
+    text = request.form.get("body", "")
+    page = LAYOUT.format(body=text)
+    return render_template_string(page, user={"name": "Ada"})  # HIT template
+=== flask_email_template_var safe
+--- mail/preview.py
+from flask import Blueprint, request, render_template_string, render_template
+
+bp = Blueprint("mail", __name__)
+LAYOUT = "<html><body>{{ body }}</body></html>"
+
+
+@bp.route("/mail/preview", methods=["POST"])
+def preview():
+    text = request.form.get("body", "")
+    if request.args.get("full"):
+        return render_template("mail/full.html", body=text)
+    return render_template_string(LAYOUT, body=text)
+=== session_pickle vuln
+--- web/prefs.py
+import base64
+import pickle
+from django.http import HttpResponse
+
+
+def load_prefs(raw):
+    data = base64.b64decode(raw)
+    return pickle.loads(data)  # HIT deser
+
+
+def index(request):
+    raw = request.COOKIES.get("prefs")
+    prefs = load_prefs(raw) if raw else {}
+    return HttpResponse("theme: dark" if prefs.get("dark") else "theme: light")
+=== session_signed_json safe
+--- web/prefs.py
+import json
+import pickle
+from django.core import signing
+from django.http import HttpResponse
+
+DEFAULTS = pickle.dumps({"dark": False})
+
+
+def load_prefs(raw):
+    return json.loads(raw)
+
+
+def index(request):
+    raw = request.COOKIES.get("prefs")
+    prefs = load_prefs(raw) if raw else pickle.loads(DEFAULTS)
+    return HttpResponse("theme: dark" if prefs.get("dark") else "theme: light")
+=== login_next vuln
+--- accounts/views.py
+from django.shortcuts import redirect, render
+from django.contrib.auth import authenticate, login
+
+
+def sign_in(request):
+    target = request.GET.get("next") or "/"
+    if request.method == "POST":
+        user = authenticate(request, username=request.POST["u"], password=request.POST["p"])
+        if user is not None:
+            login(request, user)
+            return redirect(target)  # HIT redirect
+    return render(request, "login.html", {"next": target})
+=== login_next_checked safe
+--- accounts/views.py
+from django.shortcuts import redirect, render
+from django.contrib.auth import authenticate, login
+from django.utils.http import url_has_allowed_host_and_scheme
+
+
+def sign_in(request):
+    target = request.GET.get("next") or "/"
+    if not url_has_allowed_host_and_scheme(target, allowed_hosts={request.get_host()}):
+        target = "/"
+    if request.method == "POST":
+        user = authenticate(request, username=request.POST["u"], password=request.POST["p"])
+        if user is not None:
+            login(request, user)
+            return redirect(target)
+    return redirect("/login?next=" + request.GET.get("next", ""))
+=== odoo_controller vuln
+--- addons/shop_extra/controllers/main.py
+from odoo import http
+from odoo.http import request
+
+
+class ShopExtra(http.Controller):
+
+    @http.route("/shop/extra/stock", type="json", auth="public")
+    def stock(self, product_ids=None, **kw):
+        ids = ",".join(product_ids or [])
+        request.env.cr.execute(  # HIT sql
+            "SELECT product_id, quantity FROM stock_quant WHERE product_id IN (%s)" % ids)
+        return request.env.cr.dictfetchall()
+
+    @http.route("/shop/extra/hello", type="http", auth="public")
+    def hello(self, name="", **kw):
+        return request.make_response("<h1>Hi %s</h1>" % name)  # HIT xss
+=== odoo_controller_bound safe
+--- addons/shop_extra/controllers/main.py
+from odoo import http
+from odoo.http import request
+from odoo.tools import html_escape
+
+
+class ShopExtra(http.Controller):
+
+    @http.route("/shop/extra/stock/<int:tmpl>", type="json", auth="public")
+    def stock(self, tmpl, product_ids=None, **kw):
+        ids = tuple(int(i) for i in product_ids or [])
+        request.env.cr.execute("SELECT product_id FROM stock_quant WHERE product_id IN %s AND tmpl = %s" % ("%s", tmpl), (ids,))
+        return request.env.cr.dictfetchall()
+
+    @http.route("/shop/extra/hello", type="http", auth="public")
+    def hello(self, name="", **kw):
+        order = request.env["sale.order"].sudo().search([("name", "=", name)])
+        return request.make_response("<h1>Hi %s</h1>" % html_escape(name))
+=== upload_tar vuln
+--- imports/views.py
+import io
+import tarfile
+import yaml
+from flask import Blueprint, request
+
+bp = Blueprint("imports", __name__)
+
+
+@bp.post("/imports")
+def create():
+    upload = request.files["archive"]
+    archive = tarfile.open(fileobj=io.BytesIO(upload.read()))
+    archive.extractall("/srv/imports")  # HIT archive
+    meta = yaml.load(request.form["meta"], Loader=yaml.Loader)  # HIT deser
+    upload.save("/srv/raw/" + upload.filename)  # HIT path
+    return {"name": meta.get("name")}
+=== upload_tar_filter safe
+--- imports/views.py
+import io
+import tarfile
+import yaml
+from flask import Blueprint, request
+from werkzeug.utils import secure_filename
+
+bp = Blueprint("imports", __name__)
+
+
+@bp.post("/imports")
+def create():
+    upload = request.files["archive"]
+    archive = tarfile.open(fileobj=io.BytesIO(upload.read()))
+    archive.extractall("/srv/imports", filter="data")
+    meta = yaml.safe_load(request.form["meta"])
+    same = yaml.load(request.form["meta"], Loader=yaml.SafeLoader)
+    upload.save("/srv/raw/" + secure_filename(upload.filename))
+    return {"name": meta.get("name"), "same": same == meta}
+=== flask_greeting vuln
+--- hello/app.py
+from flask import Flask, request, make_response
+from markupsafe import Markup
+
+app = Flask(__name__)
+
+
+def card(title, text):
+    return f'<div class="card"><h2>{title}</h2><p>{text}</p></div>'
+
+
+@app.route("/hello/<name>")
+def hello(name):
+    return card("Hello", name)  # HIT xss
+
+
+@app.route("/note")
+def note():
+    text = request.args.get("t", "")
+    return make_response(card("Note", text))  # HIT xss
+=== flask_greeting_escaped safe
+--- hello/app.py
+from flask import Flask, request, make_response, jsonify
+from markupsafe import escape
+
+app = Flask(__name__)
+
+
+def card(title, text):
+    return f'<div class="card"><h2>{title}</h2><p>{text}</p></div>'
+
+
+@app.route("/hello/<name>")
+def hello(name):
+    return card("Hello", escape(name))
+
+
+@app.route("/note")
+def note():
+    text = request.args.get("t", "")
+    resp = make_response({"note": text})
+    resp.headers["X-Note"] = "1"
+    return {"note": text}, 200
+
+
+@app.route("/raw")
+def raw():
+    return jsonify(text=request.args.get("t", ""))
+=== plugin_eval vuln
+--- calc/server.py
+from aiohttp import web
+
+NAMES = {"pi": 3.14159}
+
+
+async def calc(request):
+    expr = request.query.get("expr", "0")
+    try:
+        value = eval(expr, {"__builtins__": {}}, NAMES)  # HIT code
+    except Exception:
+        raise web.HTTPBadRequest()
+    return web.json_response({"value": value})
+
+
+app = web.Application()
+app.router.add_get("/calc", calc)
+=== plugin_table safe
+--- calc/server.py
+import ast
+import operator
+from aiohttp import web
+
+OPS = {"add": operator.add, "sub": operator.sub}
+
+
+async def calc(request):
+    op = request.query.get("op", "add")
+    if op not in OPS:
+        raise web.HTTPBadRequest()
+    fn = OPS[op]
+    left, right = float(request.query["a"]), float(request.query["b"])
+    return web.json_response({"value": fn(left, right), "tree": ast.literal_eval(request.query.get("x", "1"))})
+
+
+app = web.Application()
+app.router.add_get("/calc", calc)
+=== tornado_logs vuln
+--- admin/logs.py
+import os
+import tornado.web
+
+
+class LogHandler(tornado.web.RequestHandler):
+    base = "/var/log/app/"
+
+    def read_log(self, name):
+        with open(self.base + name) as fh:  # HIT path
+            return fh.read()
+
+    def get(self):
+        name = self.get_argument("file")
+        lines = os.popen("tail -n 100 " + self.base + self.get_argument("tail")).read()  # HIT cmd
+        self.set_header("Content-Type", "text/plain")
+        self.write(self.read_log(name) + lines)
+=== tornado_logs_basename safe
+--- admin/logs.py
+import os
+import re
+import shlex
+import tornado.web
+
+NAME = re.compile(r"^[a-z0-9_-]+\.log$")
+
+
+class LogHandler(tornado.web.RequestHandler):
+    base = "/var/log/app/"
+
+    def read_log(self, name):
+        with open(os.path.join(self.base, os.path.basename(name))) as fh:
+            return fh.read()
+
+    def get(self):
+        name = self.get_argument("file")
+        tail = self.get_argument("tail")
+        if not NAME.match(tail):
+            raise tornado.web.HTTPError(400)
+        lines = os.popen("tail -n 100 " + self.base + tail).read()
+        more = os.popen("head " + shlex.quote(self.get_argument("head"))).read()
+        self.set_header("Content-Type", "text/plain")
+        self.write(self.read_log(name) + lines + more)
+=== sqlalchemy_text vuln
+--- crm/queries.py
+from sqlalchemy import text
+from crm.db import session
+
+
+def contacts(filters):
+    clauses = []
+    for key, value in filters.items():
+        clauses.append(f"{key} = '{value}'")
+    statement = text("SELECT * FROM contacts WHERE " + " AND ".join(clauses))  # HIT sql
+    return session.execute(statement).all()
+--- crm/api.py
+from flask import Blueprint, request, jsonify
+from crm import queries
+
+bp = Blueprint("crm", __name__)
+
+
+@bp.get("/contacts")
+def contacts():
+    return jsonify([tuple(r) for r in queries.contacts(request.args)])
+=== sqlalchemy_orm safe
+--- crm/queries.py
+from sqlalchemy import text, select
+from crm.db import session
+from crm.models import Contact
+
+FIELDS = ("name", "city")
+
+
+def contacts(filters):
+    query = select(Contact)
+    for key in FIELDS:
+        if key in filters:
+            query = query.where(getattr(Contact, key) == filters[key])
+    total = session.execute(text("SELECT count(*) FROM contacts WHERE city = :city"), {"city": filters.get("city")})
+    return session.execute(query).scalars().all(), total
+--- crm/api.py
+from flask import Blueprint, request, jsonify
+from crm import queries
+
+bp = Blueprint("crm", __name__)
+
+
+@bp.get("/contacts")
+def contacts():
+    rows, total = queries.contacts(request.args)
+    return jsonify([r.name for r in rows])
+=== lxml_import vuln
+--- feeds/views.py
+from django.http import JsonResponse
+from django.views import View
+from lxml import etree
+
+
+class FeedImport(View):
+    def post(self, request):
+        parser = etree.XMLParser(resolve_entities=True, no_network=False)
+        root = etree.fromstring(request.body, parser)  # HIT xml
+        return JsonResponse({"items": len(root)})
+=== lxml_import_safe safe
+--- feeds/views.py
+from django.http import JsonResponse
+from django.views import View
+from lxml import etree
+
+SAFE = etree.XMLParser(resolve_entities=False)
+
+
+class FeedImport(View):
+    def post(self, request):
+        root = etree.fromstring(request.body, SAFE)
+        other = etree.fromstring(request.body, parser=etree.XMLParser(resolve_entities=False, no_network=True))
+        return JsonResponse({"items": len(root) + len(other)})
+=== pathlib_wiki vuln
+--- wiki/store.py
+from pathlib import Path
+
+ROOT = Path("/srv/wiki")
+
+
+def page_path(slug):
+    return ROOT / (slug + ".md")
+
+
+def read(slug):
+    return page_path(slug).read_text()  # HIT path
+--- wiki/app.py
+from fastapi import FastAPI, Query
+from wiki import store
+
+app = FastAPI()
+
+
+@app.get("/page")
+def page(slug: str = Query(...)):
+    return {"text": store.read(slug)}
+=== pathlib_wiki_resolved safe
+--- wiki/store.py
+from pathlib import Path
+
+ROOT = Path("/srv/wiki").resolve()
+
+
+def page_path(slug):
+    target = (ROOT / (slug + ".md")).resolve()
+    if ROOT not in target.parents:
+        raise FileNotFoundError(slug)
+    return target
+
+
+def read(slug):
+    return page_path(slug).read_text()
+--- wiki/app.py
+from fastapi import FastAPI, Query
+from wiki import store
+
+app = FastAPI()
+
+
+@app.get("/page")
+def page(slug: str = Query(...)):
+    return {"text": store.read(slug)}
+
+
+@app.get("/p/{slug}")
+def short(slug: str):
+    return {"text": open("/srv/wiki/" + slug).read()}
+=== drf_bulk_update vuln
+--- api/views.py
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.db import connection
+
+
+class Bulk(APIView):
+    table = "stock"
+
+    def post(self, request, shop_id):
+        pairs = []
+        for column, value in request.data.items():
+            pairs.append(column + " = %s")
+        self.write(", ".join(pairs), list(request.data.values()), shop_id)
+        return Response({"ok": True})
+
+    def write(self, columns, values, shop_id):
+        sql = "UPDATE {} SET {} WHERE shop_id = %s".format(self.table, columns)
+        with connection.cursor() as cur:
+            cur.execute(sql, [*values, shop_id])  # HIT sql
+--- api/urls.py
+from django.urls import path
+from . import views
+
+urlpatterns = [path("shops/<int:shop_id>/bulk/", views.Bulk.as_view())]
+=== drf_bulk_update_fixed safe
+--- api/views.py
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from django.db import connection
+
+COLUMNS = frozenset({"price", "amount"})
+
+
+class Bulk(APIView):
+    table = "stock"
+
+    def post(self, request, shop_id):
+        pairs, values = [], []
+        for column, value in request.data.items():
+            if column not in COLUMNS:
+                continue
+            pairs.append(column + " = %s")
+            values.append(value)
+        self.write(", ".join(pairs), values, shop_id)
+        return Response({"ok": True})
+
+    def write(self, columns, values, shop_id):
+        sql = "UPDATE {} SET {} WHERE shop_id = {}".format(self.table, columns, shop_id)
+        with connection.cursor() as cur:
+            cur.execute(sql, values)
+--- api/urls.py
+from django.urls import path
+from . import views
+
+urlpatterns = [path("shops/<int:shop_id>/bulk/", views.Bulk.as_view())]
+=== job_object_fields vuln
+--- jobs/runner.py
+import os
+
+
+class Job:
+    def __init__(self, name, args=None):
+        self.name = name
+        self.args = args or []
+        self.log = []
+
+    def describe(self):
+        return f"{self.name}: {len(self.args)} arguments"
+
+    def run(self):
+        command = f"/opt/jobs/{self.name}.sh"
+        os.system(command)  # HIT cmd
+--- jobs/web.py
+from bottle import request, route
+from jobs.runner import Job
+
+
+@route("/jobs", method="POST")
+def start():
+    job = Job(request.forms.get("x", ""))
+    job.name = request.params["job"]
+    job.run()
+    return job.describe()
+=== job_object_fields_safe safe
+--- jobs/runner.py
+import os
+
+
+class Job:
+    KNOWN = ("cleanup", "reindex")
+
+    def __init__(self, name, args=None):
+        if name not in self.KNOWN:
+            raise ValueError("unknown job")
+        self.name = name
+        self.title = ""
+
+    def describe(self):
+        return f"{self.name}: {self.title}"
+
+    def run(self):
+        command = f"/opt/jobs/{self.name}.sh"
+        os.system(command)
+--- jobs/web.py
+from bottle import request, route
+from jobs.runner import Job
+
+
+@route("/jobs", method="POST")
+def start():
+    job = Job(request.params["job"])
+    job.title = request.params["title"]
+    job.run()
+    return {"text": job.describe()}
+=== stdlib_server vuln
+--- srv/main.py
+import http.server
+import urllib.parse
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        parts = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parts.query)
+        name = query.get("f", ["index.html"])[0]
+        with open("static/" + name, "rb") as fh:  # HIT path
+            body = fh.read()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)
+=== stdlib_server_guard safe
+--- srv/main.py
+import http.server
+import urllib.parse
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        parts = urllib.parse.urlparse(self.path)
+        query = urllib.parse.parse_qs(parts.query)
+        name = query.get("f", ["index.html"])[0]
+        try:
+            number = int(name)
+        except ValueError:
+            number = 0
+        if ".." in name or name.startswith("/"):
+            self.send_error(400)
+            return
+        with open("static/" + name, "rb") as fh:
+            body = fh.read()
+        with open("static/%s.bin" % number, "rb") as fh:
+            body += fh.read()
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(body)

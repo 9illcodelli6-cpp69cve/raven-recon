@@ -12,7 +12,7 @@ CHECK_MODULES = (
     "oauth", "ldapi", "xpathi", "evali", "esi", "csrf", "storage", "apiver",
 )
 TOOL_MODULES = (
-    "apitest", "authz", "browser", "chains", "contract", "crawl", "discover", "fingerprint", "graphql", "grpc",
+    "apitest", "authz", "browser", "chains", "code", "contract", "crawl", "discover", "fingerprint", "graphql", "grpc",
     "h2race", "history", "jsrecon", "llm", "mcp", "mobile", "oob_listen", "params", "ports", "race", "routes",
     "stored", "subs", "templates", "tls", "upload", "verify",
 )

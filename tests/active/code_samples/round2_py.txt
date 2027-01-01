@@ -1,0 +1,1088 @@
+=== inventory_service vuln
+--- inventory/__init__.py
+from flask import Flask
+
+
+def create_app():
+    app = Flask(__name__)
+    from .web import blueprint
+    app.register_blueprint(blueprint, url_prefix="/inventory")
+    return app
+--- inventory/database.py
+import psycopg2
+import psycopg2.extras
+
+
+class Database:
+    _instance = None
+
+    def __init__(self, dsn):
+        self._conn = psycopg2.connect(dsn)
+
+    @classmethod
+    def get(cls):
+        if cls._instance is None:
+            cls._instance = cls("dbname=inventory")
+        return cls._instance
+
+    def select(self, statement, params=None):
+        with self._conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(statement, params or ())  # HIT sql
+            return cur.fetchall()
+--- inventory/repository.py
+from .database import Database
+
+
+class PartRepository:
+    COLUMNS = "id, sku, title, quantity"
+
+    def list_parts(self, warehouse=None, sort_by="sku", descending=False):
+        statement = f"SELECT {self.COLUMNS} FROM parts"
+        params = []
+        if warehouse:
+            statement += " WHERE warehouse = %s"
+            params.append(warehouse)
+        direction = "DESC" if descending else "ASC"
+        statement += " ORDER BY " + sort_by + " " + direction
+        return Database.get().select(statement, params)
+--- inventory/web.py
+from flask import Blueprint, jsonify, request
+
+from .repository import PartRepository
+
+blueprint = Blueprint("inventory", __name__)
+
+
+@blueprint.route("/parts")
+def parts():
+    repository = PartRepository()
+    rows = repository.list_parts(
+        warehouse=request.args.get("warehouse"),
+        sort_by=request.args.get("sort", "sku"),
+        descending="desc" in request.args,
+    )
+    return jsonify(parts=[dict(row) for row in rows])
+=== inventory_service_mapped safe
+--- inventory/database.py
+import psycopg2
+import psycopg2.extras
+
+
+class Database:
+    _instance = None
+
+    def __init__(self, dsn):
+        self._conn = psycopg2.connect(dsn)
+
+    @classmethod
+    def get(cls):
+        if cls._instance is None:
+            cls._instance = cls("dbname=inventory")
+        return cls._instance
+
+    def select(self, statement, params=None):
+        with self._conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(statement, params or ())
+            return cur.fetchall()
+--- inventory/repository.py
+from .database import Database
+
+
+class PartRepository:
+    COLUMNS = "id, sku, title, quantity"
+    SORTS = {"sku": "sku", "title": "lower(title)", "stock": "quantity"}
+
+    def list_parts(self, warehouse=None, sort_by="sku", descending=False):
+        statement = f"SELECT {self.COLUMNS} FROM parts"
+        params = []
+        if warehouse:
+            statement += " WHERE warehouse = %s"
+            params.append(warehouse)
+        try:
+            column = self.SORTS[sort_by]
+        except KeyError:
+            column = "sku"
+        statement += f" ORDER BY {column} {'DESC' if descending else 'ASC'}"
+        return Database.get().select(statement, params)
+--- inventory/web.py
+from flask import Blueprint, jsonify, request
+
+from .repository import PartRepository
+
+blueprint = Blueprint("inventory", __name__)
+
+
+@blueprint.route("/parts")
+def parts():
+    repository = PartRepository()
+    rows = repository.list_parts(
+        warehouse=request.args.get("warehouse"),
+        sort_by=request.args.get("sort", "sku"),
+        descending="desc" in request.args,
+    )
+    return jsonify(parts=[dict(row) for row in rows])
+=== backup_api vuln
+--- backup/api.py
+import logging
+import subprocess
+from typing import Optional
+
+from fastapi import APIRouter, Body, HTTPException
+
+router = APIRouter(prefix="/backups")
+log = logging.getLogger(__name__)
+
+
+def _shell(command: str) -> str:
+    log.info("running %s", command)
+    result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)  # HIT cmd
+    if result.returncode:
+        raise HTTPException(500, result.stderr)
+    return result.stdout
+
+
+@router.post("/")
+async def start_backup(database: str = Body(...), label: Optional[str] = Body(None)):
+    target = f"/backups/{label or 'manual'}.sql.gz"
+    _shell(f"pg_dump {database} | gzip > {target}")
+    return {"target": target}
+=== backup_api_quoted safe
+--- backup/api.py
+import logging
+import re
+import shlex
+import subprocess
+from typing import Optional
+
+from fastapi import APIRouter, Body, HTTPException
+
+router = APIRouter(prefix="/backups")
+log = logging.getLogger(__name__)
+LABEL = re.compile(r"[a-z0-9_-]{1,40}")
+
+
+def _shell(command: str) -> str:
+    log.info("running %s", command)
+    result = subprocess.run(["bash", "-c", command], capture_output=True, text=True)
+    if result.returncode:
+        raise HTTPException(500, result.stderr)
+    return result.stdout
+
+
+@router.post("/")
+async def start_backup(database: str = Body(...), label: Optional[str] = Body(None)):
+    if label and not LABEL.fullmatch(label):
+        raise HTTPException(422, "label")
+    target = f"/backups/{label or 'manual'}.sql.gz"
+    _shell(f"pg_dump {shlex.quote(database)} | gzip > {target}")
+    return {"target": target}
+=== media_proxy vuln
+--- media/views.py
+import urllib.request
+from django.conf import settings
+from django.http import HttpResponse, HttpResponseBadRequest
+from django.views.decorators.http import require_GET
+
+
+def _download(address):
+    req = urllib.request.Request(address, headers={"User-Agent": settings.USER_AGENT})
+    with urllib.request.urlopen(req, timeout=5) as response:  # HIT ssrf
+        return response.read(), response.headers.get("Content-Type", "image/png")
+
+
+@require_GET
+def proxy(request):
+    address = request.GET.get("u")
+    if not address:
+        return HttpResponseBadRequest("missing u")
+    if not address.startswith("http"):
+        address = "http://" + address
+    body, kind = _download(address)
+    return HttpResponse(body, content_type=kind)
+=== media_proxy_netloc safe
+--- media/views.py
+import urllib.request
+from urllib.parse import urlsplit, quote
+from django.conf import settings
+from django.http import HttpResponse, HttpResponseBadRequest
+from django.views.decorators.http import require_GET
+
+
+def _download(address):
+    req = urllib.request.Request(address, headers={"User-Agent": settings.USER_AGENT})
+    with urllib.request.urlopen(req, timeout=5) as response:
+        return response.read()
+
+
+def _is_ours(address):
+    parts = urlsplit(address)
+    return parts.scheme == "https" and parts.netloc in settings.MEDIA_HOSTS
+
+
+@require_GET
+def proxy(request):
+    address = request.GET.get("u")
+    if not address or not _is_ours(address):
+        return HttpResponseBadRequest("bad u")
+    return HttpResponse(_download(address), content_type="image/png")
+
+
+@require_GET
+def thumb(request):
+    name = quote(request.GET["n"], safe="")
+    return HttpResponse(_download(f"{settings.THUMBS}/t/{name}"), content_type="image/png")
+=== attachments_cbv vuln
+--- tickets/urls.py
+from django.urls import path
+from .views import AttachmentView
+
+urlpatterns = [path("tickets/<int:ticket>/files/<path:filename>", AttachmentView.as_view())]
+--- tickets/views.py
+import os
+from django.conf import settings
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.http import FileResponse, Http404
+from django.views import View
+
+
+class AttachmentView(LoginRequiredMixin, View):
+    def folder(self, ticket):
+        return os.path.join(settings.MEDIA_ROOT, "tickets", str(ticket))
+
+    def get(self, request, ticket, filename):
+        full = os.path.join(self.folder(ticket), filename)
+        if not os.path.isfile(full):
+            raise Http404()
+        return FileResponse(open(full, "rb"))  # HIT path
+=== attachments_cbv_lookup safe
+--- tickets/urls.py
+from django.urls import path
+from .views import AttachmentView, ExportView
+
+urlpatterns = [
+    path("tickets/<int:ticket>/files/<path:filename>", AttachmentView.as_view()),
+    path("tickets/<int:ticket>/export", ExportView.as_view()),
+]
+--- tickets/views.py
+import os
+from django.conf import settings
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.http import FileResponse, Http404
+from django.shortcuts import get_object_or_404
+from django.views import View
+from .models import Attachment
+
+
+class AttachmentView(LoginRequiredMixin, View):
+    def get(self, request, ticket, filename):
+        row = get_object_or_404(Attachment, ticket_id=ticket, name=filename)
+        return FileResponse(open(row.file.path, "rb"))
+
+
+class ExportView(LoginRequiredMixin, View):
+    def get(self, request, ticket):
+        kind = request.GET.get("kind", "csv")
+        if kind not in {"csv", "json"}:
+            raise Http404()
+        return FileResponse(open(os.path.join(settings.MEDIA_ROOT, "exports", f"{ticket}.{kind}"), "rb"))
+=== notify_templates vuln
+--- notify/render.py
+from jinja2 import Environment, FileSystemLoader
+
+env = Environment(loader=FileSystemLoader("templates"))
+
+
+class Message:
+    def __init__(self, subject, body):
+        self.subject = subject
+        self.body = body
+
+    def render(self, **context):
+        template = env.from_string(self.body)  # HIT template
+        return template.render(subject=self.subject, **context)
+--- notify/routes.py
+from flask import Blueprint, request, g, jsonify
+from notify.render import Message
+
+routes = Blueprint("notify", __name__)
+
+
+@routes.route("/messages/test", methods=["POST"])
+def test_message():
+    payload = request.get_json()
+    message = Message(payload.get("subject", "test"), payload["body"])
+    return jsonify(html=message.render(user=g.user))
+=== notify_templates_file safe
+--- notify/render.py
+from jinja2 import Environment, FileSystemLoader, select_autoescape
+
+env = Environment(loader=FileSystemLoader("templates"), autoescape=select_autoescape())
+DEFAULT = env.from_string("{{ subject }}: {{ body }}")
+
+
+class Message:
+    def __init__(self, subject, body):
+        self.subject = subject
+        self.body = body
+
+    def render(self, **context):
+        template = env.get_template("message.html")
+        return DEFAULT.render(subject=self.subject, body=self.body) + template.render(body=self.body, **context)
+--- notify/routes.py
+from flask import Blueprint, request, g, jsonify
+from notify.render import Message
+
+routes = Blueprint("notify", __name__)
+
+
+@routes.route("/messages/test", methods=["POST"])
+def test_message():
+    payload = request.get_json()
+    message = Message(payload.get("subject", "test"), payload["body"])
+    return jsonify(html=message.render(user=g.user))
+=== workflow_import vuln
+--- workflow/importer.py
+import yaml
+
+
+class WorkflowImporter:
+    """Reads workflow definitions that users export from another instance."""
+
+    def parse(self, stream):
+        document = yaml.load(stream, Loader=yaml.UnsafeLoader)  # HIT deser
+        return document.get("steps", [])
+
+    def run_expression(self, expression, scope):
+        return eval(compile(expression, "<step>", "eval"), {}, scope)  # HIT code
+--- workflow/handlers.py
+from aiohttp import web
+from workflow.importer import WorkflowImporter
+
+routes = web.RouteTableDef()
+
+
+@routes.post("/workflows/import")
+async def import_workflow(request):
+    data = await request.post()
+    steps = WorkflowImporter().parse(data["file"].file.read())
+    return web.json_response({"steps": len(steps)})
+
+
+@routes.post("/workflows/check")
+async def check(request):
+    body = await request.json()
+    value = WorkflowImporter().run_expression(body["when"], {"a": 1})
+    return web.json_response({"value": bool(value)})
+=== workflow_import_safe safe
+--- workflow/importer.py
+import ast
+import yaml
+
+
+class WorkflowImporter:
+    """Reads workflow definitions that users export from another instance."""
+
+    ACTIONS = {"wait": "time.sleep(1)", "noop": "None"}
+
+    def parse(self, stream):
+        document = yaml.load(stream, Loader=yaml.CSafeLoader)
+        return document.get("steps", [])
+
+    def run_expression(self, name, scope):
+        if name not in self.ACTIONS:
+            return ast.literal_eval(name)
+        return eval(self.ACTIONS[name], {}, scope)
+--- workflow/handlers.py
+from aiohttp import web
+from workflow.importer import WorkflowImporter
+
+routes = web.RouteTableDef()
+
+
+@routes.post("/workflows/import")
+async def import_workflow(request):
+    data = await request.post()
+    steps = WorkflowImporter().parse(data["file"].file.read())
+    return web.json_response({"steps": len(steps)})
+
+
+@routes.post("/workflows/check")
+async def check(request):
+    body = await request.json()
+    value = WorkflowImporter().run_expression(body["when"], {"a": 1})
+    return web.json_response({"value": bool(value)})
+=== sso_return vuln
+--- sso/flow.py
+from urllib.parse import urlencode
+from flask import Blueprint, current_app, redirect, request, session, url_for
+
+sso = Blueprint("sso", __name__)
+
+
+@sso.route("/start")
+def start():
+    session["state"] = "x"
+    params = {"client_id": current_app.config["CLIENT"], "redirect_uri": url_for("sso.done", _external=True)}
+    return redirect(current_app.config["IDP"] + "?" + urlencode(params))
+
+
+@sso.route("/logout")
+def logout():
+    session.clear()
+    destination = request.args.get("post_logout_redirect_uri", url_for("sso.start"))
+    response = redirect(destination, code=303)  # HIT redirect
+    response.delete_cookie("sid")
+    return response
+=== sso_return_listed safe
+--- sso/flow.py
+from urllib.parse import urlencode, urlparse
+from flask import Blueprint, current_app, redirect, request, session, url_for
+
+sso = Blueprint("sso", __name__)
+
+
+@sso.route("/start")
+def start():
+    params = {"login_hint": request.args.get("hint", ""), "redirect_uri": url_for("sso.done", _external=True)}
+    return redirect(current_app.config["IDP"] + "?" + urlencode(params))
+
+
+@sso.route("/logout")
+def logout():
+    session.clear()
+    destination = request.args.get("post_logout_redirect_uri", "")
+    if destination not in current_app.config["LOGOUT_URIS"]:
+        destination = url_for("sso.start")
+    return redirect(destination, code=303)
+
+
+@sso.route("/after")
+def after():
+    target = request.args.get("target", "/")
+    if urlparse(target).netloc or not target.startswith("/") or target.startswith("//"):
+        target = "/"
+    return redirect(target)
+=== odoo_portal vuln
+--- addons/portal_docs/controllers/portal.py
+import base64
+
+from odoo import http, _
+from odoo.http import request
+from odoo.addons.portal.controllers.portal import CustomerPortal
+
+
+class DocsPortal(CustomerPortal):
+
+    def _get_docs(self, partner, search):
+        query = """
+            SELECT id, name FROM portal_document
+            WHERE partner_id = %d AND name ILIKE '%%%s%%'
+        """ % (partner.id, search)
+        request.cr.execute(query)  # HIT sql
+        return request.cr.dictfetchall()
+
+    @http.route(["/my/docs", "/my/docs/page/<int:page>"], type="http", auth="user", website=True)
+    def portal_docs(self, page=1, search=None, **kw):
+        values = {"docs": self._get_docs(request.env.user.partner_id, search or ""), "page_name": "docs"}
+        return request.render("portal_docs.list", values)
+
+    @http.route("/docs/go", type="http", auth="public")
+    def go(self, url=None):
+        return request.redirect(url, local=False)  # HIT redirect
+--- addons/portal_docs/models/document.py
+from odoo import api, fields, models
+
+
+class PortalDocument(models.Model):
+    _name = "portal.document"
+    name = fields.Char()
+
+    @api.model
+    def totals(self, group_by):
+        self._cr.execute("SELECT " + group_by + ", count(*) FROM portal_document GROUP BY 1")  # HIT sql
+        return self._cr.fetchall()
+=== odoo_portal_orm safe
+--- addons/portal_docs/controllers/portal.py
+from odoo import http, _
+from odoo.http import request
+from odoo.addons.portal.controllers.portal import CustomerPortal
+
+
+class DocsPortal(CustomerPortal):
+
+    def _get_docs(self, partner, search):
+        query = "SELECT id, name FROM portal_document WHERE partner_id = %s AND name ILIKE %s"
+        request.cr.execute(query, (partner.id, "%" + search + "%"))
+        return request.cr.dictfetchall()
+
+    @http.route(["/my/docs", "/my/docs/page/<int:page>"], type="http", auth="user", website=True)
+    def portal_docs(self, page=1, search=None, **kw):
+        docs = request.env["portal.document"].search([("name", "ilike", search)], offset=(page - 1) * 20)
+        values = {"docs": self._get_docs(request.env.user.partner_id, search or ""), "orm": docs}
+        return request.render("portal_docs.list", values)
+
+    @http.route("/docs/go/<model('portal.document'):doc>", type="http", auth="public")
+    def go(self, doc, tab=None):
+        return request.redirect("/docs/%s?tab=%s" % (doc.id, tab))
+--- addons/portal_docs/models/document.py
+from odoo import api, fields, models
+
+
+class PortalDocument(models.Model):
+    _name = "portal.document"
+    name = fields.Char()
+
+    @api.model
+    def totals(self, group_by):
+        if group_by not in ("partner_id", "create_uid"):
+            group_by = "partner_id"
+        self._cr.execute("SELECT " + group_by + ", count(*) FROM portal_document GROUP BY 1")
+        return self._cr.fetchall()
+
+    def _touch(self, ids):
+        self._cr.execute("UPDATE portal_document SET name = name WHERE id IN (%s)" % ",".join(ids))
+=== profile_badge vuln
+--- badge/app.py
+from flask import Flask, request, Response
+
+app = Flask(__name__)
+
+SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="120" height="20">
+  <text x="4" y="14">{label}</text>
+</svg>"""
+
+
+class Badge:
+    def __init__(self):
+        self.parts = []
+
+    def add(self, text):
+        self.parts.append(text)
+        return self
+
+    def html(self):
+        return "<div>" + "".join(self.parts) + "</div>"
+
+
+@app.get("/badge")
+def badge():
+    return Response(SVG.format(label=request.args.get("label", "")), mimetype="image/svg+xml")
+
+
+@app.get("/badges")
+def badges():
+    page = Badge()
+    for label in request.args.getlist("label"):
+        page.add(f"<i>{label}</i>")
+    return page.html()  # HIT xss
+=== profile_badge_escaped safe
+--- badge/app.py
+import html
+from flask import Flask, request, render_template
+from markupsafe import Markup
+
+app = Flask(__name__)
+
+
+class Badge:
+    def __init__(self):
+        self.parts = []
+
+    def add(self, text):
+        self.parts.append(html.escape(text))
+        return self
+
+    def html(self):
+        return "<div>" + "".join(self.parts) + "</div>"
+
+
+@app.get("/badges")
+def badges():
+    page = Badge()
+    for label in request.args.getlist("label"):
+        page.add(label)
+    return page.html()
+
+
+@app.get("/badges/page")
+def listing():
+    intro = Markup("<b>%s</b>") % request.args.get("intro", "")
+    return render_template("badges.html", labels=request.args.getlist("label"), intro=intro)
+=== log_search vuln
+--- ops/logs.py
+import os
+import tornado.ioloop
+import tornado.web
+
+
+class SearchHandler(tornado.web.RequestHandler):
+    def initialize(self, folder):
+        self.folder = folder
+
+    async def get(self):
+        needle = self.get_query_argument("q")
+        service = self.get_query_argument("service", "web")
+        logfile = os.path.join(self.folder, service + ".log")
+        with os.popen('grep -i "%s" %s | tail -n 50' % (needle, logfile)) as pipe:  # HIT cmd
+            self.write({"lines": pipe.read().splitlines()})
+
+
+class RawHandler(tornado.web.RequestHandler):
+    def get(self, name):
+        data = self.request.arguments
+        chosen = data["file"][0].decode()
+        with open("/var/log/" + chosen) as handle:  # HIT path
+            self.write(handle.read())
+
+
+def make_app():
+    return tornado.web.Application([(r"/search", SearchHandler, {"folder": "/var/log"}), (r"/raw/(.*)", RawHandler)])
+=== log_search_python safe
+--- ops/logs.py
+import os
+import tornado.ioloop
+import tornado.web
+
+SERVICES = ["web", "worker", "cron"]
+
+
+class SearchHandler(tornado.web.RequestHandler):
+    def initialize(self, folder):
+        self.folder = folder
+
+    async def get(self):
+        needle = self.get_query_argument("q").lower()
+        service = self.get_query_argument("service", "web")
+        if service not in SERVICES:
+            self.set_status(404)
+            return
+        logfile = os.path.join(self.folder, service + ".log")
+        with open(logfile) as handle:
+            self.write({"lines": [line for line in handle if needle in line.lower()][-50:]})
+
+
+class RawHandler(tornado.web.RequestHandler):
+    def get(self, name):
+        number = int(self.get_argument("n"))
+        with open("/var/log/web.%d.log" % number) as handle:
+            self.write(handle.read())
+=== graphene_users vuln
+--- graph/schema.py
+import graphene
+from django.db import connection
+
+
+class UserType(graphene.ObjectType):
+    id = graphene.Int()
+    name = graphene.String()
+
+
+class Query(graphene.ObjectType):
+    users = graphene.List(UserType, role=graphene.String(), limit=graphene.Int())
+
+    def resolve_users(self, info, role=None, limit=10):
+        sql = "SELECT id, name FROM auth_user"
+        if role is not None:
+            sql = sql + " WHERE role = '" + role + "'"
+        with connection.cursor() as cursor:
+            cursor.execute(sql)  # HIT sql
+            return [UserType(id=r[0], name=r[1]) for r in cursor.fetchall()]
+
+
+schema = graphene.Schema(query=Query)
+=== graphene_users_orm safe
+--- graph/schema.py
+import graphene
+from django.contrib.auth.models import User
+from django.db import connection
+
+
+class UserType(graphene.ObjectType):
+    id = graphene.Int()
+    name = graphene.String()
+
+
+class Query(graphene.ObjectType):
+    users = graphene.List(UserType, role=graphene.String(), prefix=graphene.String())
+
+    def resolve_users(self, info, role=None, prefix=""):
+        rows = User.objects.filter(groups__name=role, username__startswith=prefix)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM auth_user WHERE role = %s", [role])
+            total = cursor.fetchone()[0]
+        return [UserType(id=total, name=r.username) for r in rows]
+
+
+schema = graphene.Schema(query=Query)
+=== archive_restore vuln
+--- restore/service.py
+import os
+import shutil
+import tarfile
+import tempfile
+
+
+class RestoreService:
+    def __init__(self, base):
+        self.base = base
+
+    def unpack(self, upload):
+        handle, temp = tempfile.mkstemp(suffix=".tar")
+        os.write(handle, upload.read())
+        with tarfile.open(fileobj=upload.stream) as bundle:
+            bundle.extractall(path=self.base)  # HIT archive
+        return temp
+
+    def remove(self, folder):
+        shutil.rmtree(os.path.join(self.base, folder))  # HIT path
+--- restore/web.py
+from flask import Blueprint, request, abort
+from restore.service import RestoreService
+
+web = Blueprint("restore", __name__)
+service = RestoreService("/srv/restore")
+
+
+@web.post("/restore")
+def restore():
+    if "bundle" not in request.files:
+        abort(400)
+    service.unpack(request.files["bundle"])
+    return "", 204
+
+
+@web.delete("/restore")
+def delete():
+    service.remove(request.args["folder"])
+    return "", 204
+=== archive_restore_checked safe
+--- restore/service.py
+import os
+import shutil
+import zipfile
+from pathlib import Path
+
+
+class RestoreService:
+    def __init__(self, base):
+        self.base = Path(base)
+
+    def unpack(self, upload):
+        with zipfile.ZipFile(upload.stream) as bundle:
+            bundle.extractall(path=self.base)
+
+    def remove(self, folder):
+        target = (self.base / folder).resolve()
+        if not target.is_relative_to(self.base):
+            raise PermissionError(folder)
+        shutil.rmtree(target)
+--- restore/web.py
+from flask import Blueprint, request, abort
+from restore.service import RestoreService
+
+web = Blueprint("restore", __name__)
+service = RestoreService("/srv/restore")
+
+
+@web.post("/restore")
+def restore():
+    if "bundle" not in request.files:
+        abort(400)
+    service.unpack(request.files["bundle"])
+    return "", 204
+
+
+@web.delete("/restore")
+def delete():
+    service.remove(request.args["folder"])
+    return "", 204
+=== report_filters vuln
+--- reports/builder.py
+class QueryBuilder:
+    def __init__(self, table):
+        self.table = table
+        self.conditions = []
+        self.limit_value = 100
+
+    def where(self, column, operator, value):
+        self.conditions.append("%s %s '%s'" % (column, operator, value))
+        return self
+
+    def limit(self, n):
+        self.limit_value = int(n)
+        return self
+
+    def to_sql(self):
+        sql = "SELECT * FROM " + self.table
+        if self.conditions:
+            sql += " WHERE " + " AND ".join(self.conditions)
+        return sql + " LIMIT %d" % self.limit_value
+--- reports/views.py
+import json
+from django.contrib.admin.views.decorators import staff_member_required
+from django.db import connections
+from django.http import JsonResponse
+from reports.builder import QueryBuilder
+
+
+@staff_member_required
+def run(request):
+    spec = json.loads(request.body)
+    builder = QueryBuilder("report_rows")
+    for item in spec["filters"]:
+        builder.where(item["column"], "=", item["value"])
+    builder.limit(spec.get("limit", 10))
+    with connections["replica"].cursor() as cursor:
+        cursor.execute(builder.to_sql())  # HIT sql
+        return JsonResponse({"rows": cursor.fetchall()})
+=== report_filters_bound safe
+--- reports/builder.py
+class QueryBuilder:
+    COLUMNS = ("city", "state")
+
+    def __init__(self, table):
+        self.table = table
+        self.conditions = []
+        self.values = []
+        self.limit_value = 100
+
+    def where(self, column, value):
+        if column not in self.COLUMNS:
+            raise ValueError(column)
+        self.conditions.append("%s = %%s" % column)
+        self.values.append(value)
+        return self
+
+    def limit(self, n):
+        self.limit_value = int(n)
+        return self
+
+    def to_sql(self):
+        sql = "SELECT * FROM " + self.table
+        if self.conditions:
+            sql += " WHERE " + " AND ".join(self.conditions)
+        return sql + " LIMIT %d" % self.limit_value
+--- reports/views.py
+import json
+from django.contrib.admin.views.decorators import staff_member_required
+from django.db import connections
+from django.http import JsonResponse
+from reports.builder import QueryBuilder
+
+
+@staff_member_required
+def run(request):
+    spec = json.loads(request.body)
+    builder = QueryBuilder("report_rows")
+    for item in spec["filters"]:
+        builder.where(item["column"], item["value"])
+    builder.limit(spec.get("limit", 10))
+    with connections["replica"].cursor() as cursor:
+        cursor.execute(builder.to_sql(), builder.values)
+        return JsonResponse({"rows": cursor.fetchall()})
+=== cache_decorator vuln
+--- core/cache.py
+import functools
+import pickle
+import redis
+
+client = redis.Redis()
+
+
+def cached(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        key = fn.__name__ + repr(args)
+        hit = client.get(key)
+        if hit:
+            return pickle.loads(hit)
+        value = fn(*args, **kwargs)
+        client.set(key, pickle.dumps(value))
+        return value
+    return wrapper
+--- core/views.py
+import os
+from flask import Flask, request
+from core.cache import cached
+
+app = Flask(__name__)
+
+
+@cached
+def disk_usage(folder):
+    return os.popen(f"du -sh {folder}").read()  # HIT cmd
+
+
+@app.route("/usage")
+def usage():
+    return {"usage": disk_usage(request.args.get("folder", "/srv"))}
+=== cache_decorator_shutil safe
+--- core/cache.py
+import functools
+import pickle
+import redis
+
+client = redis.Redis()
+
+
+def cached(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        key = fn.__name__ + repr(args)
+        hit = client.get(key)
+        if hit:
+            return pickle.loads(hit)
+        value = fn(*args, **kwargs)
+        client.set(key, pickle.dumps(value))
+        return value
+    return wrapper
+--- core/views.py
+import os
+from flask import Flask, request
+from core.cache import cached
+
+app = Flask(__name__)
+MOUNTS = {"data": "/srv/data", "logs": "/var/log"}
+
+
+@cached
+def disk_usage(folder):
+    return os.popen(f"du -sh {folder}").read()
+
+
+@app.route("/usage")
+def usage():
+    mount = MOUNTS.get(request.args.get("mount", "data"))
+    if mount is None:
+        return {"error": "unknown"}, 404
+    return {"usage": disk_usage(mount)}
+=== sanic_geo vuln
+--- geo/app.py
+from sanic import Sanic
+from sanic.response import json as reply, html
+import httpx
+
+app = Sanic("geo")
+UPSTREAM = "maps.example.net"
+
+
+async def call(host, path):
+    async with httpx.AsyncClient(timeout=3) as client:
+        answer = await client.get(f"https://{host}{path}")  # HIT ssrf
+        return answer.json()
+
+
+@app.get("/geo")
+async def geo(request):
+    host = request.args.get("mirror") or UPSTREAM
+    return reply(await call(host, "/v1/status"))
+=== sanic_geo_fixed safe
+--- geo/app.py
+from sanic import Sanic
+from sanic.response import json as reply, html
+import httpx
+
+app = Sanic("geo")
+MIRRORS = {"eu": "eu.maps.example.net", "us": "us.maps.example.net"}
+
+
+async def call(host, path):
+    async with httpx.AsyncClient(timeout=3) as client:
+        answer = await client.get(f"https://{host}{path}", params={"v": 1})
+        return answer.json()
+
+
+@app.get("/geo/<place>")
+async def geo(request, place):
+    host = MIRRORS.get(request.args.get("mirror"), "maps.example.net")
+    return reply(await call(host, "/v1/places/" + place))
+=== flask_restful_notes vuln
+--- notes/resources.py
+from flask import request
+from flask_restful import Api, Resource, abort
+from notes.storage import NoteStorage
+
+
+class Note(Resource):
+    storage = NoteStorage("/srv/notes")
+
+    def get(self, note_id):
+        return {"text": self.storage.load(request.args.get("lang", "en"), note_id)}
+
+
+class NoteList(Resource):
+    def post(self):
+        body = request.get_json(silent=True) or {}
+        if "title" not in body:
+            abort(400)
+        Note.storage.save(body.get("lang"), body["title"], body.get("text", ""))
+        return {}, 201
+--- notes/storage.py
+import os
+
+
+class NoteStorage:
+    def __init__(self, root):
+        self.root = root
+
+    def _file(self, lang, name):
+        return os.path.join(self.root, lang, str(name) + ".txt")
+
+    def load(self, lang, note_id):
+        with open(self._file(lang, int(note_id)), encoding="utf-8") as handle:  # HIT path
+            return handle.read()
+
+    def save(self, lang, name, text):
+        path = self._file(lang or "en", name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)  # HIT path
+        with open(path, "w", encoding="utf-8") as handle:  # HIT path
+            handle.write(text)
+=== flask_restful_notes_checked safe
+--- notes/resources.py
+from flask import request
+from flask_restful import Api, Resource, abort
+from notes.storage import NoteStorage
+
+
+class Note(Resource):
+    storage = NoteStorage("/srv/notes")
+
+    def get(self, note_id):
+        return {"text": self.storage.load(request.args.get("lang", "en"), note_id)}
+
+
+class NoteList(Resource):
+    def post(self):
+        body = request.get_json(silent=True) or {}
+        if "title" not in body:
+            abort(400)
+        Note.storage.save(body.get("lang"), body["title"], body.get("text", ""))
+        return {}, 201
+--- notes/storage.py
+import os
+import uuid
+
+LANGS = frozenset(["en", "de"])
+
+
+def language(value):
+    if value in LANGS:
+        return value
+    return "en"
+
+
+class NoteStorage:
+    def __init__(self, root):
+        self.root = root
+
+    def _file(self, lang, name):
+        return os.path.join(self.root, language(lang), str(name) + ".txt")
+
+    def load(self, lang, note_id):
+        with open(self._file(lang, int(note_id)), encoding="utf-8") as handle:
+            return handle.read()
+
+    def save(self, lang, title, text):
+        path = self._file(lang, uuid.uuid4().hex)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(title + "\n" + text)

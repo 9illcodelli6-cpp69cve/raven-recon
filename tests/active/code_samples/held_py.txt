@@ -1,0 +1,996 @@
+=== warehouse_labels vuln
+--- labels/printing.py
+import os
+import logging
+
+log = logging.getLogger(__name__)
+
+
+class LabelPrinter:
+    binary = "/usr/bin/lp"
+
+    def __init__(self, queue):
+        self.queue = queue
+        self.options = {}
+
+    def with_option(self, key, value):
+        self.options[key] = value
+        return self
+
+    def command_line(self, path):
+        flags = " ".join(f"-o {k}={v}" for k, v in self.options.items())
+        return f"{self.binary} -d {self.queue} {flags} {path}"
+
+    def submit(self, path):
+        line = self.command_line(path)
+        log.info("printing %s", line)
+        return os.system(line)  # HIT cmd
+--- labels/views.py
+from flask import Blueprint, request, abort, jsonify
+from .printing import LabelPrinter
+
+bp = Blueprint("labels", __name__)
+
+
+@bp.post("/labels/<int:item>/print")
+def print_label(item):
+    size = request.form.get("size") or "a6"
+    printer = LabelPrinter("zebra-1").with_option("media", size)
+    if printer.submit(f"/var/labels/{item}.pdf") != 0:
+        abort(502)
+    return jsonify(ok=True)
+=== warehouse_labels_sizes safe
+--- labels/printing.py
+import os
+import logging
+
+log = logging.getLogger(__name__)
+
+
+class LabelPrinter:
+    binary = "/usr/bin/lp"
+
+    def __init__(self, queue):
+        self.queue = queue
+        self.options = {}
+
+    def with_option(self, key, value):
+        self.options[key] = value
+        return self
+
+    def command_line(self, path):
+        flags = " ".join(f"-o {k}={v}" for k, v in self.options.items())
+        return f"{self.binary} -d {self.queue} {flags} {path}"
+
+    def submit(self, path):
+        line = self.command_line(path)
+        log.info("printing %s", line)
+        return os.system(line)
+--- labels/views.py
+from flask import Blueprint, request, abort, jsonify
+from .printing import LabelPrinter
+
+bp = Blueprint("labels", __name__)
+SIZES = {"small": "a7", "normal": "a6", "large": "a5"}
+
+
+@bp.post("/labels/<int:item>/print")
+def print_label(item):
+    size = SIZES.get(request.form.get("size"), "a6")
+    printer = LabelPrinter("zebra-1").with_option("media", size)
+    if printer.submit(f"/var/labels/{item}.pdf") != 0:
+        abort(502)
+    return jsonify(ok=True)
+=== audit_trail vuln
+--- audit/store.py
+from contextlib import contextmanager
+import sqlite3
+
+_COLUMNS = ("id", "actor", "action", "at")
+
+
+@contextmanager
+def connection(path="/var/lib/audit.db"):
+    db = sqlite3.connect(path)
+    try:
+        yield db
+        db.commit()
+    finally:
+        db.close()
+
+
+def page(where, sort, size=50):
+    clause = " AND ".join(where) or "1=1"
+    with connection() as db:
+        rows = db.execute("SELECT %s FROM audit WHERE %s ORDER BY %s LIMIT %d" % (", ".join(_COLUMNS), clause, sort, size))  # HIT sql
+        return [dict(zip(_COLUMNS, r)) for r in rows]
+--- audit/api.py
+from fastapi import APIRouter, Depends, Query
+from .store import page
+
+router = APIRouter(prefix="/audit")
+
+
+class Filters:
+    def __init__(self, actor: str | None = None, action: str | None = None, sort: str = Query("at")):
+        self.actor = actor
+        self.action = action
+        self.sort = sort
+
+    def conditions(self):
+        out = []
+        if self.actor:
+            out.append(f"actor = '{self.actor}'")
+        return out
+
+
+@router.get("/")
+async def read(filters: Filters = Depends()):
+    return page(filters.conditions(), filters.sort)
+=== audit_trail_fixed safe
+--- audit/store.py
+from contextlib import contextmanager
+import sqlite3
+
+_COLUMNS = ("id", "actor", "action", "at")
+
+
+@contextmanager
+def connection(path="/var/lib/audit.db"):
+    db = sqlite3.connect(path)
+    try:
+        yield db
+        db.commit()
+    finally:
+        db.close()
+
+
+def page(where, values, sort, size=50):
+    if sort not in _COLUMNS:
+        sort = "at"
+    clause = " AND ".join(where) or "1=1"
+    with connection() as db:
+        rows = db.execute("SELECT %s FROM audit WHERE %s ORDER BY %s LIMIT %d" % (", ".join(_COLUMNS), clause, sort, size), values)
+        return [dict(zip(_COLUMNS, r)) for r in rows]
+--- audit/api.py
+from fastapi import APIRouter, Depends, Query
+from .store import page
+
+router = APIRouter(prefix="/audit")
+
+
+class Filters:
+    def __init__(self, actor: str | None = None, action: str | None = None, sort: str = Query("at")):
+        self.actor = actor
+        self.action = action
+        self.sort = sort
+
+    def conditions(self):
+        out, values = [], []
+        if self.actor:
+            out.append("actor = ?")
+            values.append(self.actor)
+        return out, values
+
+
+@router.get("/")
+async def read(filters: Filters = Depends()):
+    where, values = filters.conditions()
+    return page(where, values, filters.sort)
+=== podcast_import vuln
+--- podcasts/fetch.py
+import requests
+from requests.adapters import HTTPAdapter
+
+TIMEOUT = 8
+
+
+def session():
+    s = requests.Session()
+    s.mount("https://", HTTPAdapter(max_retries=2))
+    s.headers["User-Agent"] = "podcasts/1.0"
+    return s
+
+
+def download(url, *, limit=5_000_000):
+    with session() as http:
+        r = http.get(url, timeout=TIMEOUT, stream=True)  # HIT ssrf
+        r.raise_for_status()
+        return r.raw.read(limit)
+--- podcasts/views.py
+from urllib.parse import urlsplit
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.http import HttpResponseBadRequest, JsonResponse
+from django.views import View
+from .fetch import download
+
+
+class ImportView(LoginRequiredMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, *args, **kwargs):
+        feed = request.POST["feed"].strip()
+        if urlsplit(feed).scheme not in ("http", "https"):
+            return HttpResponseBadRequest("only web addresses")
+        return JsonResponse({"size": len(download(feed))})
+=== podcast_import_hosts safe
+--- podcasts/fetch.py
+import requests
+from requests.adapters import HTTPAdapter
+
+TIMEOUT = 8
+
+
+def session():
+    s = requests.Session()
+    s.mount("https://", HTTPAdapter(max_retries=2))
+    s.headers["User-Agent"] = "podcasts/1.0"
+    return s
+
+
+def download(url, *, limit=5_000_000):
+    with session() as http:
+        r = http.get(url, timeout=TIMEOUT, stream=True)
+        r.raise_for_status()
+        return r.raw.read(limit)
+--- podcasts/views.py
+from urllib.parse import urlsplit
+from django.contrib.auth.mixins import LoginRequiredMixin
+from django.http import HttpResponseBadRequest, JsonResponse
+from django.views import View
+from .fetch import download
+
+HOSTS = frozenset({"feeds.partner.test", "media.partner.test"})
+
+
+class ImportView(LoginRequiredMixin, View):
+    http_method_names = ["post"]
+
+    def post(self, request, *args, **kwargs):
+        feed = request.POST["feed"].strip()
+        parts = urlsplit(feed)
+        if parts.scheme != "https" or parts.hostname not in HOSTS:
+            return HttpResponseBadRequest("unknown feed host")
+        return JsonResponse({"size": len(download(feed))})
+=== thumbnails vuln
+--- media/thumbs.py
+import subprocess
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Job:
+    source: str
+    width: int = 320
+    extra: str = ""
+    steps: list = field(default_factory=list)
+
+    def add(self, step):
+        self.steps.append(step)
+
+
+def render(job: Job, target: str) -> None:
+    script = "; ".join(job.steps)
+    subprocess.run(script, shell=True, check=True, timeout=30)  # HIT cmd
+--- media/routes.py
+import uuid
+from sanic import Blueprint, json
+from .thumbs import Job, render
+
+media = Blueprint("media", url_prefix="/media")
+
+
+@media.route("/thumb", methods=["POST"])
+async def thumb(request):
+    payload = request.json
+    target = f"/srv/thumbs/{uuid.uuid4().hex}.jpg"
+    job = Job(source=payload["source"], width=int(payload.get("width", 320)))
+    job.add(f"convert /srv/media/{job.source} -resize {job.width} {target}")
+    render(job, target)
+    return json({"target": target})
+=== thumbnails_list safe
+--- media/thumbs.py
+import subprocess
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Job:
+    source: str
+    width: int = 320
+    extra: str = ""
+    steps: list = field(default_factory=list)
+
+    def add(self, step):
+        self.steps.append(step)
+
+
+def render(job: Job, target: str) -> None:
+    for step in job.steps:
+        subprocess.run(step, check=True, timeout=30)
+--- media/routes.py
+import uuid
+from sanic import Blueprint, json
+from .thumbs import Job, render
+
+media = Blueprint("media", url_prefix="/media")
+
+
+@media.route("/thumb", methods=["POST"])
+async def thumb(request):
+    payload = request.json
+    target = f"/srv/thumbs/{uuid.uuid4().hex}.jpg"
+    job = Job(source=payload["source"], width=int(payload.get("width", 320)))
+    job.add(["convert", f"/srv/media/{job.source}", "-resize", str(job.width), target])
+    render(job, target)
+    return json({"target": target})
+=== handbook_pages vuln
+--- handbook/app.py
+import os
+from flask import Flask, render_template_string, request
+from markupsafe import Markup
+
+app = Flask(__name__)
+LAYOUT = """<html><head><title>{{ title }}</title></head><body>%s</body></html>"""
+
+
+def read_page(slug):
+    path = os.path.join(app.root_path, "pages", slug + ".md")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:  # HIT path
+        return fh.read()
+
+
+@app.route("/<path:slug>")
+def page(slug):
+    text = read_page(slug)
+    if text is None:
+        return not_found(slug), 404
+    return render_template_string(LAYOUT % "{{ body }}", title=slug, body=Markup(text))
+
+
+def not_found(slug):
+    suggestion = request.args.get("from", "")
+    return render_template_string(LAYOUT % f"<p>No page here. Back to {suggestion}</p>", title="Not found")  # HIT template
+=== handbook_pages_safe safe
+--- handbook/app.py
+import os
+import re
+from flask import Flask, render_template_string, request
+from markupsafe import Markup
+
+app = Flask(__name__)
+LAYOUT = """<html><head><title>{{ title }}</title></head><body>%s</body></html>"""
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,60}")
+
+
+def read_page(slug):
+    if SLUG.fullmatch(slug) is None:
+        return None
+    path = os.path.join(app.root_path, "pages", slug + ".md")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+@app.route("/<path:slug>")
+def page(slug):
+    text = read_page(slug)
+    if text is None:
+        return not_found(slug), 404
+    return render_template_string(LAYOUT % "{{ body }}", title=slug, body=Markup(text))
+
+
+def not_found(slug):
+    suggestion = request.args.get("from", "")
+    return render_template_string(LAYOUT % "<p>No page here. Back to {{ back }}</p>", title="Not found", back=suggestion)
+=== task_queue_payload vuln
+--- queue/codec.py
+import base64
+import pickle
+import zlib
+
+
+def pack(value):
+    return base64.urlsafe_b64encode(zlib.compress(pickle.dumps(value))).decode()
+
+
+def unpack(blob):
+    return pickle.loads(zlib.decompress(base64.urlsafe_b64decode(blob)))  # HIT deser
+--- queue/handlers.py
+import tornado.web
+from .codec import pack, unpack
+
+
+class ResumeHandler(tornado.web.RequestHandler):
+    def initialize(self, runner):
+        self.runner = runner
+
+    def post(self):
+        state = self.get_body_argument("state", default=None)
+        if state is None:
+            raise tornado.web.HTTPError(400)
+        cursor = unpack(state)
+        rows, cursor = self.runner.resume(cursor)
+        self.write({"rows": rows, "state": pack(cursor)})
+=== task_queue_payload_signed safe
+--- queue/codec.py
+import base64
+import json
+import zlib
+
+
+def pack(value):
+    return base64.urlsafe_b64encode(zlib.compress(json.dumps(value).encode())).decode()
+
+
+def unpack(blob):
+    return json.loads(zlib.decompress(base64.urlsafe_b64decode(blob)))
+--- queue/handlers.py
+import tornado.web
+from .codec import pack, unpack
+
+
+class ResumeHandler(tornado.web.RequestHandler):
+    def initialize(self, runner):
+        self.runner = runner
+
+    def post(self):
+        state = self.get_body_argument("state", default=None)
+        if state is None:
+            raise tornado.web.HTTPError(400)
+        cursor = unpack(state)
+        rows, cursor = self.runner.resume(cursor)
+        self.write({"rows": rows, "state": pack(cursor)})
+=== inventory_search vuln
+--- shop/managers.py
+from django.db import connection, models
+
+
+class ProductQuerySet(models.QuerySet):
+    def matching(self, term, columns=("name", "sku")):
+        tests = " OR ".join("%s LIKE '%%%s%%'" % (c, term) for c in columns)
+        return self.extra(where=["(" + tests + ")"])  # HIT sql
+
+
+class Product(models.Model):
+    name = models.CharField(max_length=200)
+    sku = models.CharField(max_length=40)
+    objects = ProductQuerySet.as_manager()
+--- shop/views.py
+from django.core.paginator import Paginator
+from django.shortcuts import render
+from .managers import Product
+
+
+def search(request):
+    term = request.GET.get("q", "")
+    page = request.GET.get("page", 1)
+    products = Product.objects.matching(term) if term else Product.objects.all()
+    return render(request, "shop/search.html", {"page": Paginator(products, 24).get_page(page), "term": term})
+=== inventory_search_params safe
+--- shop/managers.py
+from django.db import connection, models
+
+
+class ProductQuerySet(models.QuerySet):
+    def matching(self, term, columns=("name", "sku")):
+        tests = " OR ".join("%s LIKE %%s" % c for c in columns)
+        return self.extra(where=["(" + tests + ")"], params=["%" + term + "%"] * len(columns))
+
+
+class Product(models.Model):
+    name = models.CharField(max_length=200)
+    sku = models.CharField(max_length=40)
+    objects = ProductQuerySet.as_manager()
+--- shop/views.py
+from django.core.paginator import Paginator
+from django.shortcuts import render
+from .managers import Product
+
+
+def search(request):
+    term = request.GET.get("q", "")
+    page = request.GET.get("page", 1)
+    products = Product.objects.matching(term) if term else Product.objects.all()
+    return render(request, "shop/search.html", {"page": Paginator(products, 24).get_page(page), "term": term})
+=== kiosk_hooks vuln
+--- kiosk/server.py
+import importlib
+import json
+from aiohttp import web
+
+routes = web.RouteTableDef()
+
+
+def resolve(dotted):
+    module, _, name = dotted.rpartition(".")
+    return getattr(importlib.import_module(module), name)  # HIT code
+
+
+@routes.post("/hooks/{event}")
+async def hook(request: web.Request):
+    event = request.match_info["event"]
+    data = await request.json()
+    for entry in data.get("actions", []):
+        action = resolve(entry["callable"])
+        action(event, **entry.get("arguments", {}))
+    return web.Response(text=json.dumps({"event": event}), content_type="application/json")
+
+
+@routes.get("/go")
+async def go(request):
+    target = request.query.get("to", "/")
+    raise web.HTTPFound(location=target)  # HIT redirect
+=== kiosk_hooks_table safe
+--- kiosk/server.py
+import importlib
+import json
+from aiohttp import web
+
+routes = web.RouteTableDef()
+ACTIONS = {"mail": "kiosk.actions.mail", "ring": "kiosk.actions.ring"}
+PAGES = ["/", "/menu", "/orders"]
+
+
+def resolve(dotted):
+    module, _, name = dotted.rpartition(".")
+    return getattr(importlib.import_module(module), name)
+
+
+@routes.post("/hooks/{event}")
+async def hook(request: web.Request):
+    event = request.match_info["event"]
+    data = await request.json()
+    for entry in data.get("actions", []):
+        action = resolve(ACTIONS[entry["callable"]])
+        action(event, **entry.get("arguments", {}))
+    return web.Response(text=json.dumps({"event": event}), content_type="application/json")
+
+
+@routes.get("/go")
+async def go(request):
+    target = request.query.get("to", "/")
+    raise web.HTTPFound(location=target if target in PAGES else "/")
+=== expense_receipts vuln
+--- addons/expense_receipts/controllers/main.py
+import base64
+import os
+from odoo import http
+from odoo.http import request
+from odoo.addons.portal.controllers.portal import CustomerPortal
+
+
+class ReceiptPortal(CustomerPortal):
+
+    def _receipt_dir(self, sheet):
+        return os.path.join("/var/lib/odoo/receipts", str(sheet.id))
+
+    @http.route(["/my/expenses/<int:sheet_id>/upload"], type="http", auth="user", website=True, methods=["POST"])
+    def upload_receipt(self, sheet_id, **post):
+        sheet = request.env["hr.expense.sheet"].browse(sheet_id)
+        document = post.get("document")
+        folder = self._receipt_dir(sheet)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, document.filename), "wb") as out:  # HIT path
+            out.write(document.read())
+        return request.redirect("/my/expenses/%s" % sheet_id)
+
+    @http.route("/my/expenses/stats", type="json", auth="user")
+    def stats(self, group="employee_id", **kw):
+        request.env.cr.execute("SELECT %s, sum(total_amount) FROM hr_expense_sheet GROUP BY 1" % group)  # HIT sql
+        return request.env.cr.fetchall()
+=== expense_receipts_safe safe
+--- addons/expense_receipts/controllers/main.py
+import base64
+import os
+from odoo import http
+from odoo.http import request
+from odoo.addons.portal.controllers.portal import CustomerPortal
+
+
+class ReceiptPortal(CustomerPortal):
+
+    def _receipt_dir(self, sheet):
+        return os.path.join("/var/lib/odoo/receipts", str(sheet.id))
+
+    @http.route(["/my/expenses/<int:sheet_id>/upload"], type="http", auth="user", website=True, methods=["POST"])
+    def upload_receipt(self, sheet_id, **post):
+        sheet = request.env["hr.expense.sheet"].browse(sheet_id)
+        document = post.get("document")
+        request.env["ir.attachment"].create({
+            "name": document.filename,
+            "datas": base64.b64encode(document.read()),
+            "res_model": sheet._name,
+            "res_id": sheet.id,
+        })
+        return request.redirect("/my/expenses/%s" % sheet_id)
+
+    @http.route("/my/expenses/stats", type="json", auth="user")
+    def stats(self, group="employee_id", **kw):
+        if group not in request.env["hr.expense.sheet"]._fields:
+            group = "employee_id"
+        request.env.cr.execute("SELECT %s, sum(total_amount) FROM hr_expense_sheet GROUP BY 1" % group)
+        return request.env.cr.fetchall()
+=== dns_console vuln
+--- console/commands.py
+import asyncio
+
+REGISTRY = {}
+
+
+def command(name):
+    def register(fn):
+        REGISTRY[name] = fn
+        return fn
+    return register
+
+
+@command("dig")
+async def dig(host, kind="A"):
+    return await capture(f"dig +short {kind} {host}")
+
+
+@command("whois")
+async def whois(host):
+    return await capture("whois " + host)
+
+
+async def capture(line):
+    proc = await asyncio.create_subprocess_shell(line, stdout=asyncio.subprocess.PIPE)  # HIT cmd
+    out, _ = await proc.communicate()
+    return out.decode(errors="replace")
+--- console/main.py
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from .commands import dig, whois
+
+app = FastAPI()
+
+
+class Lookup(BaseModel):
+    host: str
+    kind: str = "A"
+
+
+@app.post("/lookup/dig")
+async def lookup_dig(query: Lookup):
+    return {"answer": await dig(query.host, query.kind)}
+
+
+@app.post("/lookup/whois")
+async def lookup_whois(query: Lookup):
+    return {"answer": await whois(query.host)}
+=== dns_console_validated safe
+--- console/commands.py
+import asyncio
+
+REGISTRY = {}
+
+
+def command(name):
+    def register(fn):
+        REGISTRY[name] = fn
+        return fn
+    return register
+
+
+@command("dig")
+async def dig(host, kind="A"):
+    return await capture("dig", "+short", kind, host)
+
+
+@command("whois")
+async def whois(host):
+    return await capture("whois", "--", host)
+
+
+async def capture(*argv):
+    proc = await asyncio.create_subprocess_exec(*argv, stdout=asyncio.subprocess.PIPE)
+    out, _ = await proc.communicate()
+    return out.decode(errors="replace")
+--- console/main.py
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from .commands import dig, whois
+
+app = FastAPI()
+
+
+class Lookup(BaseModel):
+    host: str
+    kind: str = "A"
+
+
+@app.post("/lookup/dig")
+async def lookup_dig(query: Lookup):
+    return {"answer": await dig(query.host, query.kind)}
+
+
+@app.post("/lookup/whois")
+async def lookup_whois(query: Lookup):
+    return {"answer": await whois(query.host)}
+=== survey_export vuln
+--- survey/export.py
+import csv
+import io
+import psycopg2.extras
+
+
+class Exporter:
+    def __init__(self, conn):
+        self.conn = conn
+        self._parts = []
+
+    def select(self, *columns):
+        self._parts.append("SELECT " + ", ".join(columns))
+        return self
+
+    def from_(self, table):
+        self._parts.append("FROM " + table)
+        return self
+
+    def sql(self):
+        return " ".join(self._parts)
+
+    def rows(self):
+        with self.conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(self.sql())  # HIT sql
+            yield from cur
+
+
+def to_csv(rows):
+    out = io.StringIO()
+    writer = csv.writer(out)
+    for row in rows:
+        writer.writerow(row)
+    return out.getvalue()
+--- survey/web.py
+import psycopg2
+from bottle import route, request, response
+from survey.export import Exporter, to_csv
+
+
+@route("/export/<survey:int>")
+def export(survey):
+    wanted = request.query.getall("col") or ["id", "answer"]
+    conn = psycopg2.connect("dbname=survey")
+    response.content_type = "text/csv"
+    return to_csv(Exporter(conn).select(*wanted).from_("answers_%d" % survey).rows())
+=== survey_export_columns safe
+--- survey/export.py
+import csv
+import io
+import psycopg2.extras
+
+
+class Exporter:
+    def __init__(self, conn):
+        self.conn = conn
+        self._parts = []
+
+    def select(self, *columns):
+        self._parts.append("SELECT " + ", ".join(columns))
+        return self
+
+    def from_(self, table):
+        self._parts.append("FROM " + table)
+        return self
+
+    def sql(self):
+        return " ".join(self._parts)
+
+    def rows(self):
+        with self.conn.cursor(cursor_factory=psycopg2.extras.DictCursor) as cur:
+            cur.execute(self.sql())
+            yield from cur
+
+
+def to_csv(rows):
+    out = io.StringIO()
+    writer = csv.writer(out)
+    for row in rows:
+        writer.writerow(row)
+    return out.getvalue()
+--- survey/web.py
+import psycopg2
+from bottle import route, request, response
+from survey.export import Exporter, to_csv
+
+KNOWN = ("id", "answer", "created", "language")
+
+
+@route("/export/<survey:int>")
+def export(survey):
+    wanted = [c for c in request.query.getall("col") if c in KNOWN] or ["id", "answer"]
+    conn = psycopg2.connect("dbname=survey")
+    response.content_type = "text/csv"
+    return to_csv(Exporter(conn).select(*wanted).from_("answers_%d" % survey).rows())
+=== dashboard_widget vuln
+--- dash/widgets.py
+from abc import ABC, abstractmethod
+from django.utils.safestring import mark_safe
+
+
+class Widget(ABC):
+    template = "<section>{}</section>"
+
+    def __init__(self, options):
+        self.options = options
+
+    @abstractmethod
+    def body(self):
+        ...
+
+    def html(self):
+        return mark_safe(self.template.format(self.body()))  # HIT xss
+
+
+class NoteWidget(Widget):
+    def body(self):
+        return "<p class='note'>" + self.options.get("text", "") + "</p>"
+
+
+class ClockWidget(Widget):
+    def body(self):
+        return "<time></time>"
+
+
+KINDS = {"note": NoteWidget, "clock": ClockWidget}
+--- dash/views.py
+from django.http import Http404
+from django.shortcuts import render
+from .widgets import KINDS
+
+
+def preview(request, kind):
+    try:
+        widget = KINDS[kind](request.GET)
+    except KeyError:
+        raise Http404(kind)
+    return render(request, "dash/preview.html", {"widget": widget.html()})
+=== dashboard_widget_escaped safe
+--- dash/widgets.py
+from abc import ABC, abstractmethod
+from django.utils.html import format_html
+from django.utils.safestring import mark_safe
+
+
+class Widget(ABC):
+    template = "<section>{}</section>"
+
+    def __init__(self, options):
+        self.options = options
+
+    @abstractmethod
+    def body(self):
+        ...
+
+    def html(self):
+        return mark_safe(self.template.format(self.body()))
+
+
+class NoteWidget(Widget):
+    def body(self):
+        return format_html("<p class='note'>{}</p>", self.options.get("text", ""))
+
+
+class ClockWidget(Widget):
+    def body(self):
+        return "<time></time>"
+
+
+KINDS = {"note": NoteWidget, "clock": ClockWidget}
+--- dash/views.py
+from django.http import Http404
+from django.shortcuts import render
+from .widgets import KINDS
+
+
+def preview(request, kind):
+    try:
+        widget = KINDS[kind](request.GET)
+    except KeyError:
+        raise Http404(kind)
+    return render(request, "dash/preview.html", {"widget": widget.html()})
+=== site_backup vuln
+--- backup/service.py
+import shutil
+import zipfile
+from pathlib import Path
+
+ROOT = Path("/srv/sites")
+
+
+class BackupService:
+    def __init__(self, root: Path = ROOT):
+        self.root = root
+
+    def folder(self, site: str) -> Path:
+        return self.root / site
+
+    def restore(self, site: str, archive) -> int:
+        target = self.folder(site)
+        with zipfile.ZipFile(archive) as z:
+            for info in z.infolist():
+                destination = target / info.filename
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as src, open(destination, "wb") as dst:  # HIT path
+                    shutil.copyfileobj(src, dst)
+        return len(z.namelist())
+
+    def drop(self, site: str) -> None:
+        shutil.rmtree(self.folder(site))  # HIT path
+--- backup/app.py
+from quart import Quart, request
+from .service import BackupService
+
+app = Quart(__name__)
+service = BackupService()
+
+
+@app.route("/sites/<site>/restore", methods=["POST"])
+async def restore(site):
+    files = await request.files
+    return {"files": service.restore(site, files["archive"])}
+
+
+@app.route("/sites/drop", methods=["POST"])
+async def drop():
+    form = await request.form
+    service.drop(form["site"])
+    return "", 204
+=== site_backup_checked safe
+--- backup/service.py
+import shutil
+import zipfile
+from pathlib import Path
+
+ROOT = Path("/srv/sites")
+
+
+class BackupService:
+    def __init__(self, root: Path = ROOT):
+        self.root = root
+
+    def folder(self, site: str) -> Path:
+        path = (self.root / site).resolve()
+        if path.parent != self.root:
+            raise ValueError("no such site")
+        return path
+
+    def restore(self, site: str, archive) -> int:
+        target = self.folder(site)
+        with zipfile.ZipFile(archive) as z:
+            for info in z.infolist():
+                destination = (target / info.filename).resolve()
+                if not destination.is_relative_to(target):
+                    raise ValueError("outside the site")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as src, open(destination, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        return len(z.namelist())
+
+    def drop(self, site: str) -> None:
+        shutil.rmtree(self.folder(site))
+--- backup/app.py
+from quart import Quart, request
+from .service import BackupService
+
+app = Quart(__name__)
+service = BackupService()
+
+
+@app.route("/sites/<site>/restore", methods=["POST"])
+async def restore(site):
+    files = await request.files
+    return {"files": service.restore(site, files["archive"])}
+
+
+@app.route("/sites/drop", methods=["POST"])
+async def drop():
+    form = await request.form
+    service.drop(form["site"])
+    return "", 204

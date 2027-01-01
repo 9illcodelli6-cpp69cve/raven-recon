@@ -1,0 +1,826 @@
+=== billing_export vuln
+--- billing/exports.py
+import csv
+import io
+from flask import Blueprint, request, send_file
+from billing.db import engine
+
+exports = Blueprint("exports", __name__)
+HEADERS = ["id", "customer", "amount"]
+
+
+def build_query(period, customer_ids):
+    query = ["SELECT id, customer, amount FROM invoices"]
+    query.append("WHERE period = :period")
+    if customer_ids:
+        query.append("AND customer_id IN ({})".format(", ".join(customer_ids)))
+    return "\n".join(query)
+
+
+@exports.route("/exports/invoices.csv")
+def invoices():
+    ids = request.args.getlist("customer")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(HEADERS)
+    with engine.connect() as connection:
+        for row in connection.exec_driver_sql(build_query(request.args["period"], ids)):  # HIT sql
+            writer.writerow(row)
+    return send_file(io.BytesIO(buffer.getvalue().encode()), mimetype="text/csv")
+=== billing_export_ints safe
+--- billing/exports.py
+import csv
+import io
+from flask import Blueprint, request, send_file
+from billing.db import engine
+
+exports = Blueprint("exports", __name__)
+HEADERS = ["id", "customer", "amount"]
+
+
+def build_query(period, customer_ids):
+    query = ["SELECT id, customer, amount FROM invoices"]
+    query.append("WHERE period = :period")
+    if customer_ids:
+        query.append("AND customer_id IN ({})".format(", ".join(str(int(c)) for c in customer_ids)))
+    return "\n".join(query)
+
+
+@exports.route("/exports/invoices.csv")
+def invoices():
+    ids = request.args.getlist("customer")
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(HEADERS)
+    with engine.connect() as connection:
+        for row in connection.exec_driver_sql(build_query(request.args["period"], ids), {"period": request.args["period"]}):
+            writer.writerow(row)
+    return send_file(io.BytesIO(buffer.getvalue().encode()), mimetype="text/csv")
+=== video_jobs vuln
+--- video/tasks.py
+import logging
+import os
+import subprocess
+
+logger = logging.getLogger("video")
+
+
+class Transcoder:
+    PRESETS = {"small": "scale=640:-1", "large": "scale=1920:-1"}
+
+    def __init__(self, preset, extra=None):
+        self.filter = self.PRESETS.get(preset, self.PRESETS["small"])
+        self.extra = extra or ""
+
+    def command(self, source, target):
+        return " ".join(["ffmpeg -y -i", source, "-vf", self.filter, self.extra, target])
+
+    def __call__(self, source):
+        target = os.path.splitext(source)[0] + ".mp4"
+        line = self.command(source, target)
+        logger.info(line)
+        process = subprocess.Popen(line, shell=True, stdout=subprocess.PIPE)  # HIT cmd
+        return process.communicate()
+--- video/views.py
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from video.models import Clip
+from video.tasks import Transcoder
+
+
+@api_view(["POST"])
+def transcode(request, pk):
+    clip = Clip.objects.get(pk=pk, owner=request.user)
+    job = Transcoder(request.data.get("preset"), extra=request.data.get("options"))
+    job(clip.file.path)
+    return Response({"status": "started"})
+=== video_jobs_preset safe
+--- video/tasks.py
+import logging
+import os
+import subprocess
+
+logger = logging.getLogger("video")
+
+
+class Transcoder:
+    PRESETS = {"small": "scale=640:-1", "large": "scale=1920:-1"}
+
+    def __init__(self, preset, label=None):
+        self.filter = self.PRESETS.get(preset, self.PRESETS["small"])
+        self.label = label or ""
+
+    def command(self, source, target):
+        return " ".join(["ffmpeg -y -i", source, "-vf", self.filter, target])
+
+    def __call__(self, source):
+        target = os.path.splitext(source)[0] + ".mp4"
+        line = self.command(source, target)
+        logger.info("%s %s", self.label, line)
+        process = subprocess.Popen(line, shell=True, stdout=subprocess.PIPE)
+        return process.communicate()
+--- video/views.py
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+from video.models import Clip
+from video.tasks import Transcoder
+
+
+@api_view(["POST"])
+def transcode(request, pk):
+    clip = Clip.objects.get(pk=pk, owner=request.user)
+    job = Transcoder(request.data.get("preset"), label=request.data.get("label"))
+    job(clip.file.path)
+    return Response({"status": "started"})
+=== avatar_import vuln
+--- accounts/avatars.py
+from io import BytesIO
+import requests
+from django.core.files import File
+from django.shortcuts import redirect, get_object_or_404
+from django.views.decorators.http import require_POST
+from .models import Profile
+
+SESSION = requests.Session()
+SESSION.headers["User-Agent"] = "avatars/1.0"
+
+
+def fetch_image(location, limit=1_000_000):
+    reply = SESSION.get(location, stream=True, timeout=4)  # HIT ssrf
+    reply.raise_for_status()
+    return BytesIO(reply.raw.read(limit))
+
+
+@require_POST
+def import_avatar(request):
+    profile = get_object_or_404(Profile, user=request.user)
+    source = request.POST.get("source", "").strip()
+    if source.endswith((".png", ".jpg")):
+        profile.avatar.save("avatar.png", File(fetch_image(source)))
+    return redirect("profile")
+=== avatar_import_provider safe
+--- accounts/avatars.py
+from hashlib import md5
+from io import BytesIO
+import requests
+from django.core.files import File
+from django.shortcuts import redirect, get_object_or_404
+from django.views.decorators.http import require_POST
+from .models import Profile
+
+SESSION = requests.Session()
+PROVIDERS = {"gravatar": "https://www.gravatar.example.net/avatar/%s", "github": "https://github.example.net/%s.png"}
+
+
+def fetch_image(location, limit=1_000_000):
+    reply = SESSION.get(location, stream=True, timeout=4)
+    reply.raise_for_status()
+    return BytesIO(reply.raw.read(limit))
+
+
+@require_POST
+def import_avatar(request):
+    profile = get_object_or_404(Profile, user=request.user)
+    provider = PROVIDERS.get(request.POST.get("provider"))
+    if provider is None:
+        return redirect("profile")
+    handle = request.POST.get("handle", "")
+    profile.avatar.save("avatar.png", File(fetch_image(provider % handle)))
+    profile.avatar.save("other.png", File(fetch_image(PROVIDERS["gravatar"] % md5(handle.encode()).hexdigest())))
+    return redirect("profile")
+=== docs_site vuln
+--- docs/server.py
+import pathlib
+from starlette.applications import Starlette
+from starlette.responses import HTMLResponse, PlainTextResponse
+from starlette.routing import Route
+
+BASE = pathlib.Path(__file__).parent / "content"
+
+
+def locate(section, name):
+    return BASE.joinpath(section, name).with_suffix(".md")
+
+
+async def page(request):
+    section = request.path_params["section"]
+    source = locate(section, request.query_params.get("page", "index"))
+    if not source.exists():
+        return PlainTextResponse("missing", status_code=404)
+    text = source.read_text()  # HIT path
+    return HTMLResponse("<title>" + request.query_params.get("title", "Docs") + "</title><pre>" + text + "</pre>")  # HIT xss
+
+
+app = Starlette(routes=[Route("/docs/{section}", page)])
+=== docs_site_index safe
+--- docs/server.py
+import html
+import pathlib
+from starlette.applications import Starlette
+from starlette.responses import HTMLResponse, PlainTextResponse
+from starlette.routing import Route
+
+BASE = pathlib.Path(__file__).parent / "content"
+PAGES = {p.stem: p for p in BASE.glob("**/*.md")}
+
+
+async def page(request):
+    source = PAGES.get(request.query_params.get("page", "index"))
+    if source is None:
+        return PlainTextResponse("missing " + request.query_params["page"], status_code=404)
+    text = source.read_text()
+    title = html.escape(request.query_params.get("title", "Docs"))
+    return HTMLResponse("<title>" + title + "</title><pre>" + text + "</pre>")
+
+
+app = Starlette(routes=[Route("/docs/{section}", page)])
+=== flags_state vuln
+--- flags/state.py
+import base64
+import json
+import pickle
+import zlib
+
+
+class StateCodec:
+    """Keeps the wizard's progress in a hidden form field."""
+
+    def dump(self, state):
+        return base64.urlsafe_b64encode(zlib.compress(pickle.dumps(state))).decode()
+
+    def load(self, text):
+        return pickle.loads(zlib.decompress(base64.urlsafe_b64decode(text)))  # HIT deser
+--- flags/wizard.py
+from django.shortcuts import render
+from flags.state import StateCodec
+
+codec = StateCodec()
+
+
+def wizard(request):
+    state = {"step": 1}
+    if request.method == "POST":
+        state = codec.load(request.POST["state"])
+        state["step"] += 1
+    return render(request, "wizard.html", {"state": codec.dump(state), "step": state["step"]})
+=== flags_state_session safe
+--- flags/state.py
+import base64
+import json
+import pickle
+import zlib
+
+
+class StateCodec:
+    """Keeps the wizard's progress in the cache."""
+
+    def dump(self, state):
+        return base64.urlsafe_b64encode(zlib.compress(pickle.dumps(state))).decode()
+
+    def load(self, text):
+        return json.loads(zlib.decompress(base64.urlsafe_b64decode(text)))
+
+    def load_cached(self, blob):
+        return pickle.loads(blob)
+--- flags/wizard.py
+from django.core.cache import cache
+from django.shortcuts import render
+from flags.state import StateCodec
+
+codec = StateCodec()
+
+
+def wizard(request):
+    state = codec.load_cached(cache.get("wizard:%s" % request.user.pk))
+    if request.method == "POST":
+        state.update(codec.load(request.POST["state"]))
+        state["step"] += 1
+    return render(request, "wizard.html", {"state": codec.dump(state), "step": state["step"]})
+=== report_designer vuln
+--- designer/engine.py
+from mako.template import Template
+
+
+def compile_report(parts):
+    body = "\n".join("<section>%s</section>" % part["html"] for part in parts)
+    return Template("<html>" + body + "</html>")  # HIT template
+--- designer/api.py
+from fastapi import APIRouter
+from pydantic import BaseModel
+from designer.engine import compile_report
+
+router = APIRouter()
+
+
+class Part(BaseModel):
+    html: str
+    height: int = 100
+
+
+class Layout(BaseModel):
+    name: str
+    parts: list[Part]
+
+
+@router.put("/layouts/{layout_id}/preview")
+def preview(layout_id: int, layout: Layout):
+    template = compile_report([part.model_dump() for part in layout.parts])
+    return {"html": template.render(id=layout_id)}
+=== report_designer_fixed safe
+--- designer/engine.py
+from mako.template import Template
+
+SECTIONS = Template("% for part in parts:\n<section>${part | h}</section>\n% endfor")
+
+
+def compile_report(parts):
+    return SECTIONS.render(parts=[part["html"] for part in parts])
+--- designer/api.py
+from fastapi import APIRouter
+from pydantic import BaseModel
+from designer.engine import compile_report
+
+router = APIRouter()
+
+
+class Part(BaseModel):
+    html: str
+    height: int = 100
+
+
+class Layout(BaseModel):
+    name: str
+    parts: list[Part]
+
+
+@router.put("/layouts/{layout_id}/preview")
+def preview(layout_id: int, layout: Layout):
+    return {"html": compile_report([part.model_dump() for part in layout.parts]), "height": sum(p.height for p in layout.parts)}
+=== language_switch vuln
+--- site/middleware.py
+from django.http import HttpResponseRedirect
+from django.utils import translation
+
+
+class LanguageMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        code = request.GET.get("setlang")
+        if code:
+            translation.activate(code)
+            target = request.GET.get("back") or request.META.get("HTTP_REFERER", "/")
+            return HttpResponseRedirect(target)  # HIT redirect
+        return self.get_response(request)
+=== language_switch_path safe
+--- site/middleware.py
+from urllib.parse import urlencode
+from django.http import HttpResponseRedirect
+from django.utils import translation
+from django.utils.http import url_has_allowed_host_and_scheme as is_local
+
+
+class LanguageMiddleware:
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        code = request.GET.get("setlang")
+        if code:
+            translation.activate(code)
+            target = request.GET.get("back", "/")
+            if not is_local(target, allowed_hosts=None):
+                target = "/"
+            return HttpResponseRedirect(target)
+        if request.GET.get("old"):
+            return HttpResponseRedirect("/new?" + urlencode({"q": request.GET["old"]}))
+        return self.get_response(request)
+=== odoo_report_wizard vuln
+--- addons/stock_audit/controllers/export.py
+import json
+from odoo import http
+from odoo.http import request, content_disposition
+from odoo.tools.safe_eval import safe_eval
+
+
+class AuditExport(http.Controller):
+
+    @http.route("/stock_audit/export", type="http", auth="user", methods=["GET"])
+    def export(self, domain="[]", order=None, **params):
+        records = request.env["stock.audit"].search(safe_eval(domain))  # HIT code
+        sql = "SELECT id, name FROM stock_audit WHERE id IN %s ORDER BY " + (order or "id")
+        request.env.cr.execute(sql, (tuple(records.ids),))  # HIT sql
+        return request.make_response(json.dumps(request.env.cr.fetchall()), [("Content-Type", "application/json")])
+=== odoo_report_wizard_orm safe
+--- addons/stock_audit/controllers/export.py
+import json
+from ast import literal_eval
+from odoo import http
+from odoo.http import request, content_disposition
+
+
+class AuditExport(http.Controller):
+
+    @http.route("/stock_audit/export", type="http", auth="user", methods=["GET"])
+    def export(self, domain="[]", order=None, **params):
+        if order not in ("id", "name"):
+            order = "id"
+        records = request.env["stock.audit"].search(literal_eval(domain), order=params.get("o"))
+        sql = "SELECT id, name FROM stock_audit WHERE id IN %s ORDER BY " + order
+        request.env.cr.execute(sql, (tuple(records.ids),))
+        return request.make_response(json.dumps(request.env.cr.fetchall()), [("Content-Type", "application/json")])
+=== comment_feed vuln
+--- feed/render.py
+TEMPLATE = """
+<article>
+  <h3>%(author)s</h3>
+  <p>%(text)s</p>
+</article>
+"""
+
+
+def render_comment(comment):
+    return TEMPLATE % comment
+
+
+def render_page(comments, heading="Comments"):
+    blocks = [render_comment(c) for c in comments]
+    return "<h1>" + heading + "</h1>" + "".join(blocks)
+--- feed/app.py
+from flask import Flask, request
+from feed.render import render_page
+
+app = Flask(__name__)
+
+
+@app.route("/preview", methods=["POST"])
+def preview():
+    comment = {"author": request.form.get("author", "anon"), "text": request.form.get("text", "")}
+    return render_page([comment], heading="Preview")  # HIT xss
+=== comment_feed_escaped safe
+--- feed/render.py
+from html import escape
+
+TEMPLATE = """
+<article>
+  <h3>%(author)s</h3>
+  <p>%(text)s</p>
+</article>
+"""
+
+
+def render_comment(comment):
+    return TEMPLATE % {key: escape(value) for key, value in comment.items()}
+
+
+def render_page(comments, heading="Comments"):
+    blocks = [render_comment(c) for c in comments]
+    return "<h1>" + heading + "</h1>" + "".join(blocks)
+--- feed/app.py
+from flask import Flask, request
+from feed.render import render_page
+
+app = Flask(__name__)
+
+
+@app.route("/preview", methods=["POST"])
+def preview():
+    comment = {"author": request.form.get("author", "anon"), "text": request.form.get("text", "")}
+    return render_page([comment], heading="Preview")
+=== git_browser vuln
+--- repo/git.py
+import shlex
+from asyncio import create_subprocess_shell, subprocess
+
+
+async def git(root, *arguments):
+    line = "git -C " + shlex.quote(root) + " " + " ".join(arguments)
+    process = await create_subprocess_shell(line, stdout=subprocess.PIPE)  # HIT cmd
+    output, _ = await process.communicate()
+    return output.decode(errors="replace")
+
+
+async def blame(root, revision, path):
+    return await git(root, "blame", revision, "--", shlex.quote(path))
+--- repo/handlers.py
+from aiohttp import web
+from repo.git import blame
+
+
+class BlameView(web.View):
+    async def get(self):
+        query = self.request.query
+        text = await blame("/srv/repo", query.get("rev", "HEAD"), query["path"])
+        return web.Response(text=text)
+=== git_browser_exec safe
+--- repo/git.py
+from asyncio import create_subprocess_exec, subprocess
+
+
+async def git(root, *arguments):
+    process = await create_subprocess_exec("git", "-C", root, *arguments, stdout=subprocess.PIPE)
+    output, _ = await process.communicate()
+    return output.decode(errors="replace")
+
+
+async def blame(root, revision, path):
+    return await git(root, "blame", "--end-of-options", revision, "--", path)
+--- repo/handlers.py
+from aiohttp import web
+from repo.git import blame
+
+
+class BlameView(web.View):
+    async def get(self):
+        query = self.request.query
+        text = await blame("/srv/repo", query.get("rev", "HEAD"), query["path"])
+        return web.Response(text=text)
+=== settings_loader vuln
+--- conf/loader.py
+import configparser
+import json
+import os
+
+
+class Loader:
+    formats = ("json", "ini")
+
+    def __init__(self, root):
+        self.root = root
+        self.errors = []
+
+    def read(self, name, fmt="json"):
+        if fmt not in self.formats:
+            self.errors.append(fmt)
+            return None
+        location = f"{self.root}/{name}.{fmt}"
+        try:
+            with open(location) as stream:  # HIT path
+                return json.load(stream) if fmt == "json" else stream.read()
+        except OSError as problem:
+            self.errors.append(str(problem))
+--- conf/rpc.py
+from bottle import Bottle, request
+
+from conf.loader import Loader
+
+api = Bottle()
+
+
+@api.get("/config")
+def config():
+    loader = Loader("/etc/app")
+    value = loader.read(request.query.name, request.query.get("fmt", "json"))
+    return {"value": value, "errors": loader.errors}
+=== settings_loader_listing safe
+--- conf/loader.py
+import json
+import os
+
+
+class Loader:
+    def __init__(self, root):
+        self.root = root
+        self.errors = []
+
+    def names(self):
+        return [os.path.splitext(n)[0] for n in os.listdir(self.root)]
+
+    def read(self, name):
+        for known in self.names():
+            if known == name:
+                with open(f"{self.root}/{known}.json") as stream:
+                    return json.load(stream)
+        self.errors.append("unknown " + name)
+--- conf/rpc.py
+from bottle import Bottle, request
+
+from conf.loader import Loader
+
+api = Bottle()
+
+
+@api.get("/config")
+def config():
+    loader = Loader("/etc/app")
+    value = loader.read(request.query.name)
+    return {"value": value, "errors": loader.errors}
+=== rules_engine vuln
+--- rules/evaluate.py
+import operator
+
+FUNCTIONS = {"len": len, "min": min}
+
+
+def check(rule, record):
+    names = dict(FUNCTIONS)
+    names.update(record)
+    return bool(eval(rule["condition"], {"__builtins__": None}, names))  # HIT code
+
+
+def check_all(rules, record):
+    return [rule["name"] for rule in rules if check(rule, record)]
+--- rules/views.py
+import json
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from rules.evaluate import check_all
+
+
+@csrf_exempt
+def simulate(request):
+    payload = json.loads(request.body.decode("utf-8"))
+    matched = check_all(payload["rules"], payload.get("record", {}))
+    return JsonResponse({"matched": matched})
+=== rules_engine_operators safe
+--- rules/evaluate.py
+import operator
+
+OPERATORS = {"eq": operator.eq, "gt": operator.gt}
+
+
+def check(rule, record):
+    compare = OPERATORS[rule["op"]]
+    return compare(record.get(rule["field"]), rule["value"])
+
+
+def total(expression_id, record):
+    return eval({"sum": "a + b", "diff": "a - b"}[expression_id], {}, record)
+
+
+def check_all(rules, record):
+    return [rule["name"] for rule in rules if check(rule, record)]
+--- rules/views.py
+import json
+from django.http import JsonResponse
+from django.views.decorators.csrf import csrf_exempt
+from rules.evaluate import check_all, total
+
+
+@csrf_exempt
+def simulate(request):
+    payload = json.loads(request.body.decode("utf-8"))
+    matched = check_all(payload["rules"], payload.get("record", {}))
+    return JsonResponse({"matched": matched, "total": total(payload["total"], payload["record"])})
+=== geo_lookup vuln
+--- geo/dao.py
+import sqlite3
+from contextlib import contextmanager
+
+
+@contextmanager
+def connection():
+    handle = sqlite3.connect("geo.db")
+    try:
+        yield handle
+    finally:
+        handle.close()
+
+
+def near(lat, lon, radius, category=None):
+    sql = "SELECT name FROM places WHERE abs(lat - ?) < ? AND abs(lon - ?) < ?"
+    if category is not None:
+        sql = f"{sql} AND category = '{category}'"
+    with connection() as handle:
+        return handle.execute(sql, (lat, radius, lon, radius)).fetchall()  # HIT sql
+--- geo/api.py
+from typing import Annotated
+from fastapi import FastAPI, Query
+from geo import dao
+
+app = FastAPI()
+
+
+@app.get("/near")
+async def near(lat: float, lon: float, radius: Annotated[float, Query(gt=0)] = 1.0, category: Annotated[str | None, Query()] = None):
+    return [row[0] for row in dao.near(lat, lon, radius, category)]
+=== geo_lookup_typed safe
+--- geo/dao.py
+import sqlite3
+from contextlib import contextmanager
+
+
+@contextmanager
+def connection():
+    handle = sqlite3.connect("geo.db")
+    try:
+        yield handle
+    finally:
+        handle.close()
+
+
+def near(lat, lon, radius, category=None):
+    sql = f"SELECT name FROM places WHERE abs(lat - {lat}) < {radius} AND abs(lon - {lon}) < {radius}"
+    if category is not None:
+        sql = f"{sql} AND category = '{category}'"
+    with connection() as handle:
+        return handle.execute(sql).fetchall()
+--- geo/api.py
+from enum import Enum
+from typing import Annotated, Literal
+from fastapi import FastAPI, Query
+from geo import dao
+
+app = FastAPI()
+
+
+@app.get("/near")
+async def near(lat: float, lon: float, radius: Annotated[float, Query(gt=0)] = 1.0, category: Literal["cafe", "shop"] | None = None, note: str = ""):
+    return {"rows": [row[0] for row in dao.near(lat, lon, radius, category)], "note": note}
+=== theme_files vuln
+--- themes/manager.py
+import os
+import shutil
+
+
+class ThemeManager:
+    root = "/srv/themes"
+
+    def path(self, *parts):
+        return os.path.join(self.root, *parts)
+
+    def delete(self, theme):
+        directory = self.path(theme)
+        if os.path.isdir(directory):
+            shutil.rmtree(directory)  # HIT path
+            return True
+        return False
+
+    def install(self, upload):
+        name = upload.filename
+        destination = self.path("incoming", name)
+        upload.save(destination)  # HIT path
+        return name
+--- themes/admin.py
+from flask import Blueprint, flash, redirect, request, url_for
+from flask_login import login_required
+from themes.manager import ThemeManager
+
+admin = Blueprint("themes", __name__)
+manager = ThemeManager()
+
+
+@admin.post("/admin/themes/<theme>/delete")
+@login_required
+def delete(theme):
+    manager.delete(request.form.get("theme") or theme)
+    return redirect(url_for("themes.index"))
+
+
+@admin.post("/admin/themes")
+@login_required
+def install():
+    flash("Installed " + manager.install(request.files["theme"]))
+    return redirect(url_for("themes.index"))
+=== theme_files_checked safe
+--- themes/manager.py
+import os
+import re
+import shutil
+from werkzeug.utils import secure_filename
+
+
+class ThemeManager:
+    root = "/srv/themes"
+
+    def path(self, *parts):
+        return os.path.join(self.root, *parts)
+
+    def _check(self, theme):
+        if not re.match(r"^[\w-]+\Z", theme):
+            raise ValueError("bad theme name")
+
+    def delete(self, theme):
+        self._check(theme)
+        directory = self.path(theme)
+        if os.path.isdir(directory):
+            shutil.rmtree(directory)
+            return True
+        return False
+
+    def install(self, upload):
+        name = secure_filename(upload.filename)
+        upload.save(self.path("incoming", name))
+        return name
+--- themes/admin.py
+from flask import Blueprint, flash, redirect, request, url_for
+from flask_login import login_required
+from themes.manager import ThemeManager
+
+admin = Blueprint("themes", __name__)
+manager = ThemeManager()
+
+
+@admin.post("/admin/themes/<theme>/delete")
+@login_required
+def delete(theme):
+    manager.delete(request.form.get("theme") or theme)
+    return redirect(url_for("themes.index"))
+
+
+@admin.post("/admin/themes")
+@login_required
+def install():
+    flash("Installed " + manager.install(request.files["theme"]))
+    return redirect(url_for("themes.index"))

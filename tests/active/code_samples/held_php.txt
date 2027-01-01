@@ -1,0 +1,1097 @@
+=== membership_directory vuln
+--- membership/includes/class-directory.php
+<?php
+namespace Club\Membership;
+
+class Directory {
+	private static $instance = null;
+	private $table;
+
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	private function __construct() {
+		global $wpdb;
+		$this->table = $wpdb->prefix . 'club_members';
+		add_action( 'rest_api_init', array( $this, 'routes' ) );
+	}
+
+	public function routes() {
+		register_rest_route( 'club/v1', '/members', array(
+			'methods'             => 'GET',
+			'callback'            => array( $this, 'index' ),
+			'permission_callback' => '__return_true',
+		) );
+	}
+
+	protected function build( $filters ) {
+		$sql = "SELECT id, name, city FROM {$this->table} WHERE active = 1";
+		foreach ( $filters as $column => $value ) {
+			$sql .= sprintf( " AND %s = '%s'", $column, esc_sql( $value ) );
+		}
+		return $sql;
+	}
+
+	public function index( \WP_REST_Request $request ) {
+		global $wpdb;
+		$filters = (array) $request->get_param( 'filter' );
+		return rest_ensure_response( $wpdb->get_results( $this->build( $filters ) ) ); // HIT sql
+	}
+}
+Directory::instance();
+=== membership_directory_columns safe
+--- membership/includes/class-directory.php
+<?php
+namespace Club\Membership;
+
+class Directory {
+	const COLUMNS = array( 'city', 'level' );
+	private static $instance = null;
+	private $table;
+
+	public static function instance() {
+		if ( null === self::$instance ) {
+			self::$instance = new self();
+		}
+		return self::$instance;
+	}
+
+	private function __construct() {
+		global $wpdb;
+		$this->table = $wpdb->prefix . 'club_members';
+		add_action( 'rest_api_init', array( $this, 'routes' ) );
+	}
+
+	public function routes() {
+		register_rest_route( 'club/v1', '/members', array(
+			'methods'             => 'GET',
+			'callback'            => array( $this, 'index' ),
+			'permission_callback' => '__return_true',
+		) );
+	}
+
+	protected function build( $filters ) {
+		global $wpdb;
+		$sql = "SELECT id, name, city FROM {$this->table} WHERE active = 1";
+		foreach ( $filters as $column => $value ) {
+			if ( ! in_array( $column, self::COLUMNS, true ) ) {
+				continue;
+			}
+			$sql .= $wpdb->prepare( " AND {$column} = %s", $value );
+		}
+		return $sql;
+	}
+
+	public function index( \WP_REST_Request $request ) {
+		global $wpdb;
+		$filters = (array) $request->get_param( 'filter' );
+		return rest_ensure_response( $wpdb->get_results( $this->build( $filters ) ) );
+	}
+}
+Directory::instance();
+=== map_block vuln
+--- map-block/map-block.php
+<?php
+/**
+ * Plugin Name: Map Block
+ */
+add_action( 'init', function () {
+	register_block_type( 'demo/map', array(
+		'attributes'      => array( 'caption' => array( 'type' => 'string' ), 'height' => array( 'type' => 'number' ) ),
+		'render_callback' => 'map_block_render',
+	) );
+} );
+
+function map_block_render( $attributes, $content ) {
+	$attributes = wp_parse_args( $attributes, array( 'caption' => '', 'height' => 300, 'link' => '' ) );
+	$height     = absint( $attributes['height'] );
+	ob_start();
+	?>
+	<figure class="map" style="height:<?php echo $height; ?>px">
+		<a href="<?php echo esc_url( $attributes['link'] ); ?>">map</a>
+		<figcaption><?php echo $attributes['caption']; // HIT xss ?></figcaption>
+	</figure>
+	<?php
+	return ob_get_clean();
+}
+=== map_block_escaped safe
+--- map-block/map-block.php
+<?php
+/**
+ * Plugin Name: Map Block
+ */
+add_action( 'init', function () {
+	register_block_type( 'demo/map', array(
+		'attributes'      => array( 'caption' => array( 'type' => 'string' ), 'height' => array( 'type' => 'number' ) ),
+		'render_callback' => 'map_block_render',
+	) );
+} );
+
+function map_block_render( $attributes, $content ) {
+	$attributes = wp_parse_args( $attributes, array( 'caption' => '', 'height' => 300, 'link' => '' ) );
+	$height     = absint( $attributes['height'] );
+	ob_start();
+	?>
+	<figure class="map" style="height:<?php echo $height; ?>px">
+		<a href="<?php echo esc_url( $attributes['link'] ); ?>">map</a>
+		<figcaption><?php echo wp_kses_post( $attributes['caption'] ); ?></figcaption>
+	</figure>
+	<?php
+	return ob_get_clean();
+}
+=== helpdesk_tickets vuln
+--- app/Services/TicketReport.php
+<?php
+
+namespace App\Services;
+
+use App\Models\Ticket;
+use Illuminate\Support\Facades\DB;
+
+class TicketReport
+{
+    private array $filters = [];
+
+    public function filter(array $input): static
+    {
+        $this->filters = array_filter($input, fn ($v) => $v !== null && $v !== '');
+
+        return $this;
+    }
+
+    public function totals()
+    {
+        $query = Ticket::query()->select('status', DB::raw('count(*) as total'));
+        if (isset($this->filters['team'])) {
+            $query->where('team_id', $this->filters['team']);
+        }
+        if (isset($this->filters['period'])) {
+            $query->whereRaw("created_at > now() - interval '{$this->filters['period']}'"); // HIT sql
+        }
+
+        return $query->groupBy('status')->get();
+    }
+}
+--- app/Http/Controllers/TicketReportController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\TicketReport;
+use Illuminate\Http\Request;
+
+class TicketReportController extends Controller
+{
+    public function __construct(private readonly TicketReport $report)
+    {
+    }
+
+    public function show(Request $request)
+    {
+        $data = $this->report->filter($request->only(['team', 'period']))->totals();
+
+        return response()->json($data);
+    }
+}
+=== helpdesk_tickets_bound safe
+--- app/Services/TicketReport.php
+<?php
+
+namespace App\Services;
+
+use App\Models\Ticket;
+use Illuminate\Support\Facades\DB;
+
+class TicketReport
+{
+    private array $filters = [];
+
+    public function filter(array $input): static
+    {
+        $this->filters = array_filter($input, fn ($v) => $v !== null && $v !== '');
+
+        return $this;
+    }
+
+    public function totals()
+    {
+        $query = Ticket::query()->select('status', DB::raw('count(*) as total'));
+        if (isset($this->filters['team'])) {
+            $query->where('team_id', $this->filters['team']);
+        }
+        if (isset($this->filters['period'])) {
+            $query->whereRaw('created_at > now() - cast(? as interval)', [$this->filters['period']]);
+        }
+
+        return $query->groupBy('status')->get();
+    }
+}
+--- app/Http/Controllers/TicketReportController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Services\TicketReport;
+use Illuminate\Http\Request;
+
+class TicketReportController extends Controller
+{
+    public function __construct(private readonly TicketReport $report)
+    {
+    }
+
+    public function show(Request $request)
+    {
+        $data = $this->report->filter($request->only(['team', 'period']))->totals();
+
+        return response()->json($data);
+    }
+}
+=== document_converter vuln
+--- src/Converter/Pandoc.php
+<?php
+declare(strict_types=1);
+
+namespace Docs\Converter;
+
+final class Pandoc
+{
+    private const BIN = '/usr/bin/pandoc';
+
+    public function __construct(private string $workdir)
+    {
+    }
+
+    public function convert(string $input, string $format): string
+    {
+        $output = tempnam($this->workdir, 'doc');
+        $parts = [self::BIN, escapeshellarg($input), '-t', $format, '-o', $output];
+        exec(implode(' ', $parts) . ' 2>&1', $lines, $status); // HIT cmd
+        if ($status !== 0) {
+            throw new \RuntimeException(implode("\n", $lines));
+        }
+
+        return $output;
+    }
+}
+--- src/Controller/ConvertController.php
+<?php
+declare(strict_types=1);
+
+namespace Docs\Controller;
+
+use Docs\Converter\Pandoc;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Attribute\Route;
+
+final class ConvertController extends AbstractController
+{
+    #[Route('/convert', name: 'convert', methods: ['POST'])]
+    public function __invoke(Request $request, Pandoc $pandoc): BinaryFileResponse
+    {
+        $upload = $request->files->get('document');
+        $format = $request->request->get('format', 'html');
+
+        return $this->file($pandoc->convert($upload->getRealPath(), $format));
+    }
+}
+=== document_converter_formats safe
+--- src/Converter/Pandoc.php
+<?php
+declare(strict_types=1);
+
+namespace Docs\Converter;
+
+enum Format: string
+{
+    case Html = 'html';
+    case Docx = 'docx';
+}
+
+final class Pandoc
+{
+    private const BIN = '/usr/bin/pandoc';
+
+    public function __construct(private string $workdir)
+    {
+    }
+
+    public function convert(string $input, Format $format): string
+    {
+        $output = tempnam($this->workdir, 'doc');
+        $parts = [self::BIN, escapeshellarg($input), '-t', $format->value, '-o', $output];
+        exec(implode(' ', $parts) . ' 2>&1', $lines, $status);
+        if ($status !== 0) {
+            throw new \RuntimeException(implode("\n", $lines));
+        }
+
+        return $output;
+    }
+}
+--- src/Controller/ConvertController.php
+<?php
+declare(strict_types=1);
+
+namespace Docs\Controller;
+
+use Docs\Converter\Format;
+use Docs\Converter\Pandoc;
+use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Attribute\Route;
+
+final class ConvertController extends AbstractController
+{
+    #[Route('/convert', name: 'convert', methods: ['POST'])]
+    public function __invoke(Request $request, Pandoc $pandoc): BinaryFileResponse
+    {
+        $upload = $request->files->get('document');
+        $format = Format::from($request->request->get('format', 'html'));
+
+        return $this->file($pandoc->convert($upload->getRealPath(), $format));
+    }
+}
+=== photo_gallery vuln
+--- gallery/lib.php
+<?php
+function config($key) {
+    static $config = ['root' => '/var/www/photos', 'thumb' => 200];
+    return $config[$key];
+}
+
+function album_path($album) {
+    return config('root') . DIRECTORY_SEPARATOR . $album;
+}
+
+function list_photos($album) {
+    $out = [];
+    foreach (scandir(album_path($album)) as $file) { // HIT path
+        if (preg_match('/\.jpe?g$/i', $file)) {
+            $out[] = $file;
+        }
+    }
+    return $out;
+}
+
+function h($s) {
+    return htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+}
+--- gallery/index.php
+<?php
+require __DIR__ . '/lib.php';
+$album = isset($_GET['album']) ? $_GET['album'] : 'summer';
+$photos = list_photos($album);
+?>
+<h1><?= h($album) ?></h1>
+<?php foreach ($photos as $photo): ?>
+  <img src="photo.php?a=<?= urlencode($album) ?>&amp;p=<?= urlencode($photo) ?>" alt="">
+<?php endforeach; ?>
+<p><?= count($photos) ?> photos, <a href="?album=<?= $album ?>">reload</a></p> <!-- HIT xss -->
+--- gallery/photo.php
+<?php
+require __DIR__ . '/lib.php';
+$file = album_path($_GET['a']) . '/' . basename($_GET['p']);
+if (!is_file($file)) {
+    http_response_code(404);
+    exit;
+}
+header('Content-Type: image/jpeg');
+readfile($file); // HIT path
+=== photo_gallery_known safe
+--- gallery/lib.php
+<?php
+function config($key) {
+    static $config = ['root' => '/var/www/photos', 'thumb' => 200];
+    return $config[$key];
+}
+
+function albums() {
+    return array_values(array_filter(scandir(config('root')), function ($name) {
+        return $name[0] !== '.' && is_dir(config('root') . '/' . $name);
+    }));
+}
+
+function album_path($album) {
+    if (!in_array($album, albums(), true)) {
+        http_response_code(404);
+        exit('no such album');
+    }
+    return config('root') . DIRECTORY_SEPARATOR . $album;
+}
+
+function list_photos($album) {
+    $out = [];
+    foreach (scandir(album_path($album)) as $file) {
+        if (preg_match('/\.jpe?g$/i', $file)) {
+            $out[] = $file;
+        }
+    }
+    return $out;
+}
+
+function h($s) {
+    return htmlspecialchars($s, ENT_QUOTES, 'UTF-8');
+}
+--- gallery/index.php
+<?php
+require __DIR__ . '/lib.php';
+$album = isset($_GET['album']) ? $_GET['album'] : 'summer';
+$photos = list_photos($album);
+?>
+<h1><?= h($album) ?></h1>
+<?php foreach ($photos as $photo): ?>
+  <img src="photo.php?a=<?= urlencode($album) ?>&amp;p=<?= urlencode($photo) ?>" alt="">
+<?php endforeach; ?>
+<p><?= count($photos) ?> photos, <a href="?album=<?= urlencode($album) ?>">reload</a></p>
+--- gallery/photo.php
+<?php
+require __DIR__ . '/lib.php';
+$file = album_path($_GET['a']) . '/' . basename($_GET['p']);
+if (!is_file($file)) {
+    http_response_code(404);
+    exit;
+}
+header('Content-Type: image/jpeg');
+readfile($file);
+=== feed_widget_cache vuln
+--- feed-widget/feed-widget.php
+<?php
+/* Plugin Name: Feed Widget */
+class Feed_Widget_Ajax {
+	public function hooks() {
+		add_action( 'wp_ajax_nopriv_feed_preview', [ $this, 'preview' ] );
+		add_action( 'wp_ajax_feed_preview', [ $this, 'preview' ] );
+		add_action( 'admin_post_feed_import', [ $this, 'import' ] );
+	}
+
+	private function input( $key, $default = '' ) {
+		return isset( $_POST[ $key ] ) ? wp_unslash( $_POST[ $key ] ) : $default;
+	}
+
+	public function preview() {
+		check_ajax_referer( 'feed', 'nonce' );
+		$response = wp_remote_get( $this->input( 'url' ), [ 'timeout' => 5 ] ); // HIT ssrf
+		if ( is_wp_error( $response ) ) {
+			wp_send_json_error( $response->get_error_message() );
+		}
+		wp_send_json_success( wp_strip_all_tags( wp_remote_retrieve_body( $response ) ) );
+	}
+
+	public function import() {
+		if ( ! current_user_can( 'edit_posts' ) ) {
+			wp_die( 'no' );
+		}
+		$settings = maybe_unserialize( base64_decode( $this->input( 'settings' ) ) ); // HIT deser
+		update_option( 'feed_widget', $settings );
+		wp_safe_redirect( admin_url( 'options-general.php?page=feed' ) );
+		exit;
+	}
+}
+( new Feed_Widget_Ajax() )->hooks();
+=== feed_widget_cache_safe safe
+--- feed-widget/feed-widget.php
+<?php
+/* Plugin Name: Feed Widget */
+class Feed_Widget_Ajax {
+	public function hooks() {
+		add_action( 'wp_ajax_nopriv_feed_preview', [ $this, 'preview' ] );
+		add_action( 'wp_ajax_feed_preview', [ $this, 'preview' ] );
+		add_action( 'admin_post_feed_import', [ $this, 'import' ] );
+	}
+
+	private function input( $key, $default = '' ) {
+		return isset( $_POST[ $key ] ) ? wp_unslash( $_POST[ $key ] ) : $default;
+	}
+
+	public function preview() {
+		check_ajax_referer( 'feed', 'nonce' );
+		$response = wp_safe_remote_get( $this->input( 'url' ), [ 'timeout' => 5 ] );
+		if ( is_wp_error( $response ) ) {
+			wp_send_json_error( $response->get_error_message() );
+		}
+		wp_send_json_success( wp_strip_all_tags( wp_remote_retrieve_body( $response ) ) );
+	}
+
+	public function import() {
+		if ( ! current_user_can( 'edit_posts' ) ) {
+			wp_die( 'no' );
+		}
+		$settings = json_decode( base64_decode( $this->input( 'settings' ) ), true );
+		update_option( 'feed_widget', $settings );
+		wp_safe_redirect( admin_url( 'options-general.php?page=feed' ) );
+		exit;
+	}
+}
+( new Feed_Widget_Ajax() )->hooks();
+=== micro_framework vuln
+--- lib/Request.php
+<?php
+class Request
+{
+    private $get;
+    private $post;
+
+    public static function capture()
+    {
+        $r = new self;
+        $r->get = $_GET;
+        $r->post = $_POST;
+        return $r;
+    }
+
+    public function input($name, $default = null)
+    {
+        return $this->post[$name] ?? $this->get[$name] ?? $default;
+    }
+}
+--- lib/Database.php
+<?php
+class Database
+{
+    private $pdo;
+
+    public function __construct(PDO $pdo)
+    {
+        $this->pdo = $pdo;
+    }
+
+    public function rows($sql, array $bind = [])
+    {
+        $st = $this->pdo->prepare($sql); // HIT sql
+        $st->execute($bind);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    }
+}
+--- controllers/UsersController.php
+<?php
+class UsersController
+{
+    private $db;
+
+    public function __construct(Database $db)
+    {
+        $this->db = $db;
+    }
+
+    public function index(Request $request)
+    {
+        $order = $request->input('order', 'name');
+        $dir = strtolower($request->input('dir', 'asc')) === 'desc' ? 'DESC' : 'ASC';
+        return $this->db->rows("SELECT id, name FROM users WHERE team = ? ORDER BY $order $dir", [$request->input('team')]);
+    }
+}
+--- index.php
+<?php
+require 'lib/Request.php';
+require 'lib/Database.php';
+require 'controllers/UsersController.php';
+$controller = new UsersController(new Database(new PDO('sqlite:app.db')));
+echo json_encode($controller->index(Request::capture()));
+=== micro_framework_orders safe
+--- lib/Request.php
+<?php
+class Request
+{
+    private $get;
+    private $post;
+
+    public static function capture()
+    {
+        $r = new self;
+        $r->get = $_GET;
+        $r->post = $_POST;
+        return $r;
+    }
+
+    public function input($name, $default = null)
+    {
+        return $this->post[$name] ?? $this->get[$name] ?? $default;
+    }
+}
+--- lib/Database.php
+<?php
+class Database
+{
+    private $pdo;
+
+    public function __construct(PDO $pdo)
+    {
+        $this->pdo = $pdo;
+    }
+
+    public function rows($sql, array $bind = [])
+    {
+        $st = $this->pdo->prepare($sql);
+        $st->execute($bind);
+        return $st->fetchAll(PDO::FETCH_ASSOC);
+    }
+}
+--- controllers/UsersController.php
+<?php
+class UsersController
+{
+    private $db;
+
+    public function __construct(Database $db)
+    {
+        $this->db = $db;
+    }
+
+    public function index(Request $request)
+    {
+        switch ($request->input('order', 'name')) {
+            case 'created':
+                $order = 'created_at';
+                break;
+            default:
+                $order = 'name';
+        }
+        $dir = strtolower($request->input('dir', 'asc')) === 'desc' ? 'DESC' : 'ASC';
+        return $this->db->rows("SELECT id, name FROM users WHERE team = ? ORDER BY $order $dir", [$request->input('team')]);
+    }
+}
+--- index.php
+<?php
+require 'lib/Request.php';
+require 'lib/Database.php';
+require 'controllers/UsersController.php';
+$controller = new UsersController(new Database(new PDO('sqlite:app.db')));
+echo json_encode($controller->index(Request::capture()));
+=== locale_loader vuln
+--- inc/i18n.php
+<?php
+class I18n
+{
+    protected $lang = 'en';
+    protected $strings = [];
+
+    public function setLang($lang)
+    {
+        $this->lang = str_replace('../', '', $lang);
+        return $this;
+    }
+
+    public function load()
+    {
+        $file = dirname(__FILE__) . '/lang/' . $this->lang . '/main.php';
+        if (file_exists($file)) {
+            $this->strings = include $file; // HIT include
+        }
+        return $this;
+    }
+
+    public function t($key)
+    {
+        return isset($this->strings[$key]) ? $this->strings[$key] : $key;
+    }
+}
+--- page.php
+<?php
+require_once 'inc/i18n.php';
+$lang = $_COOKIE['lang'] ?? 'en';
+if (!empty($_REQUEST['lang'])) {
+    $lang = $_REQUEST['lang'];
+    setcookie('lang', $lang);
+}
+$i18n = (new I18n)->setLang($lang)->load();
+echo '<title>' . $i18n->t('title') . '</title>';
+=== locale_loader_pattern safe
+--- inc/i18n.php
+<?php
+class I18n
+{
+    protected $lang = 'en';
+    protected $strings = [];
+
+    public function setLang($lang)
+    {
+        if (preg_match('/^[a-z]{2}(_[A-Z]{2})?$/D', $lang)) {
+            $this->lang = $lang;
+        }
+        return $this;
+    }
+
+    public function load()
+    {
+        $file = dirname(__FILE__) . '/lang/' . $this->lang . '/main.php';
+        if (file_exists($file)) {
+            $this->strings = include $file;
+        }
+        return $this;
+    }
+
+    public function t($key)
+    {
+        return isset($this->strings[$key]) ? $this->strings[$key] : $key;
+    }
+}
+--- page.php
+<?php
+require_once 'inc/i18n.php';
+$lang = $_COOKIE['lang'] ?? 'en';
+if (!empty($_REQUEST['lang'])) {
+    $lang = $_REQUEST['lang'];
+    setcookie('lang', $lang);
+}
+$i18n = (new I18n)->setLang($lang)->load();
+echo '<title>' . $i18n->t('title') . '</title>';
+=== profile_settings vuln
+--- app/Http/Controllers/ProfileController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\ProfileRequest;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+
+class ProfileController extends Controller
+{
+    public function update(ProfileRequest $request)
+    {
+        $data = $request->validated();
+        $user = $request->user();
+
+        if ($data['avatar_url'] ?? false) {
+            $image = Http::timeout(5)->get($data['avatar_url'])->body(); // HIT ssrf
+            Storage::disk('public')->put("avatars/{$user->id}.png", $image);
+        }
+
+        $user->fill(['bio' => $data['bio']])->save();
+
+        return redirect()->to($request->input('back', '/profile')); // HIT redirect
+    }
+}
+--- app/Http/Requests/ProfileRequest.php
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class ProfileRequest extends FormRequest
+{
+    public function rules(): array
+    {
+        return [
+            'bio' => 'nullable|string|max:500',
+            'avatar_url' => 'nullable|url',
+        ];
+    }
+}
+=== profile_settings_upload safe
+--- app/Http/Controllers/ProfileController.php
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Http\Requests\ProfileRequest;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Storage;
+
+class ProfileController extends Controller
+{
+    public function update(ProfileRequest $request)
+    {
+        $data = $request->validated();
+        $user = $request->user();
+
+        if ($request->hasFile('avatar')) {
+            $request->file('avatar')->storeAs('avatars', $user->id . '.png', 'public');
+        }
+
+        $user->fill(['bio' => $data['bio']])->save();
+
+        return redirect()->route('profile', ['tab' => $request->input('back', 'general')]);
+    }
+}
+--- app/Http/Requests/ProfileRequest.php
+<?php
+
+namespace App\Http\Requests;
+
+use Illuminate\Foundation\Http\FormRequest;
+
+class ProfileRequest extends FormRequest
+{
+    public function rules(): array
+    {
+        return [
+            'bio' => 'nullable|string|max:500',
+            'avatar' => 'nullable|image|max:2048',
+        ];
+    }
+}
+=== twig_notices vuln
+--- src/Notice/Renderer.php
+<?php
+
+namespace App\Notice;
+
+use Twig\Environment;
+use Twig\Loader\ArrayLoader;
+
+class Renderer
+{
+    private Environment $twig;
+
+    public function __construct()
+    {
+        $this->twig = new Environment(new ArrayLoader());
+    }
+
+    public function preview(string $source, array $context): string
+    {
+        $template = $this->twig->createTemplate($source); // HIT template
+
+        return $template->render($context);
+    }
+}
+--- src/Controller/Admin/NoticeController.php
+<?php
+
+namespace App\Controller\Admin;
+
+use App\Notice\Renderer;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Annotation\Route;
+
+/** @Route("/admin/notices") */
+class NoticeController
+{
+    private $renderer;
+
+    public function __construct(Renderer $renderer)
+    {
+        $this->renderer = $renderer;
+    }
+
+    /** @Route("/preview", methods={"POST"}) */
+    public function preview(Request $request): JsonResponse
+    {
+        $body = json_decode($request->getContent(), true);
+        $subject = trim($body['subject'] ?? '');
+
+        return new JsonResponse(['subject' => $this->renderer->preview($subject, ['name' => 'Ann'])]);
+    }
+}
+=== twig_notices_named safe
+--- src/Notice/Renderer.php
+<?php
+
+namespace App\Notice;
+
+use Twig\Environment;
+use Twig\Loader\FilesystemLoader;
+
+class Renderer
+{
+    private Environment $twig;
+
+    public function __construct()
+    {
+        $this->twig = new Environment(new FilesystemLoader(__DIR__ . '/templates'));
+    }
+
+    public function preview(string $source, array $context): string
+    {
+        return $this->twig->render('notice.html.twig', ['source' => $source] + $context);
+    }
+}
+--- src/Controller/Admin/NoticeController.php
+<?php
+
+namespace App\Controller\Admin;
+
+use App\Notice\Renderer;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Routing\Annotation\Route;
+
+/** @Route("/admin/notices") */
+class NoticeController
+{
+    private $renderer;
+
+    public function __construct(Renderer $renderer)
+    {
+        $this->renderer = $renderer;
+    }
+
+    /** @Route("/preview", methods={"POST"}) */
+    public function preview(Request $request): JsonResponse
+    {
+        $body = json_decode($request->getContent(), true);
+        $subject = trim($body['subject'] ?? '');
+
+        return new JsonResponse(['subject' => $this->renderer->preview($subject, ['name' => 'Ann'])]);
+    }
+}
+=== stock_importer vuln
+--- stock/Importer.php
+<?php
+abstract class Importer
+{
+    protected $db;
+
+    public function __construct(mysqli $db)
+    {
+        $this->db = $db;
+    }
+
+    abstract protected function row(array $cells): array;
+
+    public function run(string $csv): int
+    {
+        $count = 0;
+        foreach (explode("\n", trim($csv)) as $line) {
+            $row = $this->row(str_getcsv($line));
+            $set = [];
+            foreach ($row as $name => $value) {
+                $set[] = "`$name`='$value'";
+            }
+            $this->db->query('REPLACE INTO stock SET ' . implode(',', $set)); // HIT sql
+            $count++;
+        }
+        return $count;
+    }
+}
+
+class StockImporter extends Importer
+{
+    protected function row(array $cells): array
+    {
+        [$sku, $name, $amount] = $cells;
+        return ['sku' => $sku, 'name' => $name, 'amount' => (int) $amount];
+    }
+}
+--- stock/upload.php
+<?php
+require 'Importer.php';
+session_start();
+if (empty($_SESSION['uid'])) {
+    header('Location: login.php');
+    exit;
+}
+$importer = new StockImporter(new mysqli('localhost', 'stock', '', 'stock'));
+printf('%d rows', $importer->run($_POST['csv'] ?? ''));
+=== stock_importer_escaped safe
+--- stock/Importer.php
+<?php
+abstract class Importer
+{
+    protected $db;
+
+    public function __construct(mysqli $db)
+    {
+        $this->db = $db;
+    }
+
+    abstract protected function row(array $cells): array;
+
+    public function run(string $csv): int
+    {
+        $count = 0;
+        foreach (explode("\n", trim($csv)) as $line) {
+            $row = $this->row(str_getcsv($line));
+            $set = [];
+            foreach ($row as $name => $value) {
+                $set[] = "`$name`='" . $this->db->real_escape_string((string) $value) . "'";
+            }
+            $this->db->query('REPLACE INTO stock SET ' . implode(',', $set));
+            $count++;
+        }
+        return $count;
+    }
+}
+
+class StockImporter extends Importer
+{
+    protected function row(array $cells): array
+    {
+        [$sku, $name, $amount] = $cells;
+        return ['sku' => $sku, 'name' => $name, 'amount' => (int) $amount];
+    }
+}
+--- stock/upload.php
+<?php
+require 'Importer.php';
+session_start();
+if (empty($_SESSION['uid'])) {
+    header('Location: login.php');
+    exit;
+}
+$importer = new StockImporter(new mysqli('localhost', 'stock', '', 'stock'));
+printf('%d rows', $importer->run($_POST['csv'] ?? ''));
+=== donation_form vuln
+--- donate/donate.php
+<?php
+/* Plugin Name: Donate */
+function donate_field( $name ) {
+	return filter_input( INPUT_GET, $name, FILTER_DEFAULT );
+}
+
+function donate_thanks() {
+	$amount = number_format( (float) donate_field( 'amount' ), 2 );
+	$name   = donate_field( 'donor' );
+	$html   = "<div class='thanks' data-donor='{$name}'>";
+	$html  .= sprintf( '<strong>%s</strong>', $amount );
+	$html  .= '</div>';
+	return apply_filters( 'donate_thanks_html', $html, $amount );
+}
+
+function donate_content( $content ) {
+	if ( is_page( 'thank-you' ) ) {
+		echo donate_thanks(); // HIT xss
+	}
+	return $content;
+}
+add_filter( 'the_content', 'donate_content' );
+
+add_action( 'template_redirect', function () {
+	$next = donate_field( 'next' );
+	if ( $next && is_page( 'donate-done' ) ) {
+		wp_redirect( $next ); // HIT redirect
+		exit;
+	}
+} );
+=== donation_form_attr safe
+--- donate/donate.php
+<?php
+/* Plugin Name: Donate */
+function donate_field( $name ) {
+	return filter_input( INPUT_GET, $name, FILTER_DEFAULT );
+}
+
+function donate_thanks() {
+	$amount = number_format( (float) donate_field( 'amount' ), 2 );
+	$name   = esc_attr( donate_field( 'donor' ) );
+	$html   = "<div class='thanks' data-donor='{$name}'>";
+	$html  .= sprintf( '<strong>%s</strong>', $amount );
+	$html  .= '</div>';
+	return apply_filters( 'donate_thanks_html', $html, $amount );
+}
+
+function donate_content( $content ) {
+	if ( is_page( 'thank-you' ) ) {
+		echo donate_thanks();
+	}
+	return $content;
+}
+add_filter( 'the_content', 'donate_content' );
+
+add_action( 'template_redirect', function () {
+	$next = donate_field( 'next' );
+	if ( $next && is_page( 'donate-done' ) ) {
+		wp_safe_redirect( $next );
+		exit;
+	}
+} );

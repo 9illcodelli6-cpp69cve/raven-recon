@@ -1,0 +1,913 @@
+=== parcel_tracking vuln
+--- src/db.js
+import mysql from 'mysql2/promise';
+
+const pool = mysql.createPool({ host: 'localhost', database: 'parcels' });
+
+export const query = async (sql, params = []) => {
+  const [rows] = await pool.query(sql, params); // HIT sql
+  return rows;
+};
+--- src/repositories/parcels.js
+import { query } from '../db.js';
+
+const BASE = 'SELECT p.code, p.status FROM parcels p';
+
+export class ParcelRepository {
+  async search({ status, carrier, sort = 'p.created_at' }) {
+    const where = ['p.deleted = 0'];
+    const params = [];
+    if (status) {
+      where.push('p.status = ?');
+      params.push(status);
+    }
+    if (carrier) {
+      where.push('p.carrier = ?');
+      params.push(carrier);
+    }
+    return query(`${BASE} WHERE ${where.join(' AND ')} ORDER BY ${sort}`, params);
+  }
+}
+--- src/routes/parcels.js
+import { Router } from 'express';
+import { ParcelRepository } from '../repositories/parcels.js';
+
+const router = Router();
+const parcels = new ParcelRepository();
+
+router.get('/parcels', async (req, res, next) => {
+  try {
+    const { status, carrier, sort } = req.query;
+    res.json(await parcels.search({ status, carrier, sort }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;
+=== parcel_tracking_sorts safe
+--- src/db.js
+import mysql from 'mysql2/promise';
+
+const pool = mysql.createPool({ host: 'localhost', database: 'parcels' });
+
+export const query = async (sql, params = []) => {
+  const [rows] = await pool.query(sql, params);
+  return rows;
+};
+--- src/repositories/parcels.js
+import { query } from '../db.js';
+
+const BASE = 'SELECT p.code, p.status FROM parcels p';
+const SORTS = new Map([['created', 'p.created_at'], ['code', 'p.code']]);
+
+export class ParcelRepository {
+  async search({ status, carrier, sort }) {
+    const where = ['p.deleted = 0'];
+    const params = [];
+    if (status) {
+      where.push('p.status = ?');
+      params.push(status);
+    }
+    if (carrier) {
+      where.push('p.carrier = ?');
+      params.push(carrier);
+    }
+    const order = SORTS.get(sort) ?? 'p.created_at';
+    return query(`${BASE} WHERE ${where.join(' AND ')} ORDER BY ${order}`, params);
+  }
+}
+--- src/routes/parcels.js
+import { Router } from 'express';
+import { ParcelRepository } from '../repositories/parcels.js';
+
+const router = Router();
+const parcels = new ParcelRepository();
+
+router.get('/parcels', async (req, res, next) => {
+  try {
+    const { status, carrier, sort } = req.query;
+    res.json(await parcels.search({ status, carrier, sort }));
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;
+=== report_pdf vuln
+--- src/pdf/pdf.service.ts
+import { Injectable, Logger } from '@nestjs/common';
+import { exec } from 'child_process';
+import { promisify } from 'util';
+
+const run = promisify(exec);
+
+export interface PdfOptions {
+  paper?: string;
+  title: string;
+}
+
+@Injectable()
+export class PdfService {
+  private readonly logger = new Logger(PdfService.name);
+
+  private flags(options: PdfOptions): string[] {
+    const flags = ['--quiet'];
+    if (options.paper) flags.push(`--page-size ${options.paper}`);
+    flags.push(`--title "${options.title}"`);
+    return flags;
+  }
+
+  async render(source: string, options: PdfOptions): Promise<Buffer> {
+    const command = ['wkhtmltopdf', ...this.flags(options), source, '-'].join(' ');
+    this.logger.debug(command);
+    const { stdout } = await run(command, { encoding: 'buffer', maxBuffer: 1 << 26 }); // HIT cmd
+    return stdout;
+  }
+}
+--- src/pdf/pdf.controller.ts
+import { Body, Controller, Header, Param, ParseIntPipe, Post, StreamableFile, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard';
+import { PdfOptions, PdfService } from './pdf.service';
+
+@Controller('reports')
+@UseGuards(AuthGuard)
+export class PdfController {
+  constructor(private readonly pdf: PdfService) {}
+
+  @Post(':id/pdf')
+  @Header('Content-Type', 'application/pdf')
+  async create(@Param('id', ParseIntPipe) id: number, @Body() options: PdfOptions): Promise<StreamableFile> {
+    const data = await this.pdf.render(`http://localhost:3000/reports/${id}`, options);
+    return new StreamableFile(data);
+  }
+}
+=== report_pdf_argv safe
+--- src/pdf/pdf.service.ts
+import { Injectable, Logger } from '@nestjs/common';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+
+const run = promisify(execFile);
+
+export interface PdfOptions {
+  paper?: string;
+  title: string;
+}
+
+@Injectable()
+export class PdfService {
+  private readonly logger = new Logger(PdfService.name);
+
+  private flags(options: PdfOptions): string[] {
+    const flags = ['--quiet'];
+    if (options.paper) flags.push('--page-size', options.paper);
+    flags.push('--title', options.title);
+    return flags;
+  }
+
+  async render(source: string, options: PdfOptions): Promise<Buffer> {
+    const { stdout } = await run('wkhtmltopdf', [...this.flags(options), source, '-'], { encoding: 'buffer', maxBuffer: 1 << 26 });
+    return stdout;
+  }
+}
+--- src/pdf/pdf.controller.ts
+import { Body, Controller, Header, Param, ParseIntPipe, Post, StreamableFile, UseGuards } from '@nestjs/common';
+import { AuthGuard } from '../auth/auth.guard';
+import { PdfOptions, PdfService } from './pdf.service';
+
+@Controller('reports')
+@UseGuards(AuthGuard)
+export class PdfController {
+  constructor(private readonly pdf: PdfService) {}
+
+  @Post(':id/pdf')
+  @Header('Content-Type', 'application/pdf')
+  async create(@Param('id', ParseIntPipe) id: number, @Body() options: PdfOptions): Promise<StreamableFile> {
+    const data = await this.pdf.render(`http://localhost:3000/reports/${id}`, options);
+    return new StreamableFile(data);
+  }
+}
+=== image_proxy_edge vuln
+--- pages/api/image.ts
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { Readable } from 'node:stream';
+
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+async function load(src: string, signal: AbortSignal) {
+  const upstream = await fetch(src, { signal, headers: { accept: 'image/*' } }); // HIT ssrf
+  if (!upstream.ok || !upstream.body) throw new Error(`upstream ${upstream.status}`);
+  return upstream;
+}
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  const src = first(req.query.src);
+  if (!src || !src.startsWith('http')) {
+    return res.status(400).json({ error: 'src' });
+  }
+  const abort = new AbortController();
+  req.on('close', () => abort.abort());
+  try {
+    const upstream = await load(src, abort.signal);
+    res.setHeader('content-type', upstream.headers.get('content-type') ?? 'image/png');
+    Readable.fromWeb(upstream.body as never).pipe(res);
+  } catch {
+    res.status(502).end();
+  }
+}
+=== image_proxy_edge_base safe
+--- pages/api/image.ts
+import type { NextApiRequest, NextApiResponse } from 'next';
+import { Readable } from 'node:stream';
+
+const CDN = 'https://cdn.shop.test/images/';
+const first = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v);
+
+async function load(src: string, signal: AbortSignal) {
+  const upstream = await fetch(src, { signal, headers: { accept: 'image/*' } });
+  if (!upstream.ok || !upstream.body) throw new Error(`upstream ${upstream.status}`);
+  return upstream;
+}
+
+export default async function handler(req: NextApiRequest, res: NextApiResponse) {
+  const src = first(req.query.src);
+  if (!src) {
+    return res.status(400).json({ error: 'src' });
+  }
+  const abort = new AbortController();
+  req.on('close', () => abort.abort());
+  try {
+    const upstream = await load(CDN + encodeURIComponent(src), abort.signal);
+    res.setHeader('content-type', upstream.headers.get('content-type') ?? 'image/png');
+    Readable.fromWeb(upstream.body as never).pipe(res);
+  } catch {
+    res.status(502).end();
+  }
+}
+=== notes_fastify vuln
+--- notes/plugin.js
+'use strict';
+const fp = require('fastify-plugin');
+const { readFile, writeFile, mkdir } = require('fs/promises');
+const { join, dirname } = require('path');
+
+class NoteFiles {
+  constructor(root) { this.root = root; }
+  file(user, name) { return join(this.root, user, `${name}.txt`); }
+  read(user, name) { return readFile(this.file(user, name), 'utf8'); } // HIT path
+  async write(user, name, text) {
+    const file = this.file(user, name);
+    await mkdir(dirname(file), { recursive: true }); // HIT path
+    await writeFile(file, text); // HIT path
+  }
+}
+
+module.exports = fp(async (fastify, opts) => {
+  fastify.decorate('notes', new NoteFiles(opts.root));
+});
+module.exports.NoteFiles = NoteFiles;
+--- notes/routes.js
+'use strict';
+const { NoteFiles } = require('./plugin');
+
+module.exports = async function routes(fastify, opts) {
+  const notes = new NoteFiles(opts.root);
+
+  fastify.get('/notes/:name', { preHandler: fastify.auth }, async (request, reply) => {
+    reply.type('text/plain');
+    return notes.read(request.user.id, request.params.name);
+  });
+
+  fastify.put('/notes', { preHandler: fastify.auth }, async (request) => {
+    const { name, text } = request.body;
+    await notes.write(request.user.id, name, text);
+    return { ok: true };
+  });
+};
+=== notes_fastify_names safe
+--- notes/plugin.js
+'use strict';
+const fp = require('fastify-plugin');
+const { readFile, writeFile, mkdir } = require('fs/promises');
+const { join, dirname } = require('path');
+
+const NAME = /^[\w-]{1,64}$/;
+
+class NoteFiles {
+  constructor(root) { this.root = root; }
+  file(user, name) {
+    if (!NAME.test(name)) throw Object.assign(new Error('bad name'), { statusCode: 400 });
+    return join(this.root, user, `${name}.txt`);
+  }
+  read(user, name) { return readFile(this.file(user, name), 'utf8'); }
+  async write(user, name, text) {
+    const file = this.file(user, name);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+  }
+}
+
+module.exports = fp(async (fastify, opts) => {
+  fastify.decorate('notes', new NoteFiles(opts.root));
+});
+module.exports.NoteFiles = NoteFiles;
+--- notes/routes.js
+'use strict';
+const { NoteFiles } = require('./plugin');
+
+module.exports = async function routes(fastify, opts) {
+  const notes = new NoteFiles(opts.root);
+
+  fastify.get('/notes/:name', { preHandler: fastify.auth }, async (request, reply) => {
+    reply.type('text/plain');
+    return notes.read(request.user.id, request.params.name);
+  });
+
+  fastify.put('/notes', { preHandler: fastify.auth }, async (request) => {
+    const { name, text } = request.body;
+    await notes.write(request.user.id, name, text);
+    return { ok: true };
+  });
+};
+=== search_page_dom vuln
+--- static/search.js
+(function () {
+  'use strict';
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+
+  function readState() {
+    const params = new URLSearchParams(window.location.search);
+    return { term: params.get('q') || '', tab: params.get('tab') || 'all' };
+  }
+
+  function template(state, hits) {
+    return '<h2>Results for ' + state.term + '</h2><ul>' + hits.map((h) => `<li>${Number(h.id)}</li>`).join('') + '</ul>';
+  }
+
+  async function show() {
+    const state = readState();
+    const reply = await fetch('/search.json?q=' + encodeURIComponent(state.term));
+    const hits = await reply.json();
+    $('#results').innerHTML = template(state, hits); // HIT xss
+    $('#tab').textContent = state.tab;
+  }
+
+  document.addEventListener('DOMContentLoaded', show);
+  window.addEventListener('message', (event) => {
+    if (event.data && event.data.go) {
+      window.location.href = event.data.go; // HIT redirect
+    }
+  });
+})();
+=== search_page_dom_escaped safe
+--- static/search.js
+(function () {
+  'use strict';
+
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => MAP[c]);
+
+  function readState() {
+    const params = new URLSearchParams(window.location.search);
+    return { term: params.get('q') || '', tab: params.get('tab') || 'all' };
+  }
+
+  function template(state, hits) {
+    return '<h2>Results for ' + escapeHtml(state.term) + '</h2><ul>' + hits.map((h) => `<li>${Number(h.id)}</li>`).join('') + '</ul>';
+  }
+
+  async function show() {
+    const state = readState();
+    const reply = await fetch('/search.json?q=' + encodeURIComponent(state.term));
+    const hits = await reply.json();
+    $('#results').innerHTML = template(state, hits);
+    $('#tab').textContent = state.tab;
+  }
+
+  document.addEventListener('DOMContentLoaded', show);
+  window.addEventListener('message', (event) => {
+    if (event.origin !== window.location.origin) return;
+    if (event.data && event.data.go) {
+      window.location.hash = encodeURIComponent(event.data.go);
+    }
+  });
+})();
+=== mail_templates vuln
+--- lib/render.js
+const Handlebars = require('handlebars');
+const ejs = require('ejs');
+
+const engines = {
+  hbs: (source, data) => Handlebars.compile(source)(data), // HIT template
+  ejs: (source, data) => ejs.render(source, data), // HIT template
+};
+
+function render(engine, source, data) {
+  const fn = engines[engine] || engines.hbs;
+  return fn(source, data);
+}
+
+module.exports = { render };
+--- app.js
+const Koa = require('koa');
+const Router = require('@koa/router');
+const bodyParser = require('koa-bodyparser');
+const { render } = require('./lib/render');
+
+const app = new Koa();
+const router = new Router();
+
+router.post('/templates/preview', async (ctx) => {
+  const { engine, source } = ctx.request.body;
+  ctx.type = 'html';
+  ctx.body = { html: render(engine, source, { name: 'Ann' }) };
+});
+
+app.use(bodyParser()).use(router.routes());
+app.listen(3000);
+=== mail_templates_stored safe
+--- lib/render.js
+const Handlebars = require('handlebars');
+const ejs = require('ejs');
+const TEMPLATES = { welcome: '<p>Hello {{name}}</p>', bye: '<p>Bye {{name}}</p>' };
+
+const engines = {
+  hbs: (source, data) => Handlebars.compile(source)(data),
+  ejs: (source, data) => ejs.render(source, data),
+};
+
+function render(engine, name, data) {
+  const fn = engines[engine] || engines.hbs;
+  return fn(TEMPLATES[name] || TEMPLATES.welcome, data);
+}
+
+module.exports = { render };
+--- app.js
+const Koa = require('koa');
+const Router = require('@koa/router');
+const bodyParser = require('koa-bodyparser');
+const { render } = require('./lib/render');
+
+const app = new Koa();
+const router = new Router();
+
+router.post('/templates/preview', async (ctx) => {
+  const { engine, source } = ctx.request.body;
+  ctx.type = 'html';
+  ctx.body = { html: render(engine, source, { name: source }) };
+});
+
+app.use(bodyParser()).use(router.routes());
+app.listen(3000);
+=== build_runner_ws vuln
+--- server/runner.ts
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+
+export type Task = { kind: 'build' | 'clean'; target: string; env?: Record<string, string> };
+
+export class Runner extends EventEmitter {
+  private queue: Task[] = [];
+
+  enqueue(task: Task) {
+    this.queue.push(task);
+    void this.drain();
+  }
+
+  private async drain() {
+    let task: Task | undefined;
+    while ((task = this.queue.shift())) {
+      await this.start(task);
+    }
+  }
+
+  private start(task: Task) {
+    return new Promise<void>((resolve) => {
+      const child = spawn(`make ${task.target}`, { shell: true, cwd: '/srv/project' }); // HIT cmd
+      child.stdout.on('data', (d) => this.emit('log', d.toString()));
+      child.on('exit', () => resolve());
+    });
+  }
+}
+--- server/index.ts
+import { WebSocketServer } from 'ws';
+import { Runner } from './runner';
+
+const runner = new Runner();
+const wss = new WebSocketServer({ port: 8090 });
+
+wss.on('connection', (socket) => {
+  runner.on('log', (line) => socket.send(line));
+  socket.on('message', (raw) => {
+    const message = JSON.parse(raw.toString());
+    if (message.type === 'task') {
+      runner.enqueue(message.task);
+    }
+  });
+});
+=== build_runner_ws_targets safe
+--- server/runner.ts
+import { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+
+export type Task = { kind: 'build' | 'clean'; target: string; env?: Record<string, string> };
+const TARGETS = ['all', 'docs', 'test'];
+
+export class Runner extends EventEmitter {
+  private queue: Task[] = [];
+
+  enqueue(task: Task) {
+    if (!TARGETS.includes(task.target)) {
+      throw new Error('unknown target');
+    }
+    this.queue.push(task);
+    void this.drain();
+  }
+
+  private async drain() {
+    let task: Task | undefined;
+    while ((task = this.queue.shift())) {
+      await this.start(task);
+    }
+  }
+
+  private start(task: Task) {
+    return new Promise<void>((resolve) => {
+      const child = spawn(`make ${task.target}`, { shell: true, cwd: '/srv/project' });
+      child.stdout.on('data', (d) => this.emit('log', d.toString()));
+      child.on('exit', () => resolve());
+    });
+  }
+}
+--- server/index.ts
+import { WebSocketServer } from 'ws';
+import { Runner } from './runner';
+
+const runner = new Runner();
+const wss = new WebSocketServer({ port: 8090 });
+
+wss.on('connection', (socket) => {
+  runner.on('log', (line) => socket.send(line));
+  socket.on('message', (raw) => {
+    const message = JSON.parse(raw.toString());
+    if (message.type === 'task') {
+      runner.enqueue(message.task);
+    }
+  });
+});
+=== discount_rules vuln
+--- rules/engine.js
+const vm = require('vm');
+
+const cache = new Map();
+
+function compile(expression) {
+  if (!cache.has(expression)) {
+    cache.set(expression, new Function('cart', `return (${expression});`)); // HIT code
+  }
+  return cache.get(expression);
+}
+
+exports.evaluate = (rule, cart) => compile(rule.expression)(cart);
+
+exports.sandboxed = (rule, cart) => vm.runInNewContext(rule.expression, { cart }, { timeout: 50 }); // HIT code
+--- rules/controller.js
+const engine = require('./engine');
+
+class RuleController {
+  constructor() {
+    this.preview = this.preview.bind(this);
+    this.check = this.check.bind(this);
+  }
+
+  preview(req, res) {
+    res.json({ result: engine.evaluate(req.body.rule, req.body.cart) });
+  }
+
+  check(req, res) {
+    const rule = { expression: req.body.expression, name: 'adhoc' };
+    res.json({ result: engine.sandboxed(rule, {}) });
+  }
+}
+
+module.exports = new RuleController();
+--- rules/index.js
+const express = require('express');
+const controller = require('./controller');
+
+const router = express.Router();
+router.use(express.json());
+router.post('/preview', controller.preview);
+router.post('/check', controller.check);
+module.exports = router;
+=== discount_rules_ops safe
+--- rules/engine.js
+const OPS = {
+  over: (cart, value) => cart.total > value,
+  items: (cart, value) => cart.items.length >= value,
+};
+
+exports.evaluate = (rule, cart) => {
+  const op = OPS[rule.op];
+  if (!op) throw new Error('unknown rule');
+  return op(cart, Number(rule.value));
+};
+
+exports.describe = (rule) => `rule ${rule.op}`;
+--- rules/controller.js
+const engine = require('./engine');
+
+class RuleController {
+  constructor() {
+    this.preview = this.preview.bind(this);
+    this.check = this.check.bind(this);
+  }
+
+  preview(req, res) {
+    res.json({ result: engine.evaluate(req.body.rule, req.body.cart) });
+  }
+
+  check(req, res) {
+    const rule = { expression: req.body.expression, name: 'adhoc' };
+    res.json({ result: engine.describe(rule) });
+  }
+}
+
+module.exports = new RuleController();
+--- rules/index.js
+const express = require('express');
+const controller = require('./controller');
+
+const router = express.Router();
+router.use(express.json());
+router.post('/preview', controller.preview);
+router.post('/check', controller.check);
+module.exports = router;
+=== account_orm vuln
+--- src/account/account.repository.ts
+import { PrismaClient } from '@prisma/client';
+
+export abstract class BaseRepository {
+  constructor(protected readonly prisma: PrismaClient) {}
+
+  protected raw<T>(sql: string): Promise<T[]> {
+    return this.prisma.$queryRawUnsafe(sql) as Promise<T[]>; // HIT sql
+  }
+}
+
+export class AccountRepository extends BaseRepository {
+  async byLabels(labels: string[]) {
+    const list = labels.map((l) => `'${l}'`).join(', ');
+    return this.raw<{ id: number }>(`SELECT id FROM account WHERE label IN (${list})`);
+  }
+}
+--- src/account/account.routes.ts
+import { Router, Request, Response } from 'express';
+import { PrismaClient } from '@prisma/client';
+import { AccountRepository } from './account.repository';
+
+export function accountRoutes(prisma: PrismaClient): Router {
+  const router = Router();
+  const accounts = new AccountRepository(prisma);
+
+  router.get('/accounts', async (req: Request, res: Response) => {
+    const labels = String(req.query.labels ?? '').split(',').filter(Boolean);
+    res.json(await accounts.byLabels(labels));
+  });
+
+  router.get('/leave', (req: Request, res: Response) => {
+    const url = new URL(req.query.to as string, 'https://shop.test');
+    res.redirect(302, url.toString()); // HIT redirect
+  });
+
+  return router;
+}
+=== account_orm_tagged safe
+--- src/account/account.repository.ts
+import { Prisma, PrismaClient } from '@prisma/client';
+
+export abstract class BaseRepository {
+  constructor(protected readonly prisma: PrismaClient) {}
+
+  protected raw<T>(sql: Prisma.Sql): Promise<T[]> {
+    return this.prisma.$queryRaw(sql) as Promise<T[]>;
+  }
+}
+
+export class AccountRepository extends BaseRepository {
+  async byLabels(labels: string[]) {
+    return this.raw<{ id: number }>(Prisma.sql`SELECT id FROM account WHERE label IN (${Prisma.join(labels)})`);
+  }
+}
+--- src/account/account.routes.ts
+import { Router, Request, Response } from 'express';
+import { PrismaClient } from '@prisma/client';
+import { AccountRepository } from './account.repository';
+
+export function accountRoutes(prisma: PrismaClient): Router {
+  const router = Router();
+  const accounts = new AccountRepository(prisma);
+
+  router.get('/accounts', async (req: Request, res: Response) => {
+    const labels = String(req.query.labels ?? '').split(',').filter(Boolean);
+    res.json(await accounts.byLabels(labels));
+  });
+
+  router.get('/leave', (req: Request, res: Response) => {
+    const url = new URL(req.query.to as string, 'https://shop.test');
+    if (url.origin !== 'https://shop.test') return res.status(400).end();
+    res.redirect(302, url.toString());
+  });
+
+  return router;
+}
+=== profile_card vuln
+--- components/ProfileCard.tsx
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { marked } from 'marked';
+
+type Props = { name: string };
+
+function toHtml(markdown: string) {
+  return { __html: marked.parse(markdown) as string };
+}
+
+export function ProfileCard({ name }: Props) {
+  const params = useSearchParams();
+  const intro = params.get('intro') ?? '';
+  const [open, setOpen] = useState(false);
+  const html = useMemo(() => toHtml(intro), [intro]);
+
+  return (
+    <article className="card">
+      <h3 onClick={() => setOpen(!open)}>{name}</h3>
+      {open && <div dangerouslySetInnerHTML={html} /> /* HIT xss */}
+    </article>
+  );
+}
+=== profile_card_clean safe
+--- components/ProfileCard.tsx
+import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import DOMPurify from 'dompurify';
+import { marked } from 'marked';
+
+type Props = { name: string };
+
+function toHtml(markdown: string) {
+  return { __html: DOMPurify.sanitize(marked.parse(markdown) as string) };
+}
+
+export function ProfileCard({ name }: Props) {
+  const params = useSearchParams();
+  const intro = params.get('intro') ?? '';
+  const [open, setOpen] = useState(false);
+  const html = useMemo(() => toHtml(intro), [intro]);
+
+  return (
+    <article className="card">
+      <h3 onClick={() => setOpen(!open)}>{name}</h3>
+      {open && <div dangerouslySetInnerHTML={html} />}
+    </article>
+  );
+}
+=== archive_service vuln
+--- services/archive.js
+const fs = require('fs');
+const path = require('path');
+const yaml = require('js-yaml');
+const serialize = require('node-serialize');
+
+const ROOT = path.join(__dirname, '..', 'archives');
+
+const ArchiveService = {
+  open(folder, file) {
+    const full = path.join(ROOT, folder, file);
+    return fs.createReadStream(full); // HIT path
+  },
+
+  manifest(text) {
+    return yaml.load(text, { schema: yaml.JSON_SCHEMA });
+  },
+
+  restore(token) {
+    const json = Buffer.from(token, 'base64').toString('utf8');
+    return serialize.unserialize(json); // HIT deser
+  },
+};
+
+module.exports = ArchiveService;
+--- routes/archive.js
+const router = require('express').Router();
+const archive = require('../services/archive');
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+router.get('/:folder/*', wrap(async (req, res) => {
+  archive.open(req.params.folder, req.params[0]).pipe(res);
+}));
+
+router.post('/restore', wrap(async (req, res) => {
+  const state = archive.restore(req.cookies.state);
+  res.json(state);
+}));
+
+module.exports = router;
+=== archive_service_inside safe
+--- services/archive.js
+const fs = require('fs');
+const path = require('path');
+const yaml = require('js-yaml');
+
+const ROOT = path.join(__dirname, '..', 'archives');
+
+const ArchiveService = {
+  open(folder, file) {
+    const full = path.join(ROOT, folder, file);
+    if (!full.startsWith(ROOT + path.sep)) {
+      throw new Error('outside');
+    }
+    return fs.createReadStream(full);
+  },
+
+  manifest(text) {
+    return yaml.load(text, { schema: yaml.JSON_SCHEMA });
+  },
+
+  restore(token) {
+    const json = Buffer.from(token, 'base64').toString('utf8');
+    return JSON.parse(json);
+  },
+};
+
+module.exports = ArchiveService;
+--- routes/archive.js
+const router = require('express').Router();
+const archive = require('../services/archive');
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+router.get('/:folder/*', wrap(async (req, res) => {
+  archive.open(req.params.folder, req.params[0]).pipe(res);
+}));
+
+router.post('/restore', wrap(async (req, res) => {
+  const state = archive.restore(req.cookies.state);
+  res.json(state);
+}));
+
+module.exports = router;
+=== stats_mongo vuln
+--- lib/stats.ts
+import type { Collection, Db } from 'mongodb';
+
+export const makeStats = (db: Db) => {
+  const visits: Collection = db.collection('visits');
+  return {
+    async perPage(filter: object) {
+      return visits.find(filter).sort({ at: -1 }).limit(100).toArray(); // HIT nosql
+    },
+    async top(field: string) {
+      return visits.aggregate([{ $group: { _id: '$' + field, n: { $sum: 1 } } }]).toArray();
+    },
+  };
+};
+--- app/api/stats/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { connect } from '@/lib/mongo';
+import { makeStats } from '@/lib/stats';
+
+export async function POST(request: NextRequest) {
+  const { site, filter } = await request.json();
+  const stats = makeStats(await connect());
+  const rows = await stats.perPage({ site: String(site), ...filter });
+  return NextResponse.json(rows);
+}
+=== stats_mongo_typed safe
+--- lib/stats.ts
+import type { Collection, Db } from 'mongodb';
+
+export const makeStats = (db: Db) => {
+  const visits: Collection = db.collection('visits');
+  return {
+    async perPage(filter: object) {
+      return visits.find(filter).sort({ at: -1 }).limit(100).toArray();
+    },
+    async top(field: string) {
+      return visits.aggregate([{ $group: { _id: '$' + field, n: { $sum: 1 } } }]).toArray();
+    },
+  };
+};
+--- app/api/stats/route.ts
+import { NextRequest, NextResponse } from 'next/server';
+import { connect } from '@/lib/mongo';
+import { makeStats } from '@/lib/stats';
+
+export async function POST(request: NextRequest) {
+  const { site, from } = await request.json();
+  const stats = makeStats(await connect());
+  const rows = await stats.perPage({ site: String(site), at: { $gte: new Date(from) } });
+  return NextResponse.json(rows);
+}
