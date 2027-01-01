@@ -7,6 +7,7 @@ comparing only those (the approach used by sqlmap, x8 and Burp's scanner).
 """
 from __future__ import annotations
 
+import copy
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -89,6 +90,16 @@ class Baseline:
         self.order = [ln for ln in bodies[0] if ln in common]
         self.noisy = any(set(b) - common for b in bodies)
         self.stable_status = all(s.status == self.status for s in self.samples)
+
+    def without(self, a: Resp, b: Resp) -> "Baseline":
+        """Copy that no longer looks at the lines in which two answers to one and the same request differ."""
+        x, y = (set(lines(normalise(r.body, self.reflected))) for r in (a, b))
+        if x == y:
+            return self
+        out = copy.copy(self)
+        out.stable = self.stable - (x ^ y)
+        out.order, out.noisy = [ln for ln in self.order if ln in out.stable], True
+        return out
 
     def ratio(self, resp: Resp, reflected: Iterable[str] = ()) -> float:
         """Share of stable lines still present, penalised by new lines when the page is not noisy."""

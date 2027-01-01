@@ -18,11 +18,15 @@ stay harmless if the value lands in an INSERT, UPDATE or DELETE:
 
 Uppercase ``AND`` is deliberate: XPath, which shares the quoting, accepts only lowercase.
 
-Requests per insertion point without a finding (baselines are shared by all points of a request):
-error 1, boolean usually 1-9 and at most 16, time at most 11. A hit adds at most 6, 18 and 6. A page that answers
-at random can cost the boolean check up to 27.
-SQLite has no sleep, so only the error and boolean checks cover it. Not covered: second-order
-injection, and blind injection where the page looks the same for every condition.
+Requests per insertion point without a finding (baselines are shared by all points of a request; three more answers
+to the untouched request are learned once an input proves to matter): error 1, boolean usually 1-13 and at most 24, time
+at most 11 when nothing is late. A hit adds at most 6, 18 and 20. A page that answers at random can cost the boolean check up to 27.
+Repetitions because of noise are capped at 6, delays at 45 requests and 60 s (see ``raven/active/timing.py``).
+
+Where no condition shows (an INSERT, a value printed as it came, ``asc``/``desc``), ``sqli.boolean`` checks whether the statement
+breaks and mends: a generic error page is enough, no database text is needed. Only on requests that read.
+SQLite has no sleep, so only the error and boolean checks cover it. Not covered: second-order injection, and values of a
+writing request whose errors show no database text and whose database cannot sleep.
 """
 from __future__ import annotations
 
@@ -31,9 +35,8 @@ import itertools
 import json
 import re
 import secrets
-import statistics
 from dataclasses import replace
-from typing import NamedTuple, Optional
+from typing import Callable, NamedTuple, Optional
 from urllib.parse import quote, quote_plus, urlsplit
 
 from ...analyzers.error_leak import scan_errors
@@ -41,6 +44,7 @@ from ..compare import MAX_COMPARE, Baseline, lines as _lines, normalise
 from ..http import Req, Resp
 from ..model import Check, CheckInfo
 from ..registry import register
+from ..timing import find, spellings
 
 REFERENCES = (
     "https://portswigger.net/web-security/sql-injection",
@@ -90,18 +94,41 @@ def unreflect(text: str, payload: str, value: str) -> str:
     return text
 
 
+_GATEWAY = (502, 503, 504)
+MAX_REPEATS = 6             # extra requests per check and insertion point for answers that noise may have changed
+
+
 class Differ:
-    """Answers "is this the same page as the untouched request?" for one insertion point."""
+    """Answers "is this the same page as the untouched request?" for one insertion point.
+
+    Pages change by themselves: a rotating banner, a notice shown to every tenth visitor, a gateway that fails now
+    and then. What differs between two answers to *the same* request says nothing about the payload, so it is
+    learned (``matters``, ``expect``) and left out of every comparison, the earlier ones included (``stands``).
+    Leaving out more can only hide a difference, never make one."""
 
     def __init__(self, ctx, point, base: Baseline):
         self.ctx, self.point, self.base = ctx, point, base
+        self.repeats, self.flaky = 0, set()         # statuses that one request got and its repetition did not
+        self.junk: Optional[Resp] = None            # the answer to a value that selects nothing
+        self.others: list = []                      # (answer, ordered) taken for another page
 
     @classmethod
     def learn(cls, ctx, point) -> Optional["Differ"]:
         base = ctx.baseline(point.request)
-        if base is None or not base.stable_status or base.status >= 500 or base.status == 429:
+        if base is None:
+            return None
+        if any(s.status in _GATEWAY for s in base.samples):
+            base = cls._more(ctx, point, base)
+        if len(base.samples) < 2 or not base.stable_status or base.status >= 500 or base.status == 429:
             return None
         return cls(ctx, point, base)
+
+    @staticmethod
+    def _more(ctx, point, base: Baseline) -> Baseline:
+        """Three more answers to the untouched request, shared by all its insertion points."""
+        more = ctx.baseline(point.request, samples=3)
+        samples = [*base.samples, *(more.samples if more else ())]
+        return Baseline([s for s in samples if s.status not in _GATEWAY] or samples, base.reflected)
 
     def clean(self, resp: Resp, payload: str) -> Resp:
         where = resp.header("location")
@@ -122,6 +149,53 @@ class Differ:
             changed -= {*got[-1:], *self.base.order[-1:]}             # cut in the middle of a line
         return not changed and (not ordered or self.base.order == [ln for ln in got if ln in stable])
 
+    def matters(self, ask: Callable[[], Resp], ordered: bool = False) -> bool:
+        """Whether the answer to a value that fits nothing shows that the page depends on the value."""
+        junk = self.through(ask)
+        if not junk.ok or junk.status == 429 or self.same(junk, ordered):
+            return False
+        self.base, self.junk = self._more(self.ctx, self.point, self.base), junk
+        return self.base.stable_status and not self.same(junk, ordered)
+
+    def through(self, ask: Callable[[], Resp]) -> Resp:
+        """``ask()``, up to twice more when a gateway failed."""
+        resp = ask()
+        for _ in range(2):
+            if resp.status not in _GATEWAY or self.repeats >= MAX_REPEATS:
+                break
+            self.repeats += 1
+            failed, resp = resp.status, ask()
+            if resp.status != failed:
+                self.flaky.add(failed)
+        return resp
+
+    def _lost(self, resp: Resp) -> tuple:
+        return resp.status, normalise(resp.header("location")), self.base.stable.difference(_lines(normalise(resp.body)))
+
+    def expect(self, ask: Callable[[], Resp], want: bool, ordered: bool = False) -> Optional[Resp]:
+        """The answer, when it is the original page (``want``) or is not. ``ask`` sends one and the same request.
+        An unexpected other page is asked for again, unless it is the one a senseless value gets."""
+        resp = self.through(ask)
+        if not resp.ok or resp.status == 429:
+            return None
+        if self.same(resp, ordered) is want:
+            if not want:
+                self.others.append((resp, ordered))
+            return resp
+        if not want or self.repeats >= MAX_REPEATS or self.junk is not None and self._lost(resp) == self._lost(self.junk):
+            return None
+        self.repeats += 1
+        again = self.through(ask)
+        if again.ok and again.status != resp.status:
+            self.flaky.add(resp.status)
+            return again if self.same(again, ordered) else None
+        self.base = self.base.without(resp, again)
+        return again if again.ok and self.same(resp, ordered) and self.same(again, ordered) else None
+
+    def stands(self) -> bool:
+        """Whether every answer taken for another page still is one, after all that was learned about noise."""
+        return all(r.status not in self.flaky and not self.same(r, ordered) for r, ordered in self.others)
+
 
 class Proof(NamedTuple):
     true: str                    # payload that keeps the page
@@ -140,18 +214,18 @@ def prove(differ: Differ, render, *, ordered: bool = False, cond: str = "{}={}")
     True must give the original page and false must not. The order is not periodic, so a load
     balancer alternating between two slightly different servers cannot imitate it.
     """
-    shown = {}
+    shown, differ.others = {}, []
     for want in (True, False, False, True, True, False, False, False, True, True, False, True):
         a, b = rnd(), rnd()
         b = a if want else (b if b != a else a + 1)
         payload = render(cond.format(a, b))
-        resp = differ.get(payload)
-        if not resp.ok or resp.status == 429 or differ.same(resp, ordered) is not want:
+        resp = differ.expect(lambda: differ.get(payload), want, ordered)
+        if resp is None:
             if len(shown) == 2:
                 raise Unstable
             return None
         shown.setdefault(want, (payload, resp))
-    if not differ.same(differ.ctx.send(differ.point.request), ordered):
+    if differ.expect(lambda: differ.ctx.send(differ.point.request), True, ordered) is None or not differ.stands():
         raise Unstable
     diff = differ.base.differs(shown[False][1], threshold=1)
     return Proof(shown[True][0], shown[False][0], shown[False][1],
@@ -302,6 +376,68 @@ _FINGERPRINTS = (
     ("Oracle", "LNNVL(1=2)"),
 )
 
+# Statements that break and mend. Where the page is the same for every condition (the value is stored in a log, shown
+# as it came, or is a sort direction) the statement can still be made invalid and valid again. ``good`` keeps the
+# value as it is for the database, ``bad`` does not parse. ``{a}{b}`` is the value cut at a random place, ``{n}`` a random number.
+# Other things that read quotes fail one of them: an application that counts or strips quotes and a shell do not skip the
+# quote inside ``/*'*/``, and no language but SQL joins strings with the same operator and knows CASE. One good form
+# always holds a number as the bad ones do: to a search that looks at words alone they are alike.
+
+class Mend(NamedTuple):
+    context: str
+    dbms: str
+    good: tuple
+    bad: tuple
+
+
+def _joined(dbms: str, plain: str, other: str) -> Mend:
+    return Mend("single-quoted string, any place", dbms, (plain, other), ("{a}'{n}{b}", "{a}'{n}'{b}"))
+
+
+_JOINED = (_joined("MySQL/MariaDB", "{a}' '{b}", "{a}'/*'{n}*/ '{b}"), *(
+    _joined(dbms, f"{{a}}'{op}'{{b}}", f"{{a}}'/*'*/{op}(CASE WHEN {{n}}={{n}} THEN '{{b}}' END){op}'")
+    for op, dbms in (("||", "SQLite, PostgreSQL or Oracle"), ("+", "Microsoft SQL Server"))))
+_NUMBER_MEND = Mend("number, any place", "unknown", ("(CASE WHEN {n}={n} THEN {v} END)", "{v}-(CASE WHEN {n}={n} THEN 0 END)"),
+                    ("(CASE WHEN {n}={n} THEN {v})", "{v}-(CASE WHEN {n}={n} THEN 0)"))
+# SQL Server refuses a constant in ORDER BY but takes a sub-query, Oracle the other way round.
+_DIRECTIONS = tuple(Mend("sort direction", "unknown", (f"{{v}},{good}", f"{{v}}/*'*/,{good}"), (f"{{v}},{bad}", "{v} {n}")) for good, bad in (
+    ("(CASE WHEN {n}={n} THEN 1 END)", "(CASE WHEN {n}={n} THEN 1)"), ("(SELECT {n})", "(SELECT {n}")))
+_BLOCKED = (403, 406, 429)
+
+
+def mends(value: str) -> list:
+    return [*(_DIRECTIONS if value.lower() in ("asc", "desc") else ()), *([_NUMBER_MEND] if _NUMBER.fullmatch(value) else ()), *_JOINED]
+
+
+def mend(differ: Differ, value: str) -> Optional[tuple]:
+    """(Mend, Proof) when the statement breaks and mends four times each. For requests that only read: ``||`` is OR
+    on MySQL, and ``+`` turns a text into a number there."""
+    def render(template):
+        cut = secrets.randbelow(len(value) - 1) + 1 if len(value) > 1 else 0
+        return template.replace("{n}", str(rnd())).replace("{a}", value[:cut]).replace("{b}", value[cut:]).replace("{v}", value)
+
+    for plan in mends(value):
+        differ.others = []
+        shown = render(plan.good[0])
+        if differ.expect(lambda: differ.get(shown), True) is None:
+            continue
+        broken: list = []
+        for want, n in ((False, 0), (False, 1), (True, 1), (False, 0), (True, 0), (True, 1), (False, 1), (True, 0)):
+            payload = render((plan.good if want else plan.bad)[n])
+            resp = differ.expect(lambda: differ.get(payload), want)
+            if resp is None or resp.status in _BLOCKED:
+                return None
+            if not want:
+                broken.append((payload, resp))
+                # Always the same error page: a page that depends on the text sent would show other things.
+                if len(broken) > 2 and not Baseline([r for _, r in broken[:2]]).same(resp):
+                    return None
+        if differ.expect(lambda: differ.ctx.send(differ.point.request), True) is None or not differ.stands():
+            return None
+        payload, resp = broken[0]
+        return plan, Proof(shown, payload, resp, f"status {resp.status}" if resp.status != differ.base.status else "another page")
+    return None
+
 
 @register
 class SqlBoolean(Check):
@@ -317,14 +453,13 @@ class SqlBoolean(Check):
         if differ is None:
             return
         # A value the page ignores (or casts to a number first) cannot show a difference.
-        junk = differ.get(f"{value}'\"{rnd()}")
-        if not junk.ok or differ.same(junk, ordered=True):
+        if not differ.matters(lambda: differ.get(f"{value}'\"{rnd()}"), ordered=True):
             return
         contexts = sql_contexts(value, may_widen(point.request))
         # 7-0 gives the page of 7 when something subtracts. MySQL also reads the *string* '7-0' as 7, so
         # the quoted contexts stay.
         numeric = numeric_contexts(value)
-        if numeric and differ.same(differ.get(f"{value}-0")):
+        if numeric and differ.expect(lambda: differ.get(f"{value}-0"), True):
             contexts = numeric + contexts
         for context in contexts:
             try:
@@ -346,11 +481,26 @@ class SqlBoolean(Check):
                             "inferred one yes/no question at a time.",
                 detail={"dbms": dbms, "context": context.name, "true": proof.true, "false": proof.false})
             return
+        found = mend(differ, value) if may_widen(point.request) and differ.junk.status not in _BLOCKED else None
+        if found:
+            plan, proof = found
+            request = point.build(proof.false)
+            yield self.finding(
+                url=request.url, point=point, request=request, response=proof.response, confidence="confirmed",
+                title=f"SQL injection in {point.name} (the statement breaks and mends)",
+                steps=[point.build(proof.true), point.request],
+                evidence=f"5 of 5 variants that keep the value but rewrite it in SQL, such as {proof.true!r}, return the original page; "
+                         f"4 of 4 that do not parse, such as {proof.false!r}, return one and the same other page ({proof.why}). "
+                         f"Context: {plan.context}. DBMS: {plan.dbms}.",
+                description="The value is part of the SQL text. The page does not show the result of a condition, so what can be "
+                            "read or changed depends on the statement: time-based or out-of-band techniques come next.",
+                detail={"dbms": plan.dbms, "context": plan.context, "true": proof.true, "false": proof.false,
+                        "not_tested": ["whether data can be read through this statement"]})
 
 
 # ── sqli.time ────────────────────────────────────────────────────────────────
 
-SHORT, LONG = 2.0, 3.0           # seconds
+SHORT, LONG = 2.0, 5.0           # seconds
 
 _SLEEPS = {
     "MySQL/MariaDB": "(SELECT 5 FROM (SELECT SLEEP({d}))q)=5",
@@ -394,47 +544,22 @@ class SqlTime(Check):
 
     info = CheckInfo(
         id="sqli.time", title="SQL injection (time-based)", severity="high", risk="intrusive", cwe="CWE-89",
-        tags=("injection", "sqli"), model="sqlmap, ghauri", remediation=REMEDIATION, references=REFERENCES)
+        tags=("injection", "sqli"), model="sqlmap, ghauri", remediation=REMEDIATION, references=REFERENCES, exclusive=True)
 
     def run_point(self, ctx, point, baseline):
-        base = ctx.baseline(point.request, samples=3)
-        if base is None or len(base.samples) < 3:
+        fresh = spellings()
+        plans = [((dbms, context, render), lambda s, render=render: ctx.send(point.build(render(fresh(s)))))
+                 for dbms, context, render in delay_payloads(point.value)]
+        hit = find(ctx, f"{self.info.id} {point.label()} {point.request.url}"[:200], plans, (SHORT, LONG))
+        if hit is None:
             return
-        times = [s.elapsed_ms for s in base.samples]
-        normal = statistics.median(times)
-        if max(times) - min(times) > SHORT * 400:
-            return                                    # too irregular to measure a delay against
-
-        def extra(payload):
-            resp = ctx.send(point.build(payload))
-            return resp, resp.elapsed_ms - normal
-
-        def fits(late, seconds, runs):
-            # A page may run the statement several times (rows plus count): whole multiples only.
-            return 1 <= runs <= 4 and abs(late - runs * seconds * 1000) <= 450 * (LONG - SHORT) * runs
-
-        for dbms, context, render in delay_payloads(point.value):
-            first, late = extra(render(SHORT))
-            if not first.ok:
-                return                                # timed out or dropped: do not pile on
-            runs = round(late / (SHORT * 1000))
-            if not fits(late, SHORT, runs):
-                continue
-            seen = [(SHORT, late)]
-            for seconds in (0, LONG, 0, SHORT, 0, LONG):
-                resp, late = extra(render(seconds))
-                seen.append((seconds, late))
-                if not resp.ok or not (fits(late, seconds, runs) if seconds else late < SHORT * 400):
-                    return                            # slow for another reason (tarpit, load)
-            request = point.build(render(SHORT))
-            yield self.finding(
-                url=request.url, point=point, request=request, response=first, confidence="confirmed",
-                title=f"SQL injection in {point.name} (time-based)",
-                steps=[point.build(render(0)), point.build(render(LONG))],
-                evidence=f"{dbms}: the delay follows the payload. Normal {normal:.0f} ms; asked -> extra: "
-                         + ", ".join(f"{s:g} s -> {ms:.0f} ms" for s, ms in seen) + f". Context: {context}.",
-                description="The database executes a sleep placed in the value, so data can be inferred "
-                            "from response times.",
-                detail={"dbms": dbms, "context": context, "normal_ms": normal,
-                        "measurements": [{"seconds": s, "extra_ms": ms} for s, ms in seen]})
-            return
+        (dbms, context, render), got = hit
+        request = point.build(render(SHORT))
+        yield self.finding(
+            url=request.url, point=point, request=request, response=got.first, confidence="confirmed",
+            title=f"SQL injection in {point.name} (time-based)",
+            steps=[point.build(render(0)), point.build(render(LONG))],
+            evidence=f"{dbms}: the delay follows the payload in {got.evidence()} Context: {context}.",
+            description="The database executes a sleep placed in the value, so data can be inferred "
+                        "from response times.",
+            detail={"dbms": dbms, "context": context, **got.detail()})
