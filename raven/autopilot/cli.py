@@ -162,6 +162,7 @@ def run(args, log) -> int:
         print("auto needs  " + clean(b, 400), file=sys.stderr)
     if args.dry_run:                                 # neither registers a callback name nor logs in
         args.oob_server = args.login = None
+        args.identity_login = []
     session = build_session(args, log, scope=guard.scope, allow=rules.allow)
     old = None
     try:
@@ -171,20 +172,26 @@ def run(args, log) -> int:
         for path in args.imports:
             seeds += parse(path.expanduser().read_text(encoding="utf-8", errors="replace"))
         ask = asker(guard, read=_interruptible(session.client.stop))
-        if args.login and args.mode == MANUAL:
+        for label, path in [("", args.login), *args.identity_login] if args.mode == MANUAL else ():
+            if not path:
+                continue
             from ..active.login import load_recipe
-            steps = load_recipe(args.login).steps
-            answer = ask(Step("login", "Log in with your recipe", "Sends your own test account's password to these addresses.",
+            steps = load_recipe(path).steps
+            answer = ask(Step("login", "Log in with your recipe" + (f" for account {label!r}" if label else ""),
+                              "Sends your own test account's password to these addresses.",
                               tuple(s.url for s in steps), requests=len(steps) + 3))
             if answer == "stop":
                 print("stopped before anything was sent")
                 return 0
             if answer != "yes":
-                args.login = None
+                args.login = args.login if label else None
+                args.identity_login = [x for x in args.identity_login if x != (label, path)]
         session.client.always = rules.headers
         session.client.gate, session.client.total_rate = guard.before, True      # a login counts and waits like any request
         if args.login:
             guard.audit.write("login", recipe=str(args.login))
+        for label, path in args.identity_login:
+            guard.audit.write("login", account=label, recipe=str(path))
         _bind(args, session, targets + [s.url for s in seeds])
         if session.login:
             seeds = [session.login.strip(s) for s in seeds]

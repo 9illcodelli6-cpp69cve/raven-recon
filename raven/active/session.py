@@ -17,12 +17,15 @@ import threading
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 from .compare import Baseline
 from .http import Client, Req, Resp, is_credential
+from .idledger import IdLedger
 from .oob import NoOob, Oob
 from .raw import RawSender
 
+_LOGIN_PAGE = re.compile(r"/(?:log-?_?in|sign-?_?in|logon|sso|oauth2?|saml|auth(?:enticate|orize)?)(?:[/?.;]|$)", re.I)
 MAX_BASELINE_CHARS = 64_000_000         # response text kept for reuse; older baselines are learned again
 
 
@@ -107,6 +110,31 @@ class BoundRawSender(RawSender):
         return super().head_lines(self.client.prepare(req, identity=identity), identity=False)
 
 
+def asks_for_login(resp: Resp) -> bool:
+    """401 or a redirect to a sign-in page: the caller has no session, whatever it asked for. A 403 may be a
+    refusal of a signed-in caller."""
+    return resp.ok and (resp.status == 401 or 300 <= resp.status < 400 and bool(_LOGIN_PAGE.search(resp.header("location"))))
+
+
+def signed_out(session: "Session", reqs, tries: int = 4) -> str:
+    """Why account A's session looks dead, or ''. Sends up to ``tries`` captured reads: a normal answer that an
+    anonymous caller does not get ends the doubt, and so does the absence of any demand for a sign-in."""
+    def bare(headers):
+        return tuple((k, v) for k, v in headers if not is_credential(k))
+    reads = [r for r in reqs if r.method == "GET"][:tries]
+    refused = []
+    for req in reads if any(len(bare(h)) < len(h) for h in (session.client.headers, *(r.headers for r in reads))) else ():
+        resp = session.client.send(req)
+        if asks_for_login(resp):
+            refused.append(f"{urlsplit(req.url).path or '/'} ({resp.status})")
+        elif resp.ok and 200 <= resp.status < 300:
+            anon = session.client.send(req.with_(headers=bare((*session.client.headers, *req.headers))), identity=False)
+            if not 200 <= anon.status < 300:
+                return ""
+    return "" if not refused else ("account A is not signed in (session expired or wrong): " + ", ".join(refused)
+                                   + " asked for a sign-in. What needs the session is NOT tested: renew it and run again")
+
+
 @dataclass
 class ToolResult:
     """``data`` is JSON-able; ``lines`` is the human summary; ``findings`` are candidates."""
@@ -130,11 +158,12 @@ class Session:
     scope: Any                                   # raven.scope.Scope
     oob: Oob = field(default_factory=NoOob)
     allow_risk: tuple = ("safe",)                # + "intrusive", "state_changing"
-    identities: dict = field(default_factory=dict)   # label -> header dict (operator's own accounts)
+    identities: dict = field(default_factory=dict)   # label -> header dict, or login.Identity (operator's own accounts)
     allow_private: bool = False
     raw_send: Optional[Callable] = None          # scoped raw-socket sender (race / framing), if available
     dns: Any = None                              # raven.active.dns.Resolver, if available
     login: Any = None                            # raven.active.login.LoginSession, if the operator gave a recipe
+    ledger: IdLedger = field(default_factory=IdLedger)     # ids each account was given, kept from one tool to the next
     log: Callable[[str], None] = lambda text: None
     partial: Optional[Callable[[], "ToolResult"]] = None   # what a tool has so far, read after StopScan
     notes: list = field(default_factory=list)    # tests that could not be done, for ``ScanReport.skipped``

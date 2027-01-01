@@ -47,6 +47,13 @@ def _identity(text: str) -> tuple:
     return label.strip(), _header(rest)
 
 
+def _labelled(text: str) -> tuple:
+    label, sep, path = text.partition("=")
+    if not sep or not label.strip() or not path.strip():
+        raise argparse.ArgumentTypeError("use 'label=FILE'")
+    return label.strip(), Path(path.strip())
+
+
 def _common(p: argparse.ArgumentParser, target: bool = True, limits: bool = True) -> None:
     if target:
         g = p.add_argument_group("target and limits")
@@ -61,6 +68,10 @@ def _common(p: argparse.ArgumentParser, target: bool = True, limits: bool = True
                        help="send session headers to every in-scope host, also those a wildcard or a crawl adds")
         g.add_argument("--identity", action="append", type=_identity, default=[], metavar="LABEL='Name: value'",
                        help="second test account for access-control checks; repeat a label to add headers")
+        g.add_argument("--identity-login", action="append", type=_labelled, default=[], metavar="LABEL=RECIPE",
+                       help="login recipe (JSON) of that account: signs it in and again when its session ends")
+        g.add_argument("--identity-file", action="append", type=_labelled, default=[], metavar="LABEL=FILE",
+                       help="browser state (JSON) or HAR of that account, exported after you signed in by hand")
         g.add_argument("--login", type=Path, metavar="RECIPE", help="login recipe (JSON) for your own test account: keeps its session alive")
         g.add_argument("--rate", type=float, default=DEFAULT_RATE if limits else None, help="requests per second per host" + (f" (default {DEFAULT_RATE:g})" if limits else ""))
         g.add_argument("--budget", type=int, default=DEFAULT_BUDGET if limits else None, help="maximum requests" + (f" (default {DEFAULT_BUDGET})" if limits else ""))
@@ -192,6 +203,9 @@ def _bind(args, session: Session, urls, hosts=()) -> None:
     if args.login:
         from .login import LoginSession, load_recipe
         session.login = LoginSession(load_recipe(args.login), session.client).attach(session)
+    if args.identity_login or args.identity_file:
+        from .login import open_identities
+        open_identities(session, args.identity_login, args.identity_file, [*urls, *(f"{s}://{h}/" for h in hosts for s in ("https", "http"))])
 
 
 def _write(path: Path, text: str) -> None:
@@ -356,21 +370,40 @@ def _scan(args, session, log) -> ScanReport:
     _bind(args, session, [s if isinstance(s, str) else s.url for s in seeds])
     if session.login:                        # a capture's old cookie must not override the new session
         seeds = [s if isinstance(s, str) else session.login.strip(s) for s in seeds]
+    captured = [s for s in seeds if not isinstance(s, str)]
     if args.crawl:
         from .tools.crawl import crawl
         seeds += crawl(session, [s if isinstance(s, str) else s.url for s in seeds]).requests
     log(f"{len(seeds)} seed requests")
+    dead = _signed_out(session, captured)
+    if dead:
+        log(dead)
     report = Scanner(session, ScanOptions(
         checks=tuple(args.check), tags=tuple(args.tag), exclude=tuple(args.skip), header_points=args.headers_too,
         passive=not args.no_passive, workers=args.workers, oob_wait=max(0.0, args.oob_wait),
         known=None if args.retest else earlier)).run(seeds)
     sources.mark(report.findings)
-    if earlier:
+    if not dead and (dead := _signed_out(session, captured)):
+        dead = "at the end of the scan " + dead
+    if dead:
+        report.skipped.insert(0, dead)
+    if earlier and dead:                         # answers to a signed-out session prove nothing for the next run
+        report.skipped.insert(1, f"{args.coverage} was not updated, because the session had ended")
+    elif earlier:
         try:
             coverage.save(args.coverage.expanduser(), earlier.merge(report.coverage))
         except OSError as exc:                   # the findings of a long scan must survive
             print(f"ERROR: {args.coverage} was not written: {exc.strerror}", file=sys.stderr)
     return report
+
+
+def _signed_out(session, reqs) -> str:
+    from .http import StopScan
+    from .session import signed_out
+    try:
+        return signed_out(session, reqs)
+    except StopScan:                         # nothing left to ask with: the scan itself says why
+        return ""
 
 
 def main(argv=None) -> int:

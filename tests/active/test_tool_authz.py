@@ -216,10 +216,16 @@ def test_cached_copy_during_id_swap_is_not_bola():
 
 
 def test_object_listed_for_both_accounts_is_shared_on_purpose():
-    team = authed(lambda r, u, _: js({"items": [order("1001"), order("2002" if u["id"] == 202 else "1002")]}))
+    lists = {101: ("1001", "1002"), 202: ("1001", "2002")}
+    team = authed(lambda r, u, _: js({"items": [order(o) for o in lists[u["id"]]]}))
+    members = authed(lambda r, u, oid: js(order(oid)) if oid in lists[u["id"]] else GONE)
+    res, _ = go({"/api/orders": team, "/api/orders/*": members}, ["/api/me", "/api/orders", "/api/orders/1001"])
+    assert verdicts(res, "/orders/1001")["bob"] == "shared" and verdicts(res, "/orders/1001")["swap"] == "denied"
+    assert all(f.confidence == "tentative" for f in res.findings)          # only the list itself is worth a look
+    # Without any check A also gets order 2002, which only Bob's list shows: that is a finding, the shared one is not.
     res, _ = go({"/api/orders": team, "/api/orders/*": authed(vulnerable_order)}, ["/api/me", "/api/orders", "/api/orders/1001"])
     assert verdicts(res, "/orders/1001")["bob"] == "shared"
-    assert all(f.confidence == "tentative" for f in res.findings)          # only the list itself is worth a look
+    assert [f.url.rsplit("/", 1)[-1] for f in res.findings if f.confidence != "tentative"] == ["2002"]
 
 
 def test_personal_recommendations_and_coincidental_ids():
