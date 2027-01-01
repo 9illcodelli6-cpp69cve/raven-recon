@@ -13,7 +13,7 @@ from raven.active.http import Client, Req, StopScan
 from raven.active.raw import make_raw_sender
 from raven.active.tools.crawl import dangerous
 from raven.autopilot import alone
-from raven.autopilot.guard import Audit, Guard, Robots, verify_audit
+from raven.autopilot.guard import Audit, Guard, Robots, mask, verify_audit
 from raven.autopilot.rules import Rules, with_policy
 from raven.autopilot.saved import Saved
 from raven.sec_ai.cli import make_sender
@@ -243,6 +243,13 @@ def test_logins_and_second_tries_are_in_the_log():
     client.exchange(Req("http://a.test/login?next=secret-token", "POST", body="password=hunter2"), identity=False, observe=False)
     assert [(r["method"], r["url"]) for r in rows] == [("GET", "http://a.test/x"), ("POST", "http://a.test/login")]
     assert "hunter2" not in json.dumps(rows)
+
+
+@pytest.mark.parametrize("address", ["/password-reset/{}/edit", "/x?next=%2Fcb%3Ftoken%3D{}", "/x?data=%7B%22password%22%3A%22{}%22%7D", "/(S({}))/a", "/unsub/{}",
+                                     "/x?q=password%3D{}"])
+def test_tokens_in_odd_places_of_an_address_are_masked(address):
+    secret = "s3cr3tVALUE99887766"
+    assert secret not in mask("http://a.test" + address.format(secret)) and mask("http://a.test/orders/5?sort=code%3Aasc") == "http://a.test/orders/5?sort=code%3Aasc"
 
 
 # ── going on after a kill ────────────────────────────────────────────────────

@@ -480,3 +480,22 @@ def test_nothing_secret_is_written_by_the_switch(env):
     with pytest.raises(ValueError) as err:
         app.set_mode({**AUTO, "headers": {"Authorization": "Bearer " + OWNER}})
     assert OWNER not in str(err.value) and OWNER.encode() not in files_text(env.root)
+
+
+def test_auto_waits_for_another_process_on_the_same_site(env, monkeypatch):
+    released = []
+    monkeypatch.setattr(app, "take", lambda rules: ([], "another RAVEN already uses acme.test"))
+    app.set_mode(AUTO)
+    with pytest.raises(ValueError, match="already uses acme.test"):
+        env.start()
+    assert not env.lab.hits
+    app.set_mode({"mode": "manual"})
+    job = env.start()                                # Manual may go on, and cannot be switched to Auto
+    with pytest.raises(ValueError, match="already uses acme.test"):
+        app.set_mode({"mode": "auto", "reviewed": True})
+    app.decide({"action_id": pending()["id"], "answer": "stop"})
+    ended(job)
+    monkeypatch.setattr(app, "take", lambda rules: ([NS(release=lambda: released.append(1))], ""))
+    app.set_mode(AUTO)
+    ended(env.start())
+    wait(lambda: released)

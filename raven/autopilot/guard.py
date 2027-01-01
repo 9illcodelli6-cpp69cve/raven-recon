@@ -60,14 +60,17 @@ _PROBE = re.compile(r"=(?=[a-z]{0,9}\d)[a-z0-9]{10}(?=&|$)")           # random 
 _PAIR = re.compile(r"([?&;#])([^=&;#\s\"'<>]{1,100})=([^&;#\s\"'<>]+)")
 _SECRET_PARAM = re.compile(r"token|key|secret|sess|sid$|auth|pass|pwd|code|sig|jwt|otp|csrf|xsrf|credential|ticket|nonce|assertion|saml", re.I)
 _USERINFO = re.compile(r"(//)[^/@\s?#]{1,500}@")
-_PATH_TOKEN = re.compile(r"(/(?:reset|recover|verify|confirm|invite|invitation|magic|activate|unsubscribe|token)[\w-]{0,40}/)[^/?#\s\"']{12,}", re.I)
+_PATH_TOKEN = re.compile(r"(/(?:\w{1,20}-){0,2}(?:reset|recover|verify|confirm|invite|invitation|magic|activate|unsub|unsubscribe|token|shared?)[\w-]{0,40}/"
+                         r"|/\((?:[A-Z]\([\w-]{1,80}\))*[A-Z]\()[^/?#\s\"')]{12,}", re.I)
+# A name and its value inside another value: ?next=%2Fcb%3Ftoken%3D..., ?data=%7B%22password%22%3A%22...
+_INSIDE = re.compile(r"((?:token|secret|passw(?:or)?d|pwd|session|api_?key|jwt|otp|code|signature)\w{0,20}(?:%22|%27)?(?:%20)?(?:%3D|%3A)(?:%20|%22|%27){0,3})[^&#%\s\"']{4,}", re.I)
 
 
 def mask(value, _depth: int = 0):
     """``value`` as it may be recorded: credentials, and tokens in URLs, replaced. Any JSON type."""
     if isinstance(value, str):
         text = _PAIR.sub(lambda m: f"{m[1]}{m[2]}=[REDACTED]" if _SECRET_PARAM.search(unquote(m[2])) else m[0], value)
-        return redact(_PATH_TOKEN.sub(r"\1[REDACTED]", _USERINFO.sub(r"\1[REDACTED]@", text)))
+        return redact(_INSIDE.sub(r"\1[REDACTED]", _PATH_TOKEN.sub(r"\1[REDACTED]", _USERINFO.sub(r"\1[REDACTED]@", text))))
     if _depth > 6:
         return "..."
     if isinstance(value, dict):
