@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import stat
 import time
 from collections import Counter, OrderedDict
 from pathlib import Path
@@ -30,7 +31,7 @@ _TESTS = re.compile(r"(?:^|/)(?:tests?|__tests__|__mocks__|specs?|e2e|fixtures|t
 _DECL = {
     "py": re.compile(r"^[ \t]*(?:async[ \t]+)?def[ \t]+(\w+)|^[ \t]*class[ \t]+(\w+)", re.M),
     "php": re.compile(r"\bfunction[ \t]+&?[ \t]*(\w+)[ \t]*\(|\b(?:class|trait|interface|enum)[ \t]+(\w+)", re.I),
-    "js": re.compile(r"\bfunction\b[ \t*]*([\w$]+)|\bclass[ \t]+([\w$]+)|^[ \t]*(?:(?:public|private|protected|static|async|override|readonly|export|const|let|var)[ \t]+)*([\w$]+)[ \t]*(?:[:=][ \t]*(?:async\b[ \t]*)?(?:function\b|\(|[\w$]+[ \t]*=>|<)|\([^\n]*\{[ \t]*$|\([ \t]*$)", re.M),
+    "js": re.compile(r"\bfunction\b[ \t*]*([\w$]+)|\bclass[ \t]+([\w$]+)|^[ \t]*(?:(?:public|private|protected|static|async|override|readonly|export|const|let|var)[ \t]+)*([\w$]+)[ \t]*(?:[:=][ \t]*(?:async\b[ \t]*)?(?:function\b|\(|[\w$]+[ \t]*=>|<)|\([^\n]*\{[ \t]*$|\([^\n{;]{0,200}\)[^\n{;(]{0,80}\{|\([ \t]*$)", re.M),
 }
 _HEIRS = {
     "py": re.compile(r"^[ \t]*class[ \t]+(\w+)[ \t]*\(([^)\n]{1,300})\)", re.M),
@@ -361,7 +362,7 @@ def read(path: str, everything: bool = False) -> Project:
         try:
             fd = os.open(full, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
             with os.fdopen(fd, "rb") as f:
-                if not os.path.isfile(full):
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
                     return
                 data = f.read(MAX_FILE_BYTES + 1)
         except OSError:

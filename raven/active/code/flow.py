@@ -114,6 +114,9 @@ class Engine(Calls, Checks):
         try:
             for _ in range(4):
                 for n, name in enumerate(names):
+                    if self.deadline and time.monotonic() > self.deadline:
+                        self.out_of_time = len(names) - n
+                        raise Budget
                     done.add(name)
                     unit = self.project.unit(name)
                     if unit is not None:

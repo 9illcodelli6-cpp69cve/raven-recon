@@ -6,7 +6,7 @@ import re
 from . import ir, sources
 from .catalog import SINKS, Ctx, maybe_sql
 from .clean import CLEANERS, COPIES, FACTS, GROW, LOOKUPS, QUOTE_ONLY, STOPS, UNSLASH, matching, removing, taken
-from .values import ALL, NO, NONE, State, Val, concat, dedupe, deep, merge, part
+from .values import ALL, NO, NONE, State, Sym, Val, concat, dedupe, deep, merge, part
 
 _ITER = frozenset("map forEach filter flatMap some every find findIndex sort then each tap subscribe pipe finally".split())
 _SOCKET = re.compile(r"(?:^|\.)(?:socket|ws|conn|connection|client|sock|websocket|webSocket)$", re.I)
@@ -93,7 +93,7 @@ class Calls:
             return self.own(x, ref, recv, args, kw, st, f)
         c = Ctx(lang, full, method, recv, text, args, kw, x, st)
         got = self.library(c, f, st)
-        if got is None and method and recv.typ is None and not recv.taints and (recv.ref is None or recv.ref[0] == "free" and "." not in recv.ref[1]) and not self.fr.quiet and any(a.taints or a.fields for a in args):
+        if got is None and method and recv.typ is None and all(isinstance(t.origin, Sym) for t in recv.taints) and (recv.ref is None or recv.ref[0] == "free" and "." not in recv.ref[1]) and not self.fr.quiet and any(a.taints or a.fields for a in args):
             found = self.project.methods_named(lang, method)        # the class is unknown: by name, when few have it
             if found:
                 got = NONE
