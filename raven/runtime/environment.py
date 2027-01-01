@@ -31,7 +31,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional
 
-from .process_executor import hidden_process_kwargs
+from .process_executor import child_env, hidden_process_kwargs
 
 # Default shells/interpreters we report on. ``cmd`` is Windows-only but harmless to
 # probe elsewhere (which() simply returns None).
@@ -62,7 +62,7 @@ def _default_prober(shell: str) -> bool:
         proc = subprocess.run(
             argv,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-            timeout=_PROBE_TIMEOUT_S, shell=False,
+            timeout=_PROBE_TIMEOUT_S, shell=False, env=child_env(),
             **hidden_process_kwargs(),
         )
         return proc.returncode == 0

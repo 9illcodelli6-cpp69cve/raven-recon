@@ -22,6 +22,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
 
+from raven.runtime.process_executor import child_env
+
 from raven.access_control.access_tuple import (
     AccessContext, AccessTuple,
     classify_authorization_experiment, compute_authorization_dimensions,
@@ -870,7 +872,7 @@ print(digest)
         try:
             result = subprocess.run(
                 [sys.executable, "-c", script_filled],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=30, env=child_env(),
             )
             if result.returncode == 0:
                 h = result.stdout.strip()

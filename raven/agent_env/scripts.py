@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional
 
+from ..runtime.process_executor import child_env
+
 
 class ScriptLanguage(str, Enum):
     PYTHON     = "python"
@@ -144,7 +146,7 @@ class ScriptRunner:
                 text=True,
                 timeout=self._timeout_s,
                 cwd=self._workspace,
-                env={**os.environ, **(env or {})},
+                env=child_env(env),
             )
             duration = int(time.time() * 1000) - t0
             return ScriptResult(

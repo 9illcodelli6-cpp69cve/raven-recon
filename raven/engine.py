@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .analysis import clean, js_endpoints
 from .network import Requester
-from .runtime.process_executor import hidden_process_kwargs
+from .runtime.process_executor import child_env, hidden_process_kwargs
 from .scope import canonical_url, hostname, origin
 
 if os.name == "nt":
@@ -108,7 +108,7 @@ class Engine:
                     killer = await asyncio.create_subprocess_exec(
                         "taskkill", "/PID", str(proc.pid), "/T", "/F",
                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                        creationflags=subprocess.CREATE_NO_WINDOW,
+                        creationflags=subprocess.CREATE_NO_WINDOW, env=child_env(),
                     )
                     try:
                         await asyncio.wait_for(killer.wait(), 2)
@@ -153,7 +153,7 @@ class Engine:
         process_options = hidden_process_kwargs(group=True)
         proc = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            limit=65536, **process_options,
+            limit=65536, env=child_env(tool=True), **process_options,
         )
         stderr_tail = bytearray()
 
