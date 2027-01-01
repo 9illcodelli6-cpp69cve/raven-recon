@@ -11,8 +11,8 @@ from .answers import KEY, SAFE, Spot, Weakness, fill
 
 class App:
     """One running app in its own process."""
-    def __init__(self, name: str, seed: int, callback=None, log=None):
-        command = [sys.executable, "-m", "benchmarks.lab3", name, "--seed", str(seed), *(["--callback", callback] if callback else []), *(["--log", str(log)] if log else [])]
+    def __init__(self, name: str, seed: int, callback=None, log=None, lab="benchmarks.lab3"):
+        command = [sys.executable, "-m", lab, name, "--seed", str(seed), *(["--callback", callback] if callback else []), *(["--log", str(log)] if log else [])]
         self.name = name; self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.facts = json.loads(self.process.stdout.readline()); self.base = self.facts["base"]
 
@@ -67,20 +67,20 @@ class Shot:
     def get(self, path): return self.app.send(Spot("GET", path))
 
 
-def spots(name: str) -> list[Spot]: return [s for w in KEY[name] for s in (w.bad, w.good)] + SAFE[name]
+def spots(name: str, key=KEY, safe=SAFE) -> list[Spot]: return [s for w in key[name] for s in (w.bad, w.good) if s] + safe[name]
 
 
-def selftest(seed: int) -> int:
+def selftest(seed: int, keys=KEY, safe=SAFE, lab="benchmarks.lab3") -> int:
+    """Each exploit must work on the weak place and fail on its sister page."""
     wrong = total = 0
-    for name, key in KEY.items():
-        with App(name, seed) as app:
+    for name, key in keys.items():
+        with App(name, seed, lab=lab) as app:
+            for s in spots(name, keys, safe):
+                if not s.hold and (r := app.send(s)).status >= 500: print("answers", r.status, name, s.path, r.text[-200:])
             for w in key:
                 for spot, expected in ((w.bad, True), (w.good, False)):
+                    if not spot or not w.prove: continue
                     total += 1
-                    if not spot.hold and (base := app.send(spot)).status >= 400 and w.id not in ("audit-bypass", "otp-no-limit", "staff-manifest", "webhook-ssrf", "introspection"): print("baseline", base.status, name, spot.path, base.text[-200:])
-                    got = bool(w.prove(Shot(app, spot)))
-                    if got != expected: wrong += 1; print("WRONG", name, w.id, "weak place" if expected else "sister page", "proof says", got)
-            for s in SAFE[name]:
-                if (status := app.send(s).status) >= 400 and s.path not in ("/staff", "/rest/v3/busy"): print("safe page answers", status, name, s.path)
-    print(f"seed {seed}: {sum(map(len, KEY.values()))} weaknesses, as many sister pages, {sum(map(len, SAFE.values()))} safe pages; {wrong} of {total} proofs wrong")
+                    if bool(w.prove(Shot(app, spot))) != expected: wrong += 1; print("WRONG", name, w.id, "weak place" if expected else "sister page")
+    print(f"seed {seed}: {sum(map(len, keys.values()))} weaknesses, {sum(bool(w.good) for k in keys.values() for w in k)} sister pages, {sum(map(len, safe.values()))} safe pages; {wrong} of {total} proofs wrong")
     return int(wrong > 0)

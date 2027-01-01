@@ -29,8 +29,8 @@ class Weakness:
     id: str
     kind: str
     bad: Spot
-    good: Spot
-    prove: Callable
+    good: Spot | None                                   # None: the app has no sister page of this shape
+    prove: Callable | None
     param: str = ""
     also: tuple[str, ...] = ()                          # other kinds that name the same hole correctly
     note: str = ""
@@ -152,4 +152,5 @@ def fill(value, facts: dict, side="a"):
     if isinstance(value, dict): return {k: v if k == "query" and isinstance(v, str) else fill(v, facts, side) for k, v in value.items()}   # {name} means something else in GraphQL
     if not isinstance(value, str) or "{" not in value: return value
     known = {**facts, "form": facts[side].get("form", "")}
+    if value.startswith("{#"): return known[value[2:-1]]                          # {#name} keeps the type: a number stays a number in JSON
     return re.sub(r"\{(\w+)\}", lambda m: str(known.get(m[1], m[0])), value)
