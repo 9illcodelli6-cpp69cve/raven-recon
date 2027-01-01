@@ -23,8 +23,8 @@ for arg in "$@"; do
         --yes|-y) YES=1 ;;
         --uninstall)
             bash packaging/linux/install.sh --uninstall || true
-            rm -f -- "$BIN/raven-sec"
-            echo "Removed the menu entry and the raven-recon / raven-sec commands."
+            rm -f -- "$BIN/raven-sec" "$BIN/raven-active"
+            echo "Removed the menu entry and the raven-recon / raven-sec / raven-active commands."
             echo "Your data is kept in ${RAVEN_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/raven-recon}."
             exit 0 ;;
         -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
@@ -65,7 +65,8 @@ say "Adding the applications-menu entry and commands"
 bash packaging/linux/install.sh
 mkdir -p "$BIN"
 ln -sfn "$HERE/raven-sec" "$BIN/raven-sec"
-chmod +x raven-app raven-sec
+ln -sfn "$HERE/raven-active" "$BIN/raven-active"
+chmod +x raven-app raven-sec raven-active
 
 cat <<EOF
 
@@ -74,6 +75,7 @@ RAVEN Recon is installed.
   raven-recon             desktop app (applications menu → "RAVEN Recon")
   raven-recon --browser   local web UI in your browser
   raven-sec               AI assistant in the terminal   (raven-sec --claude → Claude)
+  raven-active            active testing engine in the terminal (raven-active --help)
 
 Data folder: ${RAVEN_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/raven-recon}
 Use it only on targets you are authorised to test — see RESPONSIBLE_USE.md.

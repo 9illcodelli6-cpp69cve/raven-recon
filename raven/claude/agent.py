@@ -2,7 +2,7 @@
 
 Per turn: Claude answers (thinking always on, effort ``high``); every ``tool_use`` block is
 executed by RAVEN — read-only tools directly, ``http_request`` / ``start_collection`` /
-``run_command`` only after the operator approves that exact call (action-id bound, one
+``active_scan`` / ``run_command`` only after the operator approves that exact call (action-id bound, one
 decision per action). All tool results of a turn go back in ONE user message. The full
 assistant content (thinking + fallback blocks) is appended unchanged every turn
 (append-only history — required by preserved thinking).

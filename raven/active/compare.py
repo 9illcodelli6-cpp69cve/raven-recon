@@ -28,7 +28,7 @@ def normalise(text: str, remove: Iterable[str] = ()) -> str:
     return _VOLATILE.sub("#", text)
 
 
-def _lines(text: str) -> list:
+def lines(text: str) -> list:
     # Minified pages are one line: split on tag and object borders too.
     return [ln for ln in (p.strip() for p in re.split(r"[\r\n]+|(?<=>)(?=<)|(?<=[,{}])(?=[\"{])", text)) if ln]
 
@@ -39,7 +39,7 @@ def similarity(a: str, b: str) -> float:
         return 1.0
     if not a or not b:
         return 0.0
-    la, lb = _lines(a), _lines(b)
+    la, lb = lines(a), lines(b)
     if len(la) + len(lb) > 8:
         return SequenceMatcher(None, la[:3000], lb[:3000], autojunk=False).ratio() if len(la) * len(lb) < 400_000 \
             else len(set(la) & set(lb)) / max(len(set(la) | set(lb)), 1)
@@ -66,7 +66,7 @@ class Baseline:
         first = self.samples[0]
         self.status, self.location = first.status, first.header("location")
         self.content_type = first.content_type
-        bodies = [_lines(normalise(s.body, self.reflected)) for s in self.samples]
+        bodies = [lines(normalise(s.body, self.reflected)) for s in self.samples]
         common = set(bodies[0])
         for b in bodies[1:]:
             common &= set(b)
@@ -77,8 +77,8 @@ class Baseline:
 
     def ratio(self, resp: Resp, reflected: Iterable[str] = ()) -> float:
         """Share of stable lines still present, penalised by new lines when the page is not noisy."""
-        lines = _lines(normalise(resp.body, (*self.reflected, *reflected)))
-        have = set(lines)
+        got = lines(normalise(resp.body, (*self.reflected, *reflected)))
+        have = set(got)
         if not self.stable:
             return 1.0 if not have or self.noisy else 0.0
         kept = len(self.stable & have) / len(self.stable)

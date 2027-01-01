@@ -11,12 +11,13 @@ These playbooks were written from scratch for RAVEN, from public methodology (OW
 | [`recon-breadth`](recon-breadth/SKILL.md) | The scope is wide (wildcards, many hosts) or the asset picture is stale. Use it for subdomains, live hosts, archived URLs, parameters, read-only takeover indicators and a ranked target list. |
 | [`api-recon`](api-recon/SKILL.md) | An API (REST, GraphQL, SOAP, WebSocket or mobile backend) needs mapping before testing. It is read-only: schemas, JS bundles, auth schemes and versions. |
 | [`api-security`](api-security/SKILL.md) | A mapped API is ready for authorized testing: BOLA/IDOR (two accounts), BFLA, mass assignment, data exposure, JWT/auth, injection basics, GraphQL/WebSocket/SOAP specifics, low-volume rate-limit and logic checks. |
+| [`active-testing`](active-testing/SKILL.md) | In-scope URLs with parameters are known and should be checked with the active engine (`active_scan`): order of work, safe checks and budget, confidence levels, two-account scans run by the operator, manual confirmation. |
 | [`browser-testing`](browser-testing/SKILL.md) | A real browser is needed: DOM XSS confirmation, login/OAuth/MFA flows, SPA crawling, postMessage, CSP. It produces Playwright scripts for the operator to run. |
 | [`php-lfi-rce`](php-lfi-rce/SKILL.md) | A PHP app shows a file-inclusion or file-read parameter. It confirms the read primitive, maps filters and wrappers, and gates any code-execution proof (labs or explicit program permission only). |
 | [`code-audit`](code-audit/SKILL.md) | The operator has placed source code in the run workspace. It is an attacker-first review covering entry points, sources and sinks, with reachability proved before anything is reported. |
 | [`patch-diff`](patch-diff/SKILL.md) | A product or library in scope has a published fix (CVE/GHSA) and you need the root cause and a safe check that tells affected from patched. |
 
-Typical flow: `recon-breadth`, then `api-recon` or `browser-testing`, then `api-security` or `php-lfi-rce`. `code-audit` and `patch-diff` are used whenever source or an advisory is available.
+Typical flow: `recon-breadth`, then `api-recon` or `browser-testing`, then `active-testing`, `api-security` or `php-lfi-rce`. `code-audit` and `patch-diff` are used whenever source or an advisory is available.
 
 ## Format rules
 
@@ -34,7 +35,7 @@ It then has these sections, in this order:
 
 1. **Purpose**: what the skill achieves.
 2. **Boundaries**: what is in scope, what is out of scope, and what is never done.
-3. **Workflow**: numbered steps that name the exact RAVEN tools (`search_trusted`, `read_trusted`, `load_skill`, `get_scope`, `list_assets`, `list_endpoints`, `list_traffic`, `list_findings`, `start_collection`, `collection_status`, `http_request`, `run_command`, `write_file`, `record_finding`).
+3. **Workflow**: numbered steps that name the exact RAVEN tools (`search_trusted`, `read_trusted`, `load_skill`, `get_scope`, `list_assets`, `list_endpoints`, `list_traffic`, `list_findings`, `start_collection`, `collection_status`, `http_request`, `active_catalog`, `active_scan`, `active_result`, `run_command`, `write_file`, `record_finding`).
 4. **Evidence to keep**.
 5. **When to stop / ask the operator**.
 6. **Common mistakes**.

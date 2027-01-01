@@ -284,6 +284,41 @@ class CanonicalService:
         except Exception:
             return None
 
+    def create_candidate_active_finding(self, finding: dict) -> str | None:
+        """A candidate from the active engine (``raven.active``, ``Finding.to_dict()``).
+
+        Always unverified, however well the engine proved it: only the operator's review
+        confirms. When the same title and URL is already open (anything but dismissed), no
+        second row is written and the id of the open one is returned.
+        """
+        try:
+            where = f" in {finding['point']} {finding['param']}" if finding.get("param") else ""
+            title = f"[Active] {finding['title']}{where}"[:300].strip()
+            url = str(finding["url"]).strip()
+            for row in self._store.get_findings(self._workspace_id, limit=100_000):
+                if row["title"] == title and row["url"] == url and row["review_status"] != "dismissed":
+                    return row["id"]
+            confidence = str(finding.get("confidence"))
+            candidate = _FINDING_GEN.generate(
+                workspace_id=self._workspace_id, title=title, url=url, severity=finding.get("severity", "info"),
+                description=(f"{finding.get('description') or finding['title']}\n\nFound by the active engine, check "
+                             f"{finding.get('check_id')}, engine confidence {confidence}. Unverified: reproduce it "
+                             "by hand before reporting.")[:9000],
+                remediation=str(finding.get("remediation") or "")[:4000],
+            )
+            row = _FINDING_GEN.to_db_row(candidate)
+            row["confidence"] = {"tentative": 0.3, "firm": 0.6, "confirmed": 0.9}.get(confidence, 0.3)
+            row["cwe_id"] = finding.get("cwe") or None
+            row["reproduction"] = "\n".join(finding.get("reproduce") or [])[:20000]
+            self._store.save_finding(row)
+            keep = ("check_id", "confidence", "method", "param", "point", "request", "response", "detail")
+            raw = json.dumps({k: finding.get(k) for k in keep}, ensure_ascii=False, default=str)
+            self.record_evidence("active_evidence", str(finding.get("evidence") or "")[:20000], finding_id=candidate.id,
+                                 raw=raw if len(raw) <= 50_000 else None)
+            return candidate.id
+        except Exception:
+            return None
+
     def create_candidate_xss_reflection(
         self,
         url: str,

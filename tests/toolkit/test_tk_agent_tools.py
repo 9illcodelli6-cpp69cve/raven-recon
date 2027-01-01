@@ -706,7 +706,7 @@ def test_tool_names_are_unique_and_toolkit_tools_are_registered_once():
     assert len(names) == len(set(names))
     assert names.count("toolkit_list") == 1 and names.count("toolkit_run") == 1
     assert {"get_scope", "http_request", "run_command", "start_collection", "record_finding", "write_file"} <= set(names)
-    assert len(names) == 16
+    assert len(names) == 19
 
 
 def test_every_defined_tool_has_a_toolbox_method():
@@ -725,7 +725,7 @@ def test_descriptions_state_the_safety_model():
 
 
 def test_approval_tools_are_unchanged():
-    assert APPROVAL_TOOLS == frozenset({"http_request", "start_collection", "run_command"})
+    assert APPROVAL_TOOLS == frozenset({"http_request", "start_collection", "active_scan", "run_command"})
     assert isinstance(APPROVAL_TOOLS, frozenset)
     assert not set(tt.TOOLKIT_TOOL_NAMES) & APPROVAL_TOOLS
     by_name = {d["name"]: d["description"] for d in TOOL_DEFS}

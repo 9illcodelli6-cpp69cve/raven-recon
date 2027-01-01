@@ -19,10 +19,11 @@ from pathlib import Path
 from . import registry
 from .engine import ScanOptions, Scanner, ScanReport, merge_findings
 from .http import Client
-from .session import Session, ToolResult, coerce_params
+from .session import Session, coerce_params
 
 DEFAULT_RATE = 5.0
 DEFAULT_BUDGET = 2000
+MAX_BODY = 5_000_000                    # JavaScript bundles and source maps are large
 RISK_FLAGS = {"intrusive": "intrusive", "state-changing": "state_changing"}
 
 
@@ -56,6 +57,7 @@ def _common(p: argparse.ArgumentParser, target: bool = True) -> None:
         g.add_argument("--timeout", type=float, default=15.0)
         g.add_argument("--allow", action="append", choices=sorted(RISK_FLAGS), default=[],
                        help="also run checks of this risk class")
+        g.add_argument("--resolver", action="append", metavar="IP", help="DNS server for name lookups (default: the system's)")
         g.add_argument("--oob-server", metavar="HOST", help="interactsh server you chose, for blind checks (off by default)")
         g.add_argument("--oob-token", metavar="TOKEN", help="token of a self-hosted interactsh server")
     out = p.add_argument_group("output")
@@ -70,7 +72,7 @@ def _flag(name: str) -> str:
 
 
 def add_commands(sub) -> None:
-    scan = sub.add_parser("scan", help="crawl-free scan of the URLs or requests you give it")
+    scan = sub.add_parser("scan", help="test the URLs or requests you give it")
     scan.add_argument("targets", nargs="*", metavar="URL")
     scan.add_argument("--import", dest="imports", action="append", type=Path, default=[], metavar="FILE",
                       help="HAR, OpenAPI, Postman, Burp XML, curl command or URL list")
@@ -82,6 +84,8 @@ def add_commands(sub) -> None:
     scan.add_argument("--headers-too", action="store_true", help="also test common request headers as input")
     scan.add_argument("--no-passive", action="store_true", help="do not run the passive analyzers")
     scan.add_argument("--workers", type=int, default=4)
+    scan.add_argument("--oob-wait", type=float, default=10.0, metavar="SECONDS",
+                      help="how long to wait for out-of-band callbacks at the end (default 10)")
     _common(scan)
     checks = sub.add_parser("checks", help="list the checks")
     checks.add_argument("--json", action="store_true", dest="as_json")
@@ -129,11 +133,13 @@ def _scope(args):
 
 def build_session(args, log) -> Session:
     from ..sec_ai.cli import make_sender
+    from .dns import Resolver
+    from .raw import make_raw_sender
     from ..security.redaction import register_secret
     from .http import CREDENTIAL_HEADERS
     scope = _scope(args)
     stop = threading.Event()
-    client = Client(make_sender(scope, args.allow_private, args.timeout), allows_url=scope.allows_url,
+    client = Client(make_sender(scope, args.allow_private, args.timeout, MAX_BODY), allows_url=scope.allows_url,
                     max_requests=args.budget, rate=args.rate, headers=args.header, stop=stop)
     identities: dict = {}
     for label, (name, value) in args.identity:
@@ -142,19 +148,11 @@ def build_session(args, log) -> Session:
         if name.lower() in CREDENTIAL_HEADERS:
             register_secret(value)
     kw = {}
+    kw["raw_send"] = make_raw_sender(scope, args.allow_private, args.timeout, client)
+    kw["dns"] = Resolver(servers=args.resolver or None)
     if args.oob_server:
         from .interactsh import InteractshOob
         kw["oob"] = InteractshOob.register(args.oob_server, token=args.oob_token or "")
-    try:
-        from .raw import make_raw_sender
-        kw["raw_send"] = make_raw_sender(scope, args.allow_private, args.timeout, client)
-    except ImportError:
-        pass
-    try:
-        from .dns import Resolver
-        kw["dns"] = Resolver()
-    except ImportError:
-        pass
     return Session(client, scope, allow_risk=("safe", *(RISK_FLAGS[a] for a in args.allow)), identities=identities,
                    allow_private=args.allow_private, log=log, **kw)
 
@@ -239,7 +237,7 @@ def run_parsed(args) -> int:
             try:
                 result = module.run(session, _read_params(module, args))
             except StopScan as exc:
-                result = ToolResult(lines=[f"stopped: {exc}"])
+                result = session.stopped_result(exc)
             found = result.findings = merge_findings(result.findings)
             report = ScanReport(findings=found, requests_sent=session.client.sent if session else 0)
             _emit(args, report, result.to_dict())
@@ -273,7 +271,7 @@ def _scan(args, session, log) -> ScanReport:
     log(f"{len(seeds)} seed requests")
     return Scanner(session, ScanOptions(
         checks=tuple(args.check), tags=tuple(args.tag), exclude=tuple(args.skip), header_points=args.headers_too,
-        passive=not args.no_passive, workers=args.workers)).run(seeds)
+        passive=not args.no_passive, workers=args.workers, oob_wait=max(0.0, args.oob_wait))).run(seeds)
 
 
 def main(argv=None) -> int:

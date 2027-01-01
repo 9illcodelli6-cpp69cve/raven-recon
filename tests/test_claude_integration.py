@@ -85,7 +85,7 @@ class SkillsTests(unittest.TestCase):
 
 
 class ShippedSkillsTests(unittest.TestCase):
-    EXPECTED = {"api-recon", "api-security", "browser-testing", "code-audit", "patch-diff",
+    EXPECTED = {"active-testing", "api-recon", "api-security", "browser-testing", "code-audit", "patch-diff",
                 "php-lfi-rce", "recon-breadth"}
 
     def test_shipped_skills_load_and_are_ravens_own(self):

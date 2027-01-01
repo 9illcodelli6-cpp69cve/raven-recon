@@ -30,6 +30,7 @@ class Param:
     choices: tuple = ()
     file: bool = False              # text content; the CLI reads it from a path
     binary: bool = False            # with file=True: the value is bytes
+    local: bool = False             # names a path on this machine: command line only
 
     def coerce(self, value):
         if value is None or value == "":
@@ -95,6 +96,7 @@ class Session:
     raw_send: Optional[Callable] = None          # scoped raw-socket sender (race / framing), if available
     dns: Any = None                              # raven.active.dns.Resolver, if available
     log: Callable[[str], None] = lambda text: None
+    partial: Optional[Callable[[], "ToolResult"]] = None   # what a tool has so far, read after StopScan
     _baselines: dict = field(default_factory=dict)
     _lock: Any = field(default_factory=threading.Lock)
 
@@ -103,6 +105,15 @@ class Session:
 
     def send(self, req: Req, **kw) -> Resp:
         return self.client.send(req, **kw)
+
+    def stopped_result(self, exc) -> "ToolResult":
+        """The result of a tool that was stopped: what it had collected, plus the reason."""
+        try:
+            result = self.partial() if self.partial else ToolResult()
+        except Exception:                # a half-built result must not hide the stop
+            result = ToolResult()
+        result.lines = [*result.lines, f"stopped: {exc}" + ("; partial results kept" if self.partial else "")]
+        return result
 
     def baseline(self, req: Req, samples: int = 2, reflected=()) -> Optional[Baseline]:
         """Learned (and cached) baseline for ``req``; None when the target does not answer."""

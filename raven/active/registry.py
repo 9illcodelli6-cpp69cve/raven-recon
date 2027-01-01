@@ -2,17 +2,23 @@
 from __future__ import annotations
 
 import importlib
+import threading
 
 from .model import Check
 
 CHECK_MODULES = (
+    "sqli", "nosqli", "ssti", "cmdi", "xss", "lfi", "xxe", "redirect", "ssrf", "injection_headers",
+    "cors_probe", "cache", "exposure", "access_bypass", "jwt_active", "state_writes", "framing", "websocket",
 )
 TOOL_MODULES = (
+    "apitest", "authz", "contract", "crawl", "discover", "fingerprint", "graphql", "history", "jsrecon",
+    "mobile", "oob_listen", "params", "race", "subs", "templates",
 )
 
 _CHECKS: dict = {}
 _ERRORS: dict = {}
 _LOADED = False
+_LOAD_LOCK = threading.RLock()
 
 
 def register(cls):
@@ -29,13 +35,14 @@ def register(cls):
 def load() -> dict:
     """All checks by id. A broken module is recorded in :func:`errors`, never fatal."""
     global _LOADED
-    if not _LOADED:
-        _LOADED = True
-        for name in CHECK_MODULES:
-            try:
-                importlib.import_module(f"raven.active.checks.{name}")
-            except Exception as exc:
-                _ERRORS[name] = f"{type(exc).__name__}: {exc}"
+    with _LOAD_LOCK:                     # two first callers must not see a partial list
+        if not _LOADED:
+            for name in CHECK_MODULES:
+                try:
+                    importlib.import_module(f"raven.active.checks.{name}")
+                except Exception as exc:
+                    _ERRORS[name] = f"{type(exc).__name__}: {exc}"
+            _LOADED = True
     return dict(_CHECKS)
 
 

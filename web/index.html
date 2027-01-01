@@ -1037,6 +1037,23 @@ svg    { display:block; flex-shrink:0 }
 th[aria-sort=ascending] .tk-th::after{content:' \25B2'}
 th[aria-sort=descending] .tk-th::after{content:' \25BC'}
 /* toolkit view: end */
+/* active view: start */
+#view-active :focus-visible,#navActive:focus-visible{outline:2px solid var(--orange);outline-offset:1px}
+#view-active textarea{display:block;max-width:760px;resize:vertical;margin-bottom:6px}
+.ac-row{display:flex;gap:16px;flex-wrap:wrap}
+.ac-row .pv-form-input{max-width:340px}
+.ac-set{border:1px solid var(--border);border-radius:8px;padding:10px 14px;margin:0 0 16px;max-width:760px}
+.ac-set legend{font-size:12px;color:var(--txt2);padding:0 6px}
+.ac-checks{max-height:230px;overflow:auto;margin-top:8px}
+.ac-check{display:flex;gap:8px;align-items:baseline;font-size:12px;padding:3px 0;color:var(--txt)}
+.ac-check small{color:var(--txt3);font-family:var(--f-mono)}
+.ac-find{border:1px solid var(--border);border-radius:8px;padding:12px 14px;margin:10px 0;max-width:960px;font-size:12px;word-break:break-word}
+.ac-find .tk-pre{max-height:220px;margin:6px 0}
+.ac-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ac-url{font-family:var(--f-mono);color:var(--txt2);margin:6px 0}
+#ac-log{max-height:180px;max-width:960px}
+#ac-out summary{cursor:pointer;color:var(--txt2);font-size:12px;margin:8px 0}
+/* active view: end */
 </style>
 </head>
 <body>
@@ -1197,6 +1214,12 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
         Toolkit
       </div>
       <!-- toolkit nav: end -->
+      <!-- active nav: start -->
+      <div class="nav-item" data-nav="active" id="navActive" role="button" tabindex="0" title="Test in-scope URLs with the active engine">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/></svg>
+        Active scan
+      </div>
+      <!-- active nav: end -->
 
       <div class="sb-section">Knowledge</div>
       <div class="nav-item" data-nav="knowledge">
@@ -1753,6 +1776,85 @@ th[aria-sort=descending] .tk-th::after{content:' \25BC'}
       </div>
     </div>
     <!-- toolkit view: end -->
+    <!-- active view: start -->
+    <div class="page-view" id="view-active">
+      <div class="pv-header">
+        <div><div class="pv-title">Active scan</div><div class="pv-sub">Sends requests to targets inside this workspace's scope. Test only what you are authorised to test.</div></div>
+        <button type="button" class="pv-btn ghost" id="ac-refresh">Refresh</button>
+      </div>
+      <div class="pv-body">
+        <div id="ac-notice" class="tk-note" role="status"></div>
+        <div class="pv-form-row">
+          <label class="pv-form-lbl" for="ac-mode">What to run</label>
+          <select id="ac-mode" class="pv-form-select"></select>
+          <div class="pv-form-hint" id="ac-help"></div>
+        </div>
+        <div id="ac-scan">
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ac-urls">URLs, one per line</label>
+            <textarea id="ac-urls" class="pv-form-input mono" rows="4" spellcheck="false"></textarea>
+            <div class="pv-form-hint">Keep the query parameters: they are what gets tested.</div>
+          </div>
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ac-import">Or import requests</label>
+            <textarea id="ac-import" class="pv-form-input mono" rows="3" spellcheck="false"></textarea>
+            <div class="ac-row">
+              <label class="pv-form-lbl" for="ac-format">Format</label>
+              <select id="ac-format" class="pv-form-select"></select>
+              <span id="ac-file"></span>
+            </div>
+            <div class="pv-form-hint">HAR, OpenAPI, Postman, Burp XML, a curl command or a URL list.</div>
+          </div>
+          <fieldset class="ac-set">
+            <legend>Checks</legend>
+            <label class="pv-form-lbl" for="ac-filter">Filter by name or tag</label>
+            <input id="ac-filter" type="search" class="pv-form-input" autocomplete="off"/>
+            <div class="ac-head">
+              <button type="button" class="pv-btn ghost" id="ac-all">Select shown</button>
+              <button type="button" class="pv-btn ghost" id="ac-none">Clear selection</button>
+              <span class="pv-form-hint" id="ac-count" role="status"></span>
+            </div>
+            <div class="ac-checks" id="ac-checks"></div>
+          </fieldset>
+        </div>
+        <div id="ac-params"></div>
+        <div class="ac-row">
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ac-session">Session header (optional)</label>
+            <input id="ac-session" type="password" class="pv-form-input mono" autocomplete="new-password" placeholder="Cookie: session=..."/>
+          </div>
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ac-second">Second test account (optional)</label>
+            <input id="ac-second" type="password" class="pv-form-input mono" autocomplete="new-password" placeholder="Cookie: session=..."/>
+          </div>
+        </div>
+        <div class="pv-form-hint">Sent to the target only. Never saved, and hidden in results. The second account is for access-control checks: use your own accounts.</div>
+        <fieldset class="ac-set">
+          <legend>Risk</legend>
+          <label class="ac-check"><input type="checkbox" id="ac-intrusive"/><span>Allow intrusive checks: short time delays and unusual requests. Some programs forbid them.</span></label>
+          <label class="ac-check"><input type="checkbox" id="ac-state"/><span>Allow checks that may create or change data on the target.</span></label>
+        </fieldset>
+        <div class="ac-row">
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ac-rate">Requests per second, per host</label>
+            <input id="ac-rate" type="number" class="pv-form-input" min="0.1" step="any"/>
+          </div>
+          <div class="pv-form-row">
+            <label class="pv-form-lbl" for="ac-budget">Most requests in total</label>
+            <input id="ac-budget" type="number" class="pv-form-input" min="1" step="1"/>
+          </div>
+        </div>
+        <div class="pv-actions">
+          <button type="button" class="pv-btn primary" id="ac-start">Start</button>
+          <button type="button" class="pv-btn danger" id="ac-cancel" disabled>Cancel</button>
+        </div>
+        <div id="ac-msg" class="tk-err" role="alert"></div>
+        <div id="ac-status" role="status"></div>
+        <pre id="ac-log" class="tk-pre" tabindex="0" aria-label="Progress" hidden></pre>
+        <div id="ac-out"></div>
+      </div>
+    </div>
+    <!-- active view: end -->
 
 <!-- RIGHT PANEL -->
     <div class="right-panel">
@@ -3230,6 +3332,219 @@ $('tk-refresh').addEventListener('click',load);
 $('tk-search').addEventListener('input',list);
 })();
 /* toolkit view: end */
+/* active view: start */
+/* Active scan page. Findings quote the target, so everything reaches the DOM only through
+   textContent / value, never as markup. Requests go through _RAV only. */
+(function(){
+var CUT=4000,MAX_FILE=3000000,TONE={__proto__:null,critical:'red',high:'red',medium:'amber',low:'blue',confirmed:'green',firm:'amber'};
+var cat={checks:[],tools:[]},sel={__proto__:null},inputs=[],job=null,uid=0;
+function $(id){return document.getElementById(id);}
+function el(tag,cls,text){var e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=String(text);return e;}
+function clear(n){n.textContent='';return n;}
+function btn(text,fn){var b=el('button','pv-btn ghost',text);b.type='button';b.addEventListener('click',fn);return b;}
+function cut(v){v=v==null?'':String(v);return v.length>CUT?v.slice(0,CUT)+'… ['+(v.length-CUT)+' more characters]':v;}
+function list(v){return Array.isArray(v)?v:[];}
+function say(text){$('ac-msg').textContent=text||'';}
+function tool(){var m=$('ac-mode').value;return cat.tools.filter(function(t){return t.name===m;})[0];}
+
+function load(){
+  _RAV.get('/api/v7/active/catalog').then(function(d){
+    if(!d||d.error||!Array.isArray(d.checks)){$('ac-notice').textContent='Could not load the checks: '+cut(d&&d.error||'no answer');return;}
+    var mode=$('ac-mode'),was=mode.value,fmt=$('ac-format'),lim=d.limits||{},bad=Object.keys(d.errors||{});
+    cat=d;cat.tools=list(d.tools);
+    clear(mode);mode.appendChild(el('option','','Scan URLs with checks')).value='';
+    cat.tools.forEach(function(t){mode.appendChild(el('option','','Tool: '+t.name+' - '+t.help)).value=t.name;});
+    mode.value=was;if(!tool())mode.value='';
+    if(!fmt.children.length)list(d.formats).forEach(function(f){fmt.appendChild(el('option','',f==='auto'?'detect':f)).value=f;});
+    $('ac-rate').max=lim.max_rate;$('ac-budget').max=lim.max_budget;
+    if(!$('ac-rate').value)$('ac-rate').value=lim.max_rate;
+    if(!$('ac-budget').value)$('ac-budget').value=lim.default_budget;
+    $('ac-notice').textContent='In scope: '+cut(list(d.scope).join(', '))+'. Requests left in this workspace: '+lim.budget_left+'.'+
+      (bad.length?' Not loaded: '+cut(bad.join(', ')):'');
+    checks();if(mode.value!==was)pick();
+  },function(){$('ac-notice').textContent='Could not load the checks.';});
+}
+function shown(){
+  var q=$('ac-filter').value.trim().toLowerCase();
+  return cat.checks.filter(function(c){return!q||[c.id,c.title].concat(list(c.tags)).join(' ').toLowerCase().indexOf(q)>=0;});
+}
+function allowed(c){return c.risk==='safe'||(c.risk==='intrusive'?$('ac-intrusive'):$('ac-state')).checked;}
+function picked(){return cat.checks.filter(function(c){return sel[c.id]&&allowed(c);}).map(function(c){return c.id;});}
+function count(){var n=picked().length;$('ac-count').textContent=n?n+' selected':'None selected: every allowed check runs';}
+function checks(){
+  var box=clear($('ac-checks')),rows=shown();
+  rows.forEach(function(c){
+    var lab=el('label','ac-check'),inp=el('input'),ok=allowed(c);
+    inp.type='checkbox';inp.checked=!!sel[c.id]&&ok;inp.disabled=!ok;
+    inp.addEventListener('change',function(){sel[c.id]=inp.checked;count();});
+    lab.appendChild(inp);lab.appendChild(el('span','',c.title));
+    lab.appendChild(el('small','',c.id+(c.risk==='safe'?'':' · '+c.risk)+(c.needs_oob?' · needs an out-of-band server (command line)':'')));
+    box.appendChild(lab);});
+  if(!rows.length)box.appendChild(el('div','pv-form-hint','No check matches'));
+  count();
+}
+
+/* Reads a file in the browser; its content is sent with the form, not stored. */
+function fileBtn(name,binary,put){
+  var wrap=el('span'),fi=el('input');
+  fi.type='file';fi.hidden=true;fi.setAttribute('aria-label','File for '+name);
+  fi.addEventListener('change',function(){
+    var f=fi.files&&fi.files[0],r=new FileReader();fi.value='';
+    if(!f)return;
+    if(f.size>MAX_FILE){say('That file is too large for this page. Use the command line.');return;}
+    r.addEventListener('load',function(){var v=String(r.result);put(binary?v.slice(v.indexOf(',')+1):v,f.name);});
+    r.addEventListener('error',function(){say('Could not read that file.');});
+    if(binary)r.readAsDataURL(f);else r.readAsText(f);});
+  wrap.appendChild(btn('Load file',function(){fi.click();}));wrap.appendChild(fi);return wrap;
+}
+function field(p){
+  var k=p.kind,id='ac-p'+(++uid),row=el('div','pv-form-row'),lab=el('label','pv-form-lbl',p.name),inp,note;
+  lab.htmlFor=id;if(p.required)lab.appendChild(el('span','tk-req',' * required'));
+  if(k==='bool'){inp=el('input');inp.type='checkbox';inp.checked=p['default']===true;}
+  else if(k==='choice'){inp=el('select','pv-form-select');list(p.choices).forEach(function(c){inp.appendChild(el('option','',c)).value=c;});}
+  else if(!p.binary&&(k==='text'||k==='list')){inp=el('textarea','pv-form-input mono');inp.rows=4;inp.spellcheck=false;if(k==='list')inp.placeholder='One per line';}
+  else{inp=el('input','pv-form-input');inp.type=k==='int'||k==='float'?'number':'text';if(k==='float')inp.step='any';}
+  if(k!=='bool'&&p['default']!=null)inp.value=Array.isArray(p['default'])?p['default'].join('\n'):String(p['default']);
+  inp.id=id;inp.acP=p;
+  row.appendChild(lab);row.appendChild(inp);
+  if(p.binary){inp.readOnly=true;inp.placeholder='No file loaded';}
+  if(p.file)row.appendChild(fileBtn(p.name,p.binary,function(v,name){if(p.binary){inp.acData=v;inp.value=name;}else inp.value=v;}));
+  if(p.help){note=el('div','pv-form-hint',p.help);note.id=id+'h';inp.setAttribute('aria-describedby',note.id);row.appendChild(note);}
+  inputs.push(inp);return row;
+}
+function pick(){
+  var t=tool(),box=clear($('ac-params'));
+  inputs=[];say('');$('ac-scan').hidden=!!t;$('ac-help').textContent=t?t.description:'';
+  if(t)list(t.params).forEach(function(p){box.appendChild(field(p));});
+}
+function lines(id){return $(id).value.split(/\r?\n/).map(function(s){return s.trim();}).filter(Boolean);}
+function header(id,what){
+  var v=$(id).value.trim(),i=v.indexOf(':'),h={};
+  if(!v)return null;
+  if(i<1)throw[$(id),what+' must look like "Name: value"'];
+  h[v.slice(0,i).trim()]=v.slice(i+1).trim();return h;
+}
+function number(inp,what,whole){
+  var v=Number(inp.value);
+  if(!inp.value.trim()||!isFinite(v)||(whole&&v%1))throw[inp,what+' must be a '+(whole?'whole ':'')+'number'];
+  return v;
+}
+/* Returns the request body, or throws [input, message]. */
+function body(t){
+  var b={allow:[]},h,ids,raw={};
+  if(t){inputs.forEach(function(inp){
+      var p=inp.acP,k=p.kind,v=p.binary?inp.acData||'':inp.value;
+      if(k==='bool'){raw[p.name]=inp.checked;return;}
+      if(!v.trim()){if(p.required)throw[inp,p.name+' is required'];return;}
+      raw[p.name]=k==='int'||k==='float'?number(inp,p.name,k==='int'):k==='list'?v.split(/\r?\n/):v;});
+    b.tool=t.name;b.params=raw;
+  }else{
+    b.urls=lines('ac-urls');ids=picked();
+    if(ids.length)b.checks=ids;
+    if($('ac-import').value.trim()){b.import_text=$('ac-import').value;b.import_format=$('ac-format').value;}
+    if(!b.urls.length&&!b.import_text)throw[$('ac-urls'),'Enter at least one URL or import requests'];
+  }
+  if((h=header('ac-session','The session header')))b.headers=h;
+  if((h=header('ac-second','The second account')))b.identities={second:h};
+  b.rate=number($('ac-rate'),'The rate');b.budget=number($('ac-budget'),'The budget',true);
+  if($('ac-intrusive').checked){b.allow.push('intrusive');b.confirm_intrusive=true;}
+  if($('ac-state').checked){b.allow.push('state_changing');b.confirm_state_changing=true;}
+  return b;
+}
+function busy(on){$('ac-start').disabled=on;$('ac-cancel').disabled=!on;}
+function start(){
+  var t=tool(),b;
+  say('');
+  try{b=body(t);}catch(e){if(!Array.isArray(e))throw e;say(e[1]);e[0].focus();return;}
+  if(b.allow.length&&!confirm('You allowed checks that '+
+    (b.confirm_state_changing?'may create or change data on the target':'send unusual or slow requests')+
+    '. Go on only if the program permits this and you accept the effects.'))return;
+  busy(true);clear($('ac-out'));$('ac-log').hidden=true;$('ac-status').textContent='Starting…';
+  _RAV.post(t?'/api/v7/active/tool':'/api/v7/active/scan',b).then(function(d){
+    if(!d||!d.job_id){busy(false);$('ac-status').textContent='';say(cut(d&&d.error||'The local API gave no valid answer'));return;}
+    job=d.job_id;poll(job);
+  },function(){busy(false);$('ac-status').textContent='';say('Could not reach the local API.');});
+}
+function cancel(){
+  if(!job)return;
+  $('ac-cancel').disabled=true;
+  _RAV.post('/api/jobs/'+encodeURIComponent(job)+'/cancel',{}).then(function(d){if(!d||d.ok!==true)say('The job could not be cancelled. It may have ended already.');},
+    function(){$('ac-cancel').disabled=false;say('Could not reach the local API.');});
+}
+function poll(id){
+  function again(){setTimeout(function(){poll(id);},1500);}
+  _RAV.get('/api/v7/active/jobs/'+encodeURIComponent(id)).then(function(d){
+    var log=$('ac-log'),text;
+    if(!d||!d.state){busy(false);job=null;say(cut(d&&d.error||'The job is gone'));return;}
+    text=d.state+' · '+d.requests+(d.budget?' of at most '+d.budget:'')+' requests';
+    if($('ac-status').textContent!==text)$('ac-status').textContent=text;
+    log.hidden=false;log.textContent=list(d.progress).join('\n');log.scrollTop=log.scrollHeight;
+    if(['DONE','CANCELLED','FAILED'].indexOf(d.state)<0){again();return;}
+    busy(false);job=null;
+    if(d.error)say(cut(d.error));else if(d.warning)say(cut(d.warning));
+    show(d);
+  },function(){$('ac-status').textContent='Lost contact with the local API, trying again…';again();});
+}
+
+function copyBtn(text){
+  var b=btn('Copy',function(){
+    function note(t){b.textContent=t;setTimeout(function(){b.textContent='Copy';},1500);}
+    function old(){
+      var ta=el('textarea','',text);document.body.appendChild(ta);ta.select();
+      try{note(document.execCommand('copy')?'Copied':'Copy failed');}catch(x){note('Copy failed');}
+      document.body.removeChild(ta);}
+    if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(text).then(function(){note('Copied');},old);else old();});
+  b.setAttribute('aria-label','Copy the command');return b;
+}
+function badge(v){return el('span','pv-badge '+(TONE[v]||'gray'),v);}
+function more(title,text){var d=el('details');d.appendChild(el('summary','',title));d.appendChild(el('pre','tk-pre',text));return d;}
+function finding(f){
+  var box=el('div','ac-find'),head=el('div','ac-head'),cmd=list(f.reproduce).join('\n');
+  head.appendChild(badge(f.severity));head.appendChild(badge(f.confidence));head.appendChild(el('strong','',cut(f.title)));
+  box.appendChild(head);
+  box.appendChild(el('div','ac-url',cut((f.method||'')+' '+f.url+(f.param?'  ['+f.point+' '+f.param+']':''))));
+  box.appendChild(el('div','','Evidence: '+cut(f.evidence)));
+  if(f.description)box.appendChild(el('div','pv-form-hint',cut(f.description)));
+  if(cmd){box.appendChild(el('pre','tk-pre',cut(cmd)));box.appendChild(copyBtn(cmd));}
+  if(f.remediation)box.appendChild(el('div','pv-form-hint','Fix: '+cut(f.remediation)));
+  box.appendChild(el('div','pv-form-hint',[f.check_id,f.cwe,f.saved_id?'saved as a candidate':''].filter(Boolean).join(' · ')));
+  return box;
+}
+function show(d){
+  var out=clear($('ac-out')),r=d.result,fs,gaps,data;
+  if(!r)return;
+  fs=list(r.findings);gaps=list(r.skipped).concat(list(r.errors));
+  out.appendChild(el('strong','','Findings: '+fs.length));
+  out.appendChild(el('div','pv-form-hint',fs.length?'Candidates. Confirm each one by hand before you report it.':'These checks found nothing at these targets. That is not proof that nothing is there.'));
+  if(r.stats&&r.stats.stopped)out.appendChild(el('div','tk-note','Stopped early: '+cut(r.stats.stopped)));
+  fs.forEach(function(f){out.appendChild(finding(f));});
+  if(list(r.lines).length)out.appendChild(el('pre','tk-pre',r.lines.join('\n')));
+  if(gaps.length)out.appendChild(more('Not tested ('+gaps.length+')',gaps.join('\n')));
+  if(list(r.signals).length)out.appendChild(more('Passive review signals ('+r.signals.length+')',
+    r.signals.map(function(s){return s.severity+'  '+s.title+'  '+s.url;}).join('\n')));
+  if(r.data!=null){data=JSON.stringify(r.data,null,2);out.appendChild(more('Full data',data.length>200000?data.slice(0,200000)+'…':data));}
+  out.appendChild(btn('Download JSON',function(){
+    var url=URL.createObjectURL(new Blob([JSON.stringify(d,null,2)],{type:'application/json'})),a=el('a');
+    a.href=url;a.download='active-'+String(d.job_id).replace(/[^\w-]+/g,'')+'.json';
+    document.body.appendChild(a);a.click();document.body.removeChild(a);
+    setTimeout(function(){URL.revokeObjectURL(url);},1000);}));
+}
+
+var nav=$('navActive');
+nav.addEventListener('click',load);
+nav.addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();nav.click();}});
+$('ac-refresh').addEventListener('click',load);
+$('ac-mode').addEventListener('change',pick);
+$('ac-filter').addEventListener('input',checks);
+$('ac-intrusive').addEventListener('change',checks);
+$('ac-state').addEventListener('change',checks);
+$('ac-all').addEventListener('click',function(){shown().forEach(function(c){if(allowed(c))sel[c.id]=true;});checks();});
+$('ac-none').addEventListener('click',function(){sel={__proto__:null};checks();});
+$('ac-start').addEventListener('click',start);
+$('ac-cancel').addEventListener('click',cancel);
+$('ac-file').appendChild(fileBtn('the import',false,function(v){$('ac-import').value=v;}));
+})();
+/* active view: end */
 
 /* Inline handlers (onclick="fn()") resolve their names on `window`, but every
    function above is local to this strict-mode closure. Without this export each

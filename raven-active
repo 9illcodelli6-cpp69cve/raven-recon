@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# RAVEN's active testing engine in the terminal (raven-active --help). See docs/ACTIVE_ENGINE.md.
+HERE="$(cd -- "$(dirname -- "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
+PY="$HERE/.venv/bin/python"
+[[ -x "$PY" ]] || PY="$(command -v python3)"
+exec "$PY" -m raven.active "$@"

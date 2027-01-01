@@ -75,6 +75,7 @@ runpy.run_path(r"$Root\launch.py", run_name="__main__")
 "@echo off`r`nstart `"`" `"$VPyw`" `"$Launcher`" %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-recon.cmd")
 "@echo off`r`n`"$VPy`" `"$Launcher`" --browser %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-recon-web.cmd")
 "@echo off`r`nset RAVEN_DATA_DIR=$Home_`r`nset PYTHONPATH=$Root`r`n`"$VPy`" -m raven.sec_ai.cli %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-sec.cmd")
+"@echo off`r`nset PYTHONPATH=$Root`r`n`"$VPy`" -m raven.active %*" | Set-Content -Encoding ASCII (Join-Path $Bin "raven-active.cmd")
 
 # 4) Start Menu shortcut
 $ws  = New-Object -ComObject WScript.Shell
@@ -97,6 +98,7 @@ Write-Host "RAVEN Recon is installed. Open a NEW terminal, then:"
 Write-Host "  raven-recon        desktop app (also: Start Menu -> RAVEN Recon)"
 Write-Host "  raven-recon-web    local web UI in your browser"
 Write-Host "  raven-sec          AI assistant in the terminal"
+Write-Host "  raven-active       active testing engine in the terminal"
 Write-Host ""
 Write-Host "Data folder: $Home_"
 Write-Host "Use it only on targets you are authorised to test - see RESPONSIBLE_USE.md."

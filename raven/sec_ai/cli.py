@@ -102,6 +102,7 @@ def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_b
                 continue
             headers[k] = v
         headers.setdefault("User-Agent", "RAVEN-Sec-cli/1.0 (authorized testing)")
+        headers["Connection"] = "close"          # one connection per request, so the server need not wait for more
         body = req.get("body") or None
         conn_cls = _PinnedHTTPS if u.scheme == "https" else _PinnedHTTP
         conn = conn_cls(u.hostname, str(ips[0]), port, timeout)
@@ -112,6 +113,7 @@ def make_sender(scope, allow_private: bool = False, timeout: float = 15.0, max_b
             r = conn.getresponse()
             data = r.read(max_body)
             return {"ok": True, "status": r.status, "reason": r.reason, "headers": dict(r.getheaders()),
+                    "header_pairs": r.getheaders(), "raw": data,
                     "body": data.decode("utf-8", "replace"), "bytes": len(data),
                     "elapsed_ms": int((time.time() - t) * 1000)}
         except (OSError, http.client.HTTPException) as exc:

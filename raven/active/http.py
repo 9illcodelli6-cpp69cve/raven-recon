@@ -108,6 +108,13 @@ class Resp:
     error: str = ""
     blocked: bool = False
     truncated: bool = False
+    header_pairs: tuple = ()        # as received, duplicates kept (Set-Cookie)
+    raw: bytes = b""                # body bytes when the sender provides them
+
+    def header_all(self, name: str) -> list:
+        """Every value of a header that can repeat."""
+        low = name.lower()
+        return [v for k, v in self.header_pairs if k.lower() == low] or [v for v in [self.header(low)] if v]
 
     def header(self, name: str, default: str = "") -> str:
         return self.headers.get(name.lower(), default)
@@ -142,7 +149,8 @@ class Resp:
                    headers={str(k).lower(): str(v) for k, v in (r.get("headers") or {}).items()},
                    body=str(r.get("body") or ""), elapsed_ms=int(r.get("elapsed_ms") or 0),
                    error=str(r.get("error") or ""), blocked=bool(r.get("blocked")),
-                   truncated=bool(r.get("truncated")))
+                   truncated=bool(r.get("truncated")), raw=r.get("raw") or b"",
+                   header_pairs=tuple((str(k), str(v)) for k, v in r.get("header_pairs") or ()))
 
 
 Observer = Callable[[Req, Resp], None]
@@ -177,7 +185,8 @@ class Client:
     def remaining(self) -> int:
         return max(0, self.max_requests - self.sent)
 
-    def _admit(self, host: str) -> None:
+    def admit(self, host: str) -> None:
+        """Count one request and wait for its slot. Raises ``StopScan``."""
         with self._lock:
             if self.stop.is_set():
                 raise StopScan("stopped")
@@ -191,7 +200,7 @@ class Client:
         if delay > 0 and self.stop.wait(delay):
             raise StopScan("stopped")
 
-    def _back_off(self, host: str, resp: Resp) -> None:
+    def back_off(self, host: str, resp: Resp) -> None:
         if resp.status not in (429, 503):
             return
         raw = resp.header("retry-after")
@@ -211,7 +220,7 @@ class Client:
         if not self.allows(req.url):
             return Resp(blocked=True, error="outside the engagement scope")
         host = (urlsplit(req.url).hostname or "").lower()
-        self._admit(host)
+        self.admit(host)
         headers = {}
         for k, v in (self.headers if identity else ()):
             headers[k.lower()] = (k, v)
@@ -223,7 +232,7 @@ class Client:
             raise StopScan(resp.error)
         if not resp.ok:
             self.errors += 1
-        self._back_off(host, resp)
+        self.back_off(host, resp)
         for observe in list(self.observers):
             try:
                 observe(req, resp)

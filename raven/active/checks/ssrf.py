@@ -1,0 +1,237 @@
+"""Server-side request forgery: does the server fetch a URL we name?
+
+``ssrf.oob`` gives every URL- or host-taking point an address on the operator's out-of-band server;
+an interaction with that address confirms the finding at the end of the scan. ``ssrf.oob_headers``
+does the same for request headers that proxies, analytics and link checkers are known to fetch or
+resolve, all in one request per endpoint.
+
+``ssrf.inband`` needs no extra server. Two kinds of evidence:
+
+* *content*: the point is set to the target's own ``robots.txt`` or home page, and text that only
+  that resource has shows up in the answer, but not for a random path that does not exist;
+* *error*: a random ``.invalid`` host (RFC 2606, never resolves) produces a resolver or connection
+  error of an HTTP library, and the target's own URL does not.
+
+Only the operator's server, the target's own origin and ``.invalid`` are ever named. Internal
+addresses and cloud metadata services are deliberately not probed: what the server can reach is
+impact, and testing that is the operator's decision under the programme's rules.
+
+Requests per point (only points that look like a URL or host by name or value): oob 2, inband at
+most 6, plus 2 per origin to learn the reference content. oob_headers: 1 per request.
+"""
+from __future__ import annotations
+
+import html
+import re
+from urllib.parse import urlsplit
+
+from ...analyzers.ssrf_surface import URL_NAME_KEYWORDS
+from ..http import Req
+from ..model import Check, CheckInfo
+from ..registry import register
+from .redirect import cache_busted, name_words, token
+
+_REMEDIATION = ("Fetch only from an allowlist of hosts; resolve the name once, refuse private, loopback and link-local "
+                "addresses, connect to the checked address, and do not follow redirects without checking again.")
+_REFERENCES = (
+    "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html",
+    "https://portswigger.net/web-security/ssrf")
+
+_HOST_WORDS = {"host", "hostname", "domain", "server", "upstream"}
+_URL_VALUE = re.compile(r"(?:https?:)?//[^\s/]", re.I)
+_HOST_VALUE = re.compile(r"(?=[^\s]{0,80}[a-z])[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,6}(?::\d{1,5})?", re.I)
+
+# Texts of resolvers and HTTP libraries, not words a form validator would use.
+_ERRORS = (
+    ("name resolution", re.compile(
+        r"getaddrinfo|ENOTFOUND|could ?n[o']t resolve (?:host|proxy|')|could not resolve|name or service not known|"
+        r"nodename nor servname|temporary failure in name resolution|no address associated with hostname|"
+        r"UnknownHostException|no such host|remote name could not be resolved|failed to resolve|"
+        r"name does not resolve|NXDOMAIN", re.I)),
+    ("connection", re.compile(
+        r"ECONNREFUSED|ECONNRESET|EHOSTUNREACH|connection refused|no route to host|failed to open stream|"
+        r"max retries exceeded with url|failed to connect to|unable to connect to the remote server", re.I)),
+)
+
+
+def takes_url(point) -> str:
+    """``"url"``, ``"host"`` or ``""``: what the point seems to expect."""
+    if point.kind == "header":
+        return ""
+    if _URL_VALUE.match(point.value):
+        return "url"
+    words = name_words(point.name)
+    if words & _HOST_WORDS and "/" not in point.value:
+        return "host"
+    return "url" if words & URL_NAME_KEYWORDS else ""
+
+
+def fetch_error(body: str) -> tuple:
+    """``(family, text)`` of the first library error in ``body``, else ``()``."""
+    for family, pattern in _ERRORS:
+        m = pattern.search(body)
+        if m:
+            return family, m[0]
+    return ()
+
+
+def _plain(body: str) -> str:
+    """Undo the encodings a fetched page usually gets when it is embedded in HTML or JSON."""
+    return " ".join(html.unescape(body.replace("\\/", "/")).split())
+
+
+def distinctive(body: str, robots: bool) -> list:
+    """Strings that identify a resource: robots.txt rules, or the title and longer texts of a page."""
+    body = body[:200_000]
+    if robots:
+        found = [ln for ln in body.splitlines() if re.match(r"\s{0,4}(?:dis)?allow\s{0,4}:|\s{0,4}(?:sitemap|#)", ln, re.I)]
+        found = [ln for ln in found if len(ln.strip()) >= 14]
+    else:
+        found = re.findall(r"<title[^>]{0,100}>([^<]{8,200})<", body, re.I) + re.findall(r">([^<>{}]{24,200})<", body)
+    texts = dict.fromkeys(_plain(t) for t in found)
+    return [t for t in texts if len(t) >= 8][:12]
+
+
+@register
+class SsrfInband(Check):
+    info = CheckInfo(
+        "ssrf.inband", "Server-side request forgery", severity="high", cwe="CWE-918", tags=("ssrf", "injection"),
+        model="SSRFmap, Burp", remediation=_REMEDIATION, references=_REFERENCES)
+
+    def run_point(self, ctx, point, baseline):
+        kind = takes_url(point)
+        if not kind:
+            return
+        u = urlsplit(point.request.url)
+        origin = f"{u.scheme}://{u.netloc}/"
+
+        def own(path):
+            # The server usually completes a host ("http://" + host + "/status"); the open query swallows the rest.
+            return point.build((u.netloc + "/" if kind == "host" else origin) + f"{path}?{token()}=")
+
+        def dead():
+            return point.build(("" if kind == "host" else "http://") + f"{token()}.invalid" + ("" if kind == "host" else "/"))
+
+        bad_req = dead()
+        bad = ctx.send(bad_req)
+        error = fetch_error(bad.body) if bad.ok else ()
+        if error and fetch_error(baseline.body):
+            error = ()
+        seen = _plain(baseline.body) + " " + _plain(bad.body)
+        controls = []
+
+        content = None
+        for path in ("robots.txt", ""):
+            needles = [n for n in self._reference(ctx, origin, path) if n not in seen]
+            if not needles and (path or controls or not error):
+                continue                 # nothing to recognise, and the error has its control (or there is none)
+            req = own(path)
+            resp = ctx.send(req)
+            controls.append(resp)
+            text = _plain(resp.body)
+            needle = next((n for n in needles if n in text), "")
+            if needle:
+                content = (path, needle, req, resp)
+                break
+
+        # The error must depend on the host: our own URL has to get past that stage.
+        if error:
+            own_error = [fetch_error(r.body) for r in controls if r.ok]
+            if not own_error or any(e and e[0] == error[0] for e in own_error):
+                error = ()
+        if error:
+            again = ctx.send(dead())
+            second = fetch_error(again.body) if again.ok else ()
+            error = error if second and second[0] == error[0] else ()
+
+        if content:
+            path, needle, req, resp = content
+            control = own(token())
+            missing = ctx.send(control)
+            if missing.ok and needle not in _plain(missing.body) and needle in _plain(ctx.send(own(path)).body):
+                proof = (f"Set to the site's own {'/' + path}, the response contains that resource's text {needle[:100]!r}; "
+                         "a random path and the original request do not. Repeated.")
+                proof += (f" A nonexistent host gives {error[1]!r}, so other hosts are not refused." if error else
+                          " Whether hosts other than the site itself are accepted is not established.")
+                yield self.finding(url=point.request.url, point=point, request=req, response=resp, steps=[control],
+                                   severity="high" if error else "medium", confidence="confirmed", evidence=proof,
+                                   title="Server-side request forgery (response returned)",
+                                   detail={"proof": "content", "resource": "/" + path, "any_host": bool(error)})
+                return
+        if error:
+            yield self.finding(
+                url=point.request.url, point=point, request=bad_req, response=bad, steps=[own("")],
+                severity="medium", confidence="confirmed", title="Server connects to a host taken from the request",
+                evidence=f"A random .invalid host gives the {error[0]} error {error[1]!r}; the site's own URL does not. "
+                         "Repeated with a second host.",
+                detail={"proof": "error", "family": error[0]})
+
+    @staticmethod
+    def _reference(ctx, origin, path) -> list:
+        base = ctx.baseline(Req(origin + path), samples=1)       # cached for the session
+        if base is None or base.status != 200 or (path and base.samples[0].is_html):
+            return []
+        return distinctive(base.samples[0].body, robots=bool(path))
+
+
+@register
+class SsrfOob(Check):
+    info = CheckInfo(
+        "ssrf.oob", "Server-side request forgery (out-of-band)", severity="high", cwe="CWE-918", needs_oob=True,
+        tags=("ssrf", "injection", "oob"), model="Burp Collaborator, nuclei", remediation=_REMEDIATION,
+        references=_REFERENCES)
+
+    def run_point(self, ctx, point, baseline):
+        kind = takes_url(point)
+        if not kind:
+            return ()
+        site = urlsplit(point.request.url).hostname
+        # The second form passes checks that only look for the site's name at the start of the URL.
+        forms = (lambda h: h.host, lambda h: h.url) if kind == "host" else (
+            lambda h: h.url, lambda h: f"http://{site}@{h.host}/")
+        for form in forms:
+            handle = ctx.oob.new()
+            if handle is None:
+                return ()
+            req = point.build(form(handle))
+            handle.finding = self.finding(
+                url=point.request.url, point=point, request=req, confidence="tentative",
+                evidence=f"The server contacted {handle.host}, a name sent only in {point.label()}. An HTTP interaction "
+                         "proves a fetch; DNS alone proves that the name was resolved.")
+            handle.label = f"{self.info.id} {point.label()}"
+            ctx.send(req)
+        return ()
+
+
+FETCHED_HEADERS = (
+    ("Referer", "{url}"), ("X-Wap-Profile", "{url}wap.xml"), ("X-Forwarded-Host", "{host}"), ("X-Forwarded-For", "{host}"),
+    ("True-Client-IP", "{host}"), ("X-Client-IP", "{host}"), ("Forwarded", "for={host};host={host}"), ("From", "root@{host}"),
+)
+
+
+@register
+class SsrfOobHeaders(Check):
+    info = CheckInfo(
+        "ssrf.oob_headers", "Server contacts a host named in a request header", scope="request", severity="medium",
+        cwe="CWE-918", needs_oob=True, tags=("ssrf", "oob"), model="Collaborator Everywhere",
+        remediation="Do not resolve or fetch addresses taken from request headers; accept forwarding headers only "
+                    "from your own proxies.",
+        references=_REFERENCES)
+
+    def run_request(self, ctx, req, baseline):
+        if req.method not in ("GET", "HEAD"):
+            return ()
+        probe, handles = cache_busted(req), []
+        for name, form in FETCHED_HEADERS:
+            handle = ctx.oob.new(label=f"{self.info.id} {name}")
+            if handle is None:
+                return ()
+            probe = probe.with_header(name, form.format(url=handle.url, host=handle.host))
+            handles.append((name, handle))
+        for name, handle in handles:
+            handle.finding = self.finding(
+                url=req.url, param=name, point_kind="header", request=probe, confidence="tentative",
+                evidence=f"The server side contacted {handle.host}, a name sent only in the {name} header. DNS alone can "
+                         "come from log analysis; an HTTP request means the address was fetched.")
+        ctx.send(probe)
+        return ()

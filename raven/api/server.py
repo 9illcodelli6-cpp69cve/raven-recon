@@ -1734,7 +1734,10 @@ def _claude_ctx() -> dict:
         svc = _canonical_svc()
         return svc.create_candidate_agent_finding(title, url, severity, description, evidence) if svc else None
 
-    return {"scope_dict": scope_info, "scope_url": scope_url, "scope_host": scope_host, "send": send,
+    from ..active import app as active
+    return {"active_catalog": active.list_catalog, "active_plan": active.plan_agent_scan,
+            "active_scan": active.submit_agent_scan, "active_result": active.get_job,
+            "scope_dict": scope_info, "scope_url": scope_url, "scope_host": scope_host, "send": send,
             "collect": collect, "job": SCHEDULER.get, "assets": lambda: store().assets(),
             "urls": lambda: store().urls(), "traffic": traffic, "findings": findings,
             "record_finding": record_finding}
@@ -2072,6 +2075,46 @@ def api_toolkit_run(payload: dict) -> tuple:
     return handle_toolkit_run(payload, scope=scope, actor="local")
 
 
+# ── Active engine (raven.active) ───────────────────────────────────────────────
+# Thin pass-throughs to active/app.py. Jobs run on the one SCHEDULER and send through
+# do_send; scope comes from the workspace and is not a request field.
+def _active_call(fn, *args) -> tuple:
+    from .scheduler import QueueFull
+    try:
+        return fn(*args), 200
+    except SchedulerStopped:
+        return {"error": "Emergency Stop is engaged: clear it before you start a scan"}, 409
+    except QueueFull:
+        return {"error": "the job queue is full"}, 503
+    except ValueError as exc:
+        return {"error": str(exc)}, 400
+
+
+def api_active_catalog() -> tuple:
+    """GET /api/v7/active/catalog — checks, tools with their parameters, limits."""
+    from ..active import app
+    return _active_call(app.list_catalog)
+
+
+def api_active_scan(payload: dict) -> tuple:
+    """POST /api/v7/active/scan — queue a scan; poll the returned job_id."""
+    from ..active import app
+    return _active_call(app.submit_scan, payload)
+
+
+def api_active_tool(payload: dict) -> tuple:
+    """POST /api/v7/active/tool — queue one tool: {"tool": name, "params": {...}, ...}."""
+    from ..active import app
+    return _active_call(app.submit_tool, payload.get("tool"), {k: v for k, v in payload.items() if k != "tool"})
+
+
+def api_active_job(job_id: str) -> tuple:
+    """GET /api/v7/active/jobs/<id> — state, progress and, once finished, the result."""
+    from ..active import app
+    job = app.get_job(job_id)
+    return (job, 200) if job else ({"error": "not found"}, 404)
+
+
 # ── Live Agent / Program routes (Wave-P5, P5-LIVE-RUNTIME) ──────────────────────
 # APPEND-ONLY: new builders + append-only route arms (do_GET/do_POST). They drive the
 # live ``RUNTIME.agent`` / ``RUNTIME.program`` — the ONE AgentExecutor/ProgramAgent
@@ -2237,6 +2280,7 @@ def api_program_run(payload: dict) -> tuple:
 _RE_AGENT_RUN = re.compile(r"^/api/v7/agent/run/([^/]+)$")
 _RE_TASK_CANCEL = re.compile(r"^/api/v7/tasks/([A-Za-z0-9_\-]{1,128})/cancel$")
 _RE_AGENT_ACTION = re.compile(r"^/api/v7/agent/run/([^/]+)/(approve|deny|cancel)$")
+_RE_ACTIVE_JOB = re.compile(r"^/api/v7/active/jobs/([a-f0-9]{6,32})$")
 _RE_RS_AGENT = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})$")
 _RE_RS_AGENT_ACTION = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})/(approve|deny|cancel)$")
 _RE_RS_AGENT_FILE = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})/file$")
@@ -3970,6 +4014,13 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import parse_qs as _pqs
             data, code = api_toolkit_operations(_pqs(urlsplit(self.path).query))
             return self._send_json(data, code)
+        if path == "/api/v7/active/catalog":
+            data, code = api_active_catalog()
+            return self._send_json(data, code)
+        _m_active = _RE_ACTIVE_JOB.fullmatch(path)
+        if _m_active:
+            data, code = api_active_job(_m_active.group(1))
+            return self._send_json(data, code)
         if path.startswith("/api/v7/tasks/") and path.endswith("/cancel"):
             # H05: cancelling changes state, so GET/HEAD never do it. Use POST
             # (token + Origin checked like every other state change).
@@ -4154,6 +4205,13 @@ class Handler(BaseHTTPRequestHandler):
         # Offline toolkit (authenticated + Origin-checked like every POST above)
         if path == "/api/v7/toolkit/run":
             data, code = api_toolkit_run(payload)
+            return self._send_json(data, code)
+        # Active engine (same gates; cancel is the existing /api/jobs/<id>/cancel)
+        if path == "/api/v7/active/scan":
+            data, code = api_active_scan(payload)
+            return self._send_json(data, code)
+        if path == "/api/v7/active/tool":
+            data, code = api_active_tool(payload)
             return self._send_json(data, code)
         if path not in fixed and not is_job_action and not is_agent_action:
             return self._send_json({"error": "not found"}, 404)

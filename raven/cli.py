@@ -47,6 +47,9 @@ def parser():
             cmd.add_argument("--json", action="store_true")
     from .toolkit.cli import add_subparser as add_toolkit_parser
     add_toolkit_parser(sub)
+    from .active.cli import add_commands as add_active_commands
+    active = sub.add_parser("active", help="Active testing engine: scope-bound, budgeted checks (authorised targets only)")
+    add_active_commands(active.add_subparsers(dest="active_command", required=True))
     return root
 
 
@@ -68,6 +71,13 @@ def main():
             # Offline toolkit: needs no workspace, engine or store.
             from .toolkit.cli import run_parsed as run_toolkit
             code = run_toolkit(args)
+            if code:
+                raise SystemExit(code)
+            return
+        if args.command == "active":
+            # Takes its scope from --scope, so it needs no workspace either.
+            from .active.cli import run_parsed as run_active
+            code = run_active(args)
             if code:
                 raise SystemExit(code)
             return

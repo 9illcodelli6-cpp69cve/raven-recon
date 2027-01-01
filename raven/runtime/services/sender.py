@@ -211,6 +211,8 @@ def _send_in_context(payload, context):
         "raw_sha256": _hashlib.sha256(raw).hexdigest(),
         "bytes": len(raw), "truncated": truncated,
         "elapsed_ms": round((time.monotonic() - started) * 1000),
+        # ``headers`` keeps one value per name; repeated ones (Set-Cookie) are listed in full.
+        **({"header_pairs": [[k, v] for k, v in rheaders]} if len({k for k, _ in rheaders}) < len(rheaders) else {}),
     }
 
 
