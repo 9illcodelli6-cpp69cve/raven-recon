@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from ..security.redaction import redact
+from ..security.untrusted import Frame
 from . import MODEL, MODEL_LABEL
 from . import client as cl
 from . import history
