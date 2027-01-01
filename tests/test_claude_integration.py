@@ -136,10 +136,12 @@ class ToolTests(unittest.TestCase):
     def test_record_finding_requires_scope_and_severity(self):
         self.assertTrue(self.tb.run("record_finding", {"title": "t", "url": "https://evil.org/", "severity": "high",
                                                        "description": "d", "evidence": "e"})[1])
-        txt, err = self.tb.run("record_finding", {"title": "t", "url": "https://app.example.com/x", "severity": "high",
-                                                  "description": "d", "evidence": "e"})
+        claim = {"title": "t", "url": "https://app.example.com/x", "severity": "high", "class": "access_control", "description": "d"}
+        txt, err = self.tb.run("record_finding", {**claim, "evidence": "e"})       # the model's word alone is no finding
         self.assertFalse(err)
-        self.assertIn("f123", txt)
+        self.assertNotIn("f123", txt)
+        self.assertIn("unproven", txt)
+        self.assertEqual(self.tb.unproven[0]["title"], "t")
 
     def test_write_file_confined(self):
         txt, err = self.tb.run("write_file", {"name": "../../etc/passwd", "content": "x"})
@@ -216,7 +218,7 @@ class AgentLoopTests(unittest.TestCase):
         self.assertEqual(kw["model"], MODEL)
         self.assertEqual(kw["fallbacks"], "default")
         self.assertIn(cl.FALLBACK_BETA, kw["betas"])
-        self.assertEqual(kw["cache_control"], {"type": "ephemeral"})
+        self.assertEqual(kw["cache_control"], {"type": "ephemeral", "ttl": "1h"})     # Manual: approvals outlive five minutes
         self.assertEqual(kw["output_config"], {"effort": "high"})
         # both tool results returned in ONE user message, matching ids
         results = fake.calls[1]["messages"][-1]["content"]

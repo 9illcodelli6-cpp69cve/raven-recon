@@ -1763,9 +1763,18 @@ def _claude_agents():
         return _CLAUDE_AGENTS
 
 
+def _claude_ledger():
+    from ..claude.ledger import CostLedger
+    return CostLedger(_claude_keystore().dir.parent)
+
+
 def api_claude_status() -> tuple:
-    from ..claude.client import status
+    from ..claude.client import ClaudeUnavailable, status
     out = status(_claude_keystore())
+    try:
+        out["costs"] = _claude_ledger().summary()
+    except ClaudeUnavailable as exc:
+        out["costs"] = {"error": str(exc)}
     with _SETTINGS_LOCK:
         out.update({"enabled": bool(_RAVEN_SETTINGS.get("claude_enabled", True)),
                     "budget_usd": _RAVEN_SETTINGS.get("claude_budget_usd"),
@@ -1825,6 +1834,15 @@ def api_claude_settings(payload: dict) -> tuple:
         if not isinstance(t, int) or isinstance(t, bool) or not 1 <= t <= 200:
             return {"error": "max_turns must be an integer between 1 and 200"}, 400
         upd["claude_max_turns"] = t
+    if "daily_cap_usd" in payload:           # kept beside the cost record, so the terminal keeps to it as well
+        from ..claude.client import ClaudeUnavailable
+        cap = payload["daily_cap_usd"]
+        if cap is not None and (not isinstance(cap, (int, float)) or isinstance(cap, bool) or not 0.1 <= cap <= 1000):
+            return {"error": "daily_cap_usd must be a number between 0.1 and 1000, or null for no limit"}, 400
+        try:
+            _claude_ledger().set_cap(cap)
+        except ClaudeUnavailable as exc:
+            return {"error": str(exc)}, 500
     with _SETTINGS_LOCK:
         _RAVEN_SETTINGS.update(upd)
     _reset_ai_service()
@@ -1862,6 +1880,18 @@ def api_claude_agent_action(run_id: str, action: str, payload: dict) -> tuple:
     if action == "cancel":
         run.cancel()
         return {"ok": True}, 200
+    if action == "say":                      # read before the next turn; approves nothing
+        text = payload.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return {"error": "text (string) is required"}, 400
+        return ({"ok": True}, 200) if run.say(text) else ({"error": "this run has ended"}, 409)
+    if action == "resume":
+        if not _RAVEN_SETTINGS.get("claude_enabled", True):
+            return {"error": "Claude is disabled in Settings"}, 409
+        try:
+            return _claude_agents().resume(run_id).snapshot(), 200
+        except ValueError as exc:
+            return {"error": str(exc)}, 409
     action_id = payload.get("action_id")
     if not isinstance(action_id, str) or not action_id:
         return {"error": "action_id (the id of the pending action you reviewed) is required"}, 400
@@ -2303,7 +2333,7 @@ _RE_RS_AGENT = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})$")
 _RE_RS_AGENT_ACTION = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})/(approve|deny|cancel)$")
 _RE_RS_AGENT_FILE = re.compile(r"^/api/v7/ravensec/agent/([a-f0-9]{6,32})/file$")
 _RE_CL_AGENT = re.compile(r"^/api/v7/claude/agent/([a-f0-9]{6,32})$")
-_RE_CL_AGENT_ACTION = re.compile(r"^/api/v7/claude/agent/([a-f0-9]{6,32})/(approve|deny|cancel)$")
+_RE_CL_AGENT_ACTION = re.compile(r"^/api/v7/claude/agent/([a-f0-9]{6,32})/(approve|deny|cancel|resume|say)$")
 _RE_CL_AGENT_FILE = re.compile(r"^/api/v7/claude/agent/([a-f0-9]{6,32})/file$")
 
 
