@@ -614,6 +614,8 @@ def list_catalog() -> dict:
               | {"tags": list(c.info.tags)} for c in _checks().values()]
     tools = []
     for name, mod in sorted(registry.tools().items()):
+        if any(p.required and p.local for p in mod.PARAMS):    # only the command line can run it
+            continue
         tools.append({"name": name, "help": mod.HELP, "needs_target": getattr(mod, "NEEDS_TARGET", True),
                       "description": " ".join((mod.__doc__ or mod.HELP).split("\n\n")[0].split()),
                       "params": [{"name": p.name, "help": p.help, "kind": p.kind, "required": p.required,
