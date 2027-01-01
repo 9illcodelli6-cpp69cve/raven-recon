@@ -1231,7 +1231,7 @@ def import_openapi(text_or_obj: Any, *, base_url: Optional[str] = None,
             filled = _fill_path(path, path_values, ctx)
             target = base + filled
             if query:
-                with_query = f"{target}?{urlencode(query, errors='replace')}"
+                with_query = f"{target}{'&' if '?' in target else '?'}{urlencode(query, errors='replace')}"
                 if len(with_query) > MAX_URL_CHARS:
                     ctx.warn(f"query string of {label} exceeded the URL cap and was dropped")
                 else:

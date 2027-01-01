@@ -699,7 +699,7 @@ class Program:
         """Keep a registration whose path is a parameter of the function around it, or a field of a table row, until
         the calls or the table are known. ``verb``: the methods, or the range of the expression that gives them."""
         s = f.src
-        if self.env or not path_rng or verb and isinstance(verb[0], str) and self.tree.string(s, *path_rng) is not None:
+        if self.site or not path_rng or verb and isinstance(verb[0], str) and self.tree.string(s, *path_rng) is not None:
             return False
         names = {s.t[i] for i in range(*path_rng) if s.k[i] == "i" and s.t[i - 1] not in (".", "?.")}
         names |= {re.split(r"\W", part)[0] for i in range(*path_rng) for kind, part in s.parts.get(i, ()) if kind == "e"}

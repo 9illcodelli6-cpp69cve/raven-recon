@@ -30,6 +30,7 @@ from .dns import Resolver
 from .engine import ScanOptions, Scanner, merge_findings
 from .http import _SECRET_NAME, Client, Req, StopScan
 from .model import RISKS
+from .routes.sources import SourceMap
 from .session import BoundRawSender, Session, ToolResult, coerce_params, named_targets
 
 MAX_URLS, MAX_SEEDS = 500, 2000
@@ -117,6 +118,7 @@ class Plan:
     seeds: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
     options: Optional[ScanOptions] = None
+    sources: SourceMap = field(default_factory=SourceMap)      # source lines named by an imported OpenAPI file
     checks: list = field(default_factory=list)
     module: Any = None
     params: dict = field(default_factory=dict)
@@ -244,6 +246,7 @@ def plan_scan(payload) -> Plan:
     if text.strip():
         try:
             found += seeds.parse(text, fmt, base_url=_text(payload, "base_url", 2000))
+            plan.sources.learn(text, _text(payload, "base_url", 2000))
         except Exception as exc:               # parsers of hostile files raise more than ValueError
             raise ValueError(f"the import could not be read: {clean(redact(exc), 200)}") from None
     allows = plan.context.scope.allows_url
@@ -388,6 +391,7 @@ def _session(plan: Plan, control, stopped: list) -> Session:
 
 def _run_scan(plan: Plan, session: Session):
     report = Scanner(session, plan.options).run(plan.seeds)
+    plan.sources.mark(report.findings)
     out = report.to_dict()
     out["skipped"] = (plan.skipped + out["skipped"])[:200]
     out["signals"] = out["signals"][:MAX_SIGNALS]
@@ -401,6 +405,7 @@ def _run_tool(plan: Plan, session: Session):
     except StopScan as exc:
         result, stopped = session.stopped_result(exc), str(exc) or "stopped"
     result.findings = merge_findings(result.findings)
+    SourceMap.of(plan.params).mark(result.findings)
     if session.client.withheld:
         result.lines = [session.client.withheld_note(), *result.lines]
     out = result.to_dict()

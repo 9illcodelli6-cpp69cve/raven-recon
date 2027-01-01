@@ -68,6 +68,8 @@ def document(res: Result, base_url: str = "", title: str = "routes read from sou
         params = [{"name": n, "in": "path", "required": True, "schema": _schema(known.get(n, {"name": n, "type": "string"}))} for n in names]
         params += [{"name": p["name"], "in": p["in"], "required": bool(p["required"]), "schema": _schema(p)} for p in r.params if p["in"] in ("query", "header", "cookie")]
         op = {"operationId": f"{method}_{count}", "summary": (r.handler or r.path)[:200], "x-raven-source": f"{r.file}:{r.line}", "responses": {"default": {"description": "unknown"}}}
+        if r.binds and r.binds["fields"]:
+            op["x-raven-extra-fields"] = r.binds["fields"]
         if params:
             op["parameters"] = params
         fields = [p for p in r.params if p["in"] == "body"]

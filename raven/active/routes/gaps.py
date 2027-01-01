@@ -17,6 +17,7 @@ _PATH = re.compile(r"^/[\w./~:{}<>*$\[\]()?+@|\\^-]*$")
 _ASSET = re.compile(r"\.(?:js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|map|txt|log|sock|pid|conf|json|ya?ml|sh|py|go|rb|php|tmpl|tpl|html?)$", re.I)
 _CALLEE = frozenset("""get post put patch delete del all any head options route routes handle handlefunc handler handleroute register registerroute endpoint addroute add_route addendpoint addurlrule
     add_url_rule add_get add_post add_put add_patch add_delete add_view add_handler add_api_route map mapget mapping mount httproute api_route view addhandler""".split())
+_SHORT = frozenset("get post put patch map view head delete options all any".split())   # as a bare call more often a helper that sends a request
 _CLIENT = frozenset("""axios http https fetch client request requests api $http ky got superagent supertest session cy page agent httpx rest nock mock server_mock cache redis storage localstorage
     sessionstorage map config params headers os path fs re logger log console store settings env t i18n q queue db jquery $ urlparse router_test assert expect navigate history""".split())
 _SAYS = re.compile(r"(?i)log|print|err|warn|debug|info|panic|fatal|assert|expect|test|equal|format|sprintf|comment|describe|replace|prefix|suffix|match|contains|split|join|index|redirect|navigate|push")
@@ -64,12 +65,12 @@ def _missing(s, i: int) -> int:
     later = args[at + 1:]
     if strong:
         return paren - 1 if any(_handler(s, a, b) for a, b in later) else -1
-    if at > 1 or last.lower() not in _CALLEE:
+    if at > 1 or last.lower() not in _CALLEE or s.lang == "go" and last[:1].islower() and last in _SHORT:
         return -1
     owner = callee.split(".")[0].lower()
     if t[first - 1] == "@":
         return paren - 1 if "." in callee and s.lang in ("py", "js") else -1
-    if owner in _CLIENT or "client" in callee.lower() or "." not in callee and s.lang != "go" and last.lower() in ("get", "map", "view", "head", "delete", "options", "all", "any"):
+    if owner in _CLIENT or "client" in callee.lower() or "." not in callee and s.lang != "go" and last.lower() in _SHORT:
         return -1
     return paren - 1 if later and _handler(s, *later[-1]) else -1
 

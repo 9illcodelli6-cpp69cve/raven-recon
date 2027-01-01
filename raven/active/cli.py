@@ -21,6 +21,7 @@ from ..analysis import clean
 from . import registry
 from .engine import ScanOptions, Scanner, ScanReport, merge_findings
 from .http import Client
+from .routes.sources import SourceMap, line as source_line
 from .session import BoundRawSender, Session, coerce_params, named_targets
 
 DEFAULT_RATE = 5.0
@@ -212,6 +213,8 @@ def _print_findings(findings) -> None:
         where = f" [{f.point}:{f.param}]" if f.param else ""
         print(f"{f.severity.upper():8} {f.confidence:9} {clean(f.title, 160)}{clean(where, 80)}\n"
               f"         {f.method} {clean(f.url, 300)}\n         {clean(f.evidence, 300)}")
+        if "source" in f.detail:
+            print(f"         source: {clean(source_line(f.detail['source']), 400)}")
 
 
 def _read_params(module, args) -> dict:
@@ -302,6 +305,7 @@ def run_parsed(args) -> int:
             if session and session.client.withheld:
                 result.lines = [*result.lines, session.client.withheld_note()]
             found = result.findings = merge_findings(result.findings)
+            SourceMap.of(params).mark(found)
             report = ScanReport(findings=found, requests_sent=session.client.sent if session else 0)
             _emit(args, report, result.to_dict())
             if str(args.json) != "-":
@@ -321,9 +325,11 @@ def run_parsed(args) -> int:
 
 def _scan(args, session, log) -> ScanReport:
     from .seeds import parse
-    seeds = list(args.targets)
+    seeds, sources = list(args.targets), SourceMap()
     for path in args.imports:
-        seeds += parse(path.expanduser().read_text(encoding="utf-8", errors="replace"), base_url=args.base_url)
+        text = path.expanduser().read_text(encoding="utf-8", errors="replace")
+        seeds += parse(text, base_url=args.base_url)
+        sources.learn(text, args.base_url or "")
     if not seeds:
         raise ValueError("give at least one URL or --import FILE")
     _bind(args, session, [s if isinstance(s, str) else s.url for s in seeds])
@@ -333,9 +339,11 @@ def _scan(args, session, log) -> ScanReport:
         from .tools.crawl import crawl
         seeds += crawl(session, [s if isinstance(s, str) else s.url for s in seeds]).requests
     log(f"{len(seeds)} seed requests")
-    return Scanner(session, ScanOptions(
+    report = Scanner(session, ScanOptions(
         checks=tuple(args.check), tags=tuple(args.tag), exclude=tuple(args.skip), header_points=args.headers_too,
         passive=not args.no_passive, workers=args.workers, oob_wait=max(0.0, args.oob_wait))).run(seeds)
+    sources.mark(report.findings)
+    return report
 
 
 def main(argv=None) -> int:

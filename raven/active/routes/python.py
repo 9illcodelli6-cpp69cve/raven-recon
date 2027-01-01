@@ -655,7 +655,7 @@ class PyProgram:
         s, t = f.src, f.src.t
         rows = s.plain_args(paren)
         rng = s.named_arg(paren, ("rule", "path")) or (rows[0] if rows else None)
-        if self.env or not rng or self.tree.string(s, *rng) is not None:
+        if self.site or not rng or self.tree.string(s, *rng) is not None:
             return False
         names = {t[y] for y in range(*rng) if s.k[y] == "i"} | {re.split(r"\W", p)[0] for y in range(*rng) for k, p in s.parts.get(y, ()) if k == "e"}
         for j in range(i, max(i - 400, 0), -1):      # for path, view in [("/x", f), ...]:

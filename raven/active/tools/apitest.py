@@ -509,7 +509,7 @@ class Api:
             else:
                 pairs.append((name, oas._to_text(value)))
         if pairs:
-            url += "?" + urlencode(pairs, errors="replace")
+            url += ("&" if "?" in url else "?") + urlencode(pairs, errors="replace")
         headers = {k: re.sub(r"[^\x20-\x7e]", "", oas._to_text(v)) for k, v in inp.headers.items()
                    if oas._HEADER_NAME.fullmatch(k)}
         text = ""

@@ -809,7 +809,7 @@ class Sec { private static final String[] OPEN = {"/users", "/docs/**"};
 '''
     r = scan(tmp_path, {**SPRING, "src/main/java/a/Sec.java": rules})
     t = table(r)
-    assert not t["GET /shop/users"]["guarded"] and t["PUT /shop/users/{id}"]["guarded"] and not r.findings
+    assert not t["GET /shop/users"]["guarded"] and t["PUT /shop/users/{id}"]["guarded"] and set(leads(r)) == set(leads(r, "mass_assignment"))
     assert "hasRole" in guards(t["DELETE /shop/orders/{id}"])[0]
     two = scan(tmp_path, {**SPRING, "src/main/java/a/Sec2.java": rules})
     assert leads(two)["DELETE /shop/orders/{id}"] == "low" and any("several security filter chains" in n for n in two.data["notes"])
