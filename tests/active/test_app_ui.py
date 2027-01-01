@@ -27,6 +27,7 @@ def between(start, end, nth=0):
 VIEW = between("<!-- active view: start -->", "<!-- active view: end -->")
 NAV = between("<!-- active nav: start -->", "<!-- active nav: end -->")
 CSS, JS = between(*CODE), between(*CODE, nth=1)
+PARTS = between("/* result parts: start */", "/* result parts: end */", nth=1)     # shared with the Autopilot and agent pages
 
 
 class Parsed(HTMLParser):
@@ -204,9 +205,46 @@ SCENARIO = r"""
 @pytest.mark.skipif(not NODE, reason="node is not installed")
 def test_page_behaviour():
     tags = {a["id"]: t for t, a in DOM.elements + MENU.elements if "id" in a}
-    out = subprocess.run([NODE, "-"], input=FAKE.replace("__TAGS__", json.dumps(tags)) + JS + SCENARIO,
+    out = subprocess.run([NODE, "-"], input=FAKE.replace("__TAGS__", json.dumps(tags)) + PARTS + JS + SCENARIO,
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0 and out.stdout.strip() == "ok", out.stderr[-3000:]
+
+
+@pytest.mark.skipif(not NODE, reason="node is not installed")
+def test_the_forms_of_all_real_tools_send_what_the_app_accepts(tmp_path, monkeypatch):
+    """Every tool of the catalogue, opened in the generated form, with the defaults and with every field filled."""
+    from raven.active import app, registry
+    from .app_env import running_app
+    tools = registry.tools
+    with running_app(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(registry, "tools", tools)
+        cat = app.list_catalog()
+        tags = {a["id"]: t for t, a in DOM.elements + MENU.elements if "id" in a}
+        scenario = r"""
+(async()=>{
+  const real=CAT_;replies=[real];$('navActive').click();await tick();const out=[];
+  for(const t of real.tools)for(const all of [false,true]){
+    $('ac-mode').value=t.name;$('ac-mode').fire('change');
+    for(const n of $('ac-params').all(x=>x.acP)){const p=n.acP;
+      if(p.kind==='bool'){if(all)n.checked=true;}
+      else if(p.kind==='choice'){if(all)n.value=p.choices[p.choices.length-1];}
+      else if(p.binary){if(p.required||all)n.acData='AAE=';}
+      else if((all&&!n.value)||(p.required&&!n.value))n.value=p.kind==='int'||p.kind==='float'?'3':/url/.test(p.name)?URL_:'x';}
+    const before=calls.length;replies=[{error:'stop here'}];$('ac-start').click();await tick();
+    if(calls.length!==before+1)throw new Error(t.name+': '+$('ac-msg').textContent);
+    out.push(calls[before][2]);}
+  console.log(JSON.stringify(out));
+})().catch(e=>{console.error(e&&e.stack||e);process.exit(1);});"""
+        source = FAKE.replace("__TAGS__", json.dumps(tags)) + f"const CAT_={json.dumps(cat)},URL_={json.dumps(env.url)};" + PARTS + JS + scenario
+        out = subprocess.run([NODE, "-"], input=source, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, out.stderr[-3000:]
+        sent = json.loads(out.stdout)
+        assert len(sent) == 2 * len(cat["tools"]) > 40
+        for payload in sent:
+            plan = app.plan_tool(payload.pop("tool"), payload)
+            assert set(plan.params) >= set(payload["params"]), plan.kind
+    by_name = {t["name"]: {p["name"] for p in t["params"]} for t in cat["tools"]}
+    assert {"limit", "check", "reusable", "scheme"} <= by_name["race"] and {"prove_writes", "effect_field", "other_ids"} <= by_name["authz"]
 
 
 @pytest.mark.skipif(not NODE, reason="node is not installed")

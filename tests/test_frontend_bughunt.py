@@ -15,7 +15,7 @@ Findings covered (numbering follows the review report):
   6  workspace switch: stale loadData + panel reload (prototype)
   7  ntCreate refuses during a workspace transition  (prototype)
   8  collection progress survives the 60-line window (prototype)
-  9  RAVEN-Sec timeline not rebuilt when unchanged   (index)
+  9  Agent timeline and card not rebuilt when unchanged (index)
  10  workspace cards: escaped, no inline onclick     (index)
  11  V7 tables show "—" for missing fields           (prototype)
  12  "+ New" workspace requires a scope for names    (index)
@@ -199,31 +199,30 @@ class OsSettingsEscapingTests(unittest.TestCase):  # 2
 
 
 class OsRavenSecTests(unittest.TestCase):  # 9
+    """The behaviour itself runs in node in tests/test_ui_agent_page.py."""
+
     def setUp(self):
-        self.body = _function_body(INDEX, "function _rsRenderRun(r){")
+        start = INDEX.index("var _rsView=(function(){")
+        self.view = INDEX[start:INDEX.index("function rsRead(url){", start)]
 
     def test_unchanged_run_is_not_rebuilt(self):
-        self.assertIn("if(sig===_rsSig)return;", self.body)
-        self.assertLess(self.body.index("if(sig===_rsSig)return;"), self.body.index("tl.innerHTML="))
+        body = _function_body(self.view, "function timeline(r){")
+        self.assertIn("steps.slice(drawn.n).forEach(", body)        # only new steps are added
+        self.assertEqual(self.view.count("clear(box);seen="), 1)     # emptied for another run only
+        self.assertLess(body.index("if(drawn.id!==r.id||steps.length<drawn.n){"), body.index("clear(box)"))
 
-    def test_deny_reason_survives_a_rebuild(self):
-        self.assertIn('id="rsDenyReason" data-rs-id="', self.body)
-        self.assertIn("newIn.value=keep.v", self.body)
+    def test_deny_reason_survives_a_poll(self):
+        body = _function_body(self.view, "function pending(r){")
+        self.assertIn("rsDenyReason", body)
+        self.assertLess(body.index("if(card===r.id+p.id)return;"), body.index("clear($('rsAskMore'))", body.index("if(card===")))
 
-    def test_note_steps_render_escaped(self):
-        self.assertIn("s.type==='note'", self.body)
-        # Every note branch (plain notes and Claude's messages) must render through an
-        # escaping helper: _cellText directly, or _rsPre (which escapes via _cellText).
+    def test_every_step_is_text(self):
+        for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML"):
+            self.assertNotIn(sink, self.view)
+        # the reading pane still builds markup, through the escaping helper
         self.assertIn("function _rsPre(t,max){return", INDEX)
         self.assertIn("_rsLinkify(t)", INDEX[INDEX.index("function _rsPre"):][:400])
-        start = 0
-        while True:
-            i = self.body.find("s.type==='note'", start)
-            if i < 0:
-                break
-            seg = self.body[i:i + 220]
-            self.assertTrue("_cellText(" in seg or "_rsPre(" in seg, seg)
-            start = i + 1
+        self.assertIn("return _cellText(t).replace(", _function_body(INDEX, "function _rsLinkify(t){"))
 
 
 class OsWorkspaceTests(unittest.TestCase):

@@ -19,8 +19,9 @@ class ThemeTests(unittest.TestCase):
 
     def test_old_inline_hero_image_removed(self):
         self.assertNotIn('<img class="hero-artwork"', INDEX)
-        # Guards against inlined images; raised from 180 kB for the Active scan page.
-        self.assertLess(len(INDEX.encode("utf-8")), 240_000)
+        # Guards against inlined images; raised for the Active scan page (240 kB) and for
+        # the evidence, coverage and agent views (270 kB, all of it script and markup).
+        self.assertLess(len(INDEX.encode("utf-8")), 270_000)
 
     def test_appearance_modes(self):
         for mode in ("full", "static", "off"):
