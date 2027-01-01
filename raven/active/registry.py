@@ -13,7 +13,7 @@ CHECK_MODULES = (
 )
 TOOL_MODULES = (
     "apitest", "authz", "browser", "chains", "contract", "crawl", "discover", "fingerprint", "graphql", "grpc",
-    "h2race", "history", "jsrecon", "llm", "mcp", "mobile", "oob_listen", "params", "ports", "race", "routes",
+    "h2race", "history", "jsrecon", "llm", "mcp", "mobile", "oob_listen", "params", "ports", "proxy", "race", "routes",
     "stored", "subs", "templates", "tls", "upload", "verify",
 )
 
