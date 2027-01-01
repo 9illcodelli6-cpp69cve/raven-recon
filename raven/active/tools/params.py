@@ -647,7 +647,7 @@ def override(session, req: Req, where: str, words=(), other_ids=(), limit: int =
     """Does a hidden ``user_id``-like name make ``req`` answer account A with the other account's data?
 
     Returns ``{"rows": [...], "findings": [...], "requests": n, "notes": [...]}``."""
-    from .authz import ANON, OWNER, _claims, _common, _trivial, id_kind, look, private_kinds, random_id
+    from .authz import ANON, OWNER, _claims, _common, _trivial, id_kind, look, private_kinds, random_id, strip_credentials
     out = {"rows": [], "findings": [], "requests": 0, "notes": []}
     if req.method != "GET" or where not in ("query", "header"):
         return out
@@ -662,7 +662,8 @@ def override(session, req: Req, where: str, words=(), other_ids=(), limit: int =
         if out["requests"] >= min(limit, OVERRIDE_REQUESTS) or session.client.remaining < 1:
             raise _Halt
         out["requests"] += 1
-        made = with_params(req, where, [(n, value) for n in names])
+        # A token of account A in the address (?token=, ?csrf_token=) must not travel with B's session, nor anonymously.
+        made = with_params(req if sender == OWNER else strip_credentials(req), where, [(n, value) for n in names])
         if where == "header":                            # no shared cache may keep such a page
             made = with_params(made, "query", [("rvncb", fresh_value())])
         return look(who.send(session.client, made) if sender == label else session.send(made, identity=sender == OWNER)), made

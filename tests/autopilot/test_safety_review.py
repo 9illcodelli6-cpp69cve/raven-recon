@@ -331,6 +331,23 @@ def test_a_header_that_names_the_account_stays_with_the_named_hosts():
     assert set(sent[0]["headers"]) == {"Cookie", "X-User-Ref", "X-Bug-Bounty"} and set(sent[1]["headers"]) == {"X-Bug-Bounty"}
 
 
+def test_a_token_of_account_a_in_an_address_does_not_travel_with_account_b():
+    from types import SimpleNamespace
+
+    from raven.active.session import Session
+    from raven.active.tools.params import override
+    sent = []
+
+    def send(wire):
+        sent.append((wire["url"], wire["headers"].get("Cookie", "")))
+        mine = "AAAA" in sent[-1][1]
+        return {"ok": True, "status": 200, "headers": {"Content-Type": "application/json"}, "body": json.dumps({"owner_id": 1001 if mine else 2002, "email": "a@x.test" if mine else "b@x.test"})}
+    client = Client(send, allows_url=lambda u: True, rate=1e6, headers={"Cookie": "sid=AAAAsessionvalue"})
+    session = Session(client, SimpleNamespace(allows_url=lambda u: True), identities={"b": {"Cookie": "sid=BBBBsessionvalue"}})
+    override(session, Req("http://a.test/orders?token=AAAAtokenInAnAddress99&page=1"), "query", (), ("2002",))
+    assert any("BBBB" in cookie for _, cookie in sent) and not [u for u, cookie in sent if "BBBB" in cookie and "AAAAtoken" in u]
+
+
 def test_a_webhook_on_an_excluded_host_of_the_target_is_refused(capsys, monkeypatch):
     monkeypatch.setattr("raven.notify.Notifier._post", lambda *a: pytest.fail("a message left"))
     assert cli.main(["auto", "--scope", "*.acme.test", "--exclude", "hooks.acme.test", "--notify-webhook", "https://hooks.acme.test/x", "--dry-run"]) == 2
