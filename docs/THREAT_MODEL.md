@@ -61,8 +61,8 @@ internal/metadata); the integrity of stored evidence; the researcher's own crede
 | No record of what was sent | audit log with a hash chain, credentials masked; not a signature |
 
 Open: the program's text is read with patterns and can be misread; only a subset of public suffixes is known;
-with `intrusive` allowed the request-smuggling timing check sends `POST` in Auto; the login of `--login` runs before the
-guard, so testing hours do not stop it and the log does not show it.
+an address that changes something on a plain `GET` without saying so cannot be recognised; the login of `--login`
+is not held back by `robots.txt`.
 
 ## Residual risks (not yet mitigated)
 - **Untrusted content is not yet rendered in a sandboxed context.** Today the UI only
