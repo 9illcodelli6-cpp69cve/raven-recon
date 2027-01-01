@@ -10,10 +10,13 @@ external_targets = 0 is enforced: any target not in a loaded program is denied.
 """
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import List, Optional, Set
-from urllib.parse import urlparse
+from typing import List
+from urllib.parse import unquote, urlsplit
+
+from ..scope import canonical_url, hostname, matches, rule
 
 
 class ScopeType(str, Enum):
@@ -24,28 +27,75 @@ class ScopeType(str, Enum):
     CIDR      = "cidr"
 
 
+def _host(target: str) -> str:
+    """The host of a URL or a bare host name in its one spelling. Raises ``ValueError`` when that is not certain."""
+    if "://" in target:
+        return urlsplit(canonical_url(target)).hostname or ""
+    return hostname(target)
+
+
+def _path(url: str) -> str:
+    """The path a server will act on. Raises ``ValueError`` for one that servers read in different ways."""
+    path = urlsplit(url).path
+    for _ in range(4):
+        before, path = path, unquote(path)
+        if path == before:
+            break
+    if path != before or "\\" in path or "//" in path or ";" in path or any(part in (".", "..") for part in path.split("/")):
+        raise ValueError("ambiguous path")
+    return path
+
+
 @dataclass
 class ScopeItem:
+    """One line of a program's scope. Values that cannot be read raise ``ValueError`` here: an exclusion that is
+    skipped in silence would open what the program closed."""
     value:       str
     scope_type:  ScopeType = ScopeType.DOMAIN
     in_scope:    bool = True    # False = explicitly OUT of scope
     notes:       str = ""
 
-    def matches(self, target: str) -> bool:
-        """Check if target matches this scope item."""
-        try:
-            host = urlparse(target).hostname or target
-        except Exception:
-            host = target
+    def __post_init__(self):
+        value = str(self.value).strip()
+        if self.scope_type == ScopeType.CIDR:
+            self._rule = ipaddress.ip_network(value, strict=False)
+        elif self.scope_type == ScopeType.IP:
+            self._rule = ipaddress.ip_address(value.strip("[]")).compressed
+        elif self.scope_type == ScopeType.URL:
+            self._rule = canonical_url(value)
+            _path(self._rule)
+        elif self.scope_type == ScopeType.WILDCARD:
+            self._rule = rule(value if value.startswith("*.") else "*." + value)
+        else:
+            self._rule = hostname(value)
 
-        if self.scope_type == ScopeType.WILDCARD:
-            suffix = self.value.lstrip("*.")
-            return host == suffix or host.endswith("." + suffix)
-        if self.scope_type in (ScopeType.DOMAIN, ScopeType.IP):
-            return host == self.value or host.endswith("." + self.value)
-        if self.scope_type == ScopeType.URL:
-            return target.startswith(self.value)
-        return False
+    def matches(self, target: str) -> bool:
+        """Whether ``target`` (a URL or a host) falls under this item. A target that cannot be read matches nothing;
+        ``ProgramScope`` refuses it. Names are not resolved: a network matches addresses only."""
+        try:
+            return self._matches(str(target).strip())
+        except (ValueError, UnicodeError):
+            return False
+
+    def _matches(self, target: str) -> bool:
+        host, kind, want = _host(target), self.scope_type, self._rule
+        if kind == ScopeType.CIDR:
+            address = ipaddress.ip_address(host)
+            address = getattr(address, "ipv4_mapped", None) or address
+            return address.version == want.version and address in want
+        if kind == ScopeType.IP:
+            return host == want
+        if kind == ScopeType.WILDCARD:            # the bare domain is not its own subdomain, but an exclusion means it too
+            return matches(host, want) or not self.in_scope and host == want[2:]
+        if kind == ScopeType.DOMAIN:
+            return host == want or host.endswith("." + want)
+        mine, other = urlsplit(want), urlsplit(canonical_url(target) if "://" in target else f"{urlsplit(want).scheme}://{host}/")
+        base, path = _path(want), _path(other.geturl())
+        if not self.in_scope:                     # closed on every scheme and port, in any case, with any query
+            base, path = base.lower(), path.lower()
+        elif (mine.scheme, mine.netloc) != (other.scheme, other.netloc) or mine.query and other.query != mine.query:
+            return False
+        return host == mine.hostname and (path == base or path.startswith(base.rstrip("/") + "/"))
 
 
 @dataclass
@@ -54,7 +104,14 @@ class ProgramScope:
     items: List[ScopeItem] = field(default_factory=list)
 
     def is_in_scope(self, target: str) -> bool:
-        """Returns True only if target matches an in-scope item and NO out-of-scope item."""
+        """Returns True only if target matches an in-scope item and NO out-of-scope item.
+        A target whose host or path can be read in two ways is out of scope."""
+        try:
+            target = str(target).strip()
+            if not _host(target) or "://" in target and any(i.scope_type == ScopeType.URL for i in self.items) and not _path(canonical_url(target)):
+                return False
+        except (ValueError, UnicodeError):
+            return False
         in_scope_match  = any(i.matches(target) for i in self.items if i.in_scope)
         out_scope_match = any(i.matches(target) for i in self.items if not i.in_scope)
         return in_scope_match and not out_scope_match

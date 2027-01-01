@@ -16,11 +16,9 @@ subsystem, or is marked EXPLICITLY ``UNAVAILABLE`` (never a silent pass):
   shell metacharacters is rejected before any spawn, so model output can never reach
   a raw shell. The dispatcher additionally gates it on ``ProcessAnalyzer`` and — with
   no risk_class declared — the fail-closed gate treats process execution as SENSITIVE
-  (requires researcher approval). This is intentional, not a gap. For agent tiers the
-  executable (argv[0]) must be an absolute path or a name that resolves on PATH, may
-  not contain ``..``, and no shell / code interpreter may be given an inline-code
-  flag (``bash -c``, ``python3 -c``, ``perl -e``...); the command runs in the
-  workspace jail with a minimal environment. ``timeout_s`` is honoured (clamped).
+  (requires researcher approval). This is intentional, not a gap. Agent tiers may run
+  only the programs of ``_AGENT_PROGRAMS``, with arguments inside the workspace; the
+  command runs in the workspace jail with a minimal environment. ``timeout_s`` is honoured (clamped).
 * ``env.wsl.run`` / ``env.script.run`` -> no safe canonical backend yet, so they are
   registered with ``availability="UNAVAILABLE"`` (EXPLICITLY unavailable).
 
@@ -31,6 +29,8 @@ explicit ``unavailable`` handler — still never ``not_dispatched``.
 from __future__ import annotations
 
 import os
+import re
+import shutil
 from dataclasses import dataclass
 from typing import Optional
 
@@ -212,103 +212,35 @@ def _fs_handlers(fs, actor: Optional[ActorKind] = None,
             "env.fs.list": _list, "env.fs.delete": _delete}
 
 
-# Shells / code interpreters that execute an inline program given by a flag. For the
-# agent tier these turn the argv-only contract back into "run arbitrary code", so an
-# inline-code invocation is refused wherever it appears in argv (this also catches
-# wrappers such as ``env``/``setsid``/``timeout``/``nohup`` ``bash -c ...``).
-_SHELL_NAMES = frozenset({
-    "sh", "bash", "rbash", "dash", "ash", "zsh", "ksh", "mksh", "pdksh", "yash",
-    "fish", "csh", "tcsh", "busybox", "toybox", "xonsh", "elvish", "nu",
-})
-# interpreter -> short-option letters that take inline code (also matched inside a
-# combined short-option cluster such as ``-lc`` / ``-ne``), plus long options.
-_INLINE_CODE_FLAGS = {
-    "python": ("c", ("--command",)),
-    "pypy":   ("c", ()),
-    "perl":   ("eE", ()),
-    "ruby":   ("e", ()),
-    "node":   ("ep", ("--eval", "--print")),
-    "nodejs": ("ep", ("--eval", "--print")),
-    "deno":   ("", ("eval",)),
-    "bun":    ("e", ("--eval",)),
-    "php":    ("rRBE", ("--run",)),
-    "lua":    ("e", ()),
-    "luajit": ("e", ()),
-    "osascript": ("e", ()),
-    "rscript": ("e", ()),
-}
-# Windows shells take inline commands through these (case-insensitive) options.
-_WIN_SHELL_INLINE = {
-    "pwsh":       ("-c", "-command", "/c", "/command", "-ec", "-e", "-enc",
-                   "-encodedcommand", "-cwa", "-commandwithargs"),
-    "powershell": ("-c", "-command", "/c", "/command", "-ec", "-e", "-enc",
-                   "-encodedcommand"),
-    "cmd":        ("/c", "/k", "/r"),
-}
-
-
-def _exe_base(arg: str) -> str:
-    import ntpath
-    import posixpath
-    import re
-    base = ntpath.basename(posixpath.basename(arg)).lower()
-    for ext in (".exe", ".cmd", ".bat", ".com"):
-        base = base.removesuffix(ext)
-    # python3 / python3.12 / perl5.36 / lua5.4 -> python / perl / lua
-    m = re.fullmatch(r"([a-z]+?)(?:\d+(?:\.\d+)*)?(?:-\w+)?", base)
-    return m.group(1) if m else base
-
-
-def _inline_code_reason(argv) -> Optional[str]:
-    """Return a refusal reason if any shell/interpreter in argv gets inline code."""
-    for i, arg in enumerate(argv):
-        base = _exe_base(arg)
-        rest = argv[i + 1:]
-        if base in _WIN_SHELL_INLINE:
-            for a in rest:
-                low = a.lower()
-                if low in _WIN_SHELL_INLINE[base] or low.startswith(("-command", "-encodedcommand")):
-                    return (f"shell interpreter '{base}' with an inline command ({a}) "
-                            f"is refused for the agent tier")
-        elif base in _SHELL_NAMES:
-            # POSIX shells: -c, alone or inside a short-option cluster (-lc, -xc...).
-            for a in rest:
-                if (a.startswith("-") and not a.startswith("--") and len(a) > 1
-                        and a[1:].isalpha() and "c" in a[1:]):
-                    return (f"shell interpreter '{base}' with an inline command ({a}) "
-                            f"is refused for the agent tier")
-        spec = _INLINE_CODE_FLAGS.get(base)
-        if spec is not None:
-            letters, longs = spec
-            for a in rest:
-                if a in longs or any(a.startswith(lo + "=") for lo in longs):
-                    return (f"interpreter '{base}' with inline code ({a}) "
-                            f"is refused for the agent tier")
-                if (letters and a.startswith("-") and not a.startswith("--") and len(a) > 1
-                        and any(ch in letters for ch in a[1:])):
-                    return (f"interpreter '{base}' with inline code ({a}) "
-                            f"is refused for the agent tier")
-    return None
+# What an agent tier may run on this machine: programs that read or compute and cannot be talked into starting
+# another program, writing a file or reaching a host. An allow-list, because a list of forbidden programs and flags
+# (``awk 'BEGIN{system(..)}'``, ``find -exec``, ``python3 x.py`` after ``env.fs.write``) is never complete. Anything
+# else belongs in the sandbox of ``raven.sec_ai.agent``, which hides this machine.
+_AGENT_PROGRAMS = frozenset((
+    "whoami", "id", "uname", "date", "pwd", "echo", "printf", "true", "false", "sleep",
+    "ls", "cat", "head", "tail", "wc", "cut", "tr", "stat", "du", "basename", "dirname", "grep", "cmp", "diff",
+    "base64", "od", "strings", "md5sum", "sha1sum", "sha256sum", "sha512sum",
+))
+_OUTSIDE = re.compile(r"(?:^|[=:,]|^-[A-Za-z]+)(?:/|~|[A-Za-z]:[\\/])|(?:^|[/\\=])\.\.(?:[/\\]|$)")
 
 
 def _agent_executable_reason(argv) -> Optional[str]:
-    """Conservative argv[0] check for agent tiers. None => acceptable."""
-    import shutil
+    """Why an agent tier may not run ``argv``. None => acceptable."""
     exe = argv[0]
-    if not exe or "\x00" in exe:
+    if not exe or any("\x00" in a for a in argv):
         return "empty executable"
-    parts = exe.replace("\\", "/").split("/")
-    if ".." in parts:
-        return "path traversal in executable path is refused"
-    has_sep = ("/" in exe) or ("\\" in exe)
-    if has_sep:
-        if not os.path.isabs(exe):
-            return "a relative executable path is refused (use an absolute path or a bare command name)"
-        if not (os.path.isfile(exe) and os.access(exe, os.X_OK)):
-            return f"executable not found: {exe}"
-    elif shutil.which(exe) is None:
-        return f"executable not found on PATH: {exe}"
-    return _inline_code_reason(argv)
+    base = re.split(r"[\\/]", exe)[-1].lower().removesuffix(".exe")
+    found = shutil.which(base)
+    if found is None:
+        return f"executable not found on PATH: {base}"
+    if exe.lower().removesuffix(".exe") != base and os.path.normcase(exe) != os.path.normcase(found):
+        return "only a bare command name, or the path it resolves to, is accepted"
+    if base not in _AGENT_PROGRAMS:
+        return f"'{base}' is not one of the local programs an agent may run"
+    outside = next((a for a in argv[1:] if _OUTSIDE.search(a)), None)
+    if outside is not None:
+        return f"argument {outside!r} points outside the workspace"
+    return None
 
 
 def _terminal_handler(deps: EnvToolDeps):
