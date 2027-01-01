@@ -42,7 +42,7 @@ from .compare import lines, normalise
 from .engine import origin_of
 from .http import Req, Resp, StopScan, is_credential
 from .model import CONFIDENCES, SCOPES, SEVERITIES, Finding, InsertionPoint, insertion_points
-from .tools.authz import strip_credentials
+from .tools.authz import _cred_field, strip_credentials
 
 VERSION = 1
 MAX_ROUNDS = 5
@@ -91,11 +91,27 @@ def shape(resp: Resp) -> dict:
             "login": _login(resp), "sketch": sorted(_hashes(resp))[:SKETCH]}
 
 
+def _unpacked_secrets(req: Req) -> Req:
+    """``req`` without the credentials ``strip_credentials`` does not see: in XML, multipart and GraphQL bodies and
+    in JSON packed into a parameter."""
+    for _ in range(50):
+        for p in insertion_points(req, limit=2000):
+            if p.value and (p.inside or p.kind in ("multipart", "xml", "graphql")):
+                name = [w for w in re.split(r"[./@\[\]]+", p.name) if w and not w.isdigit()][-1:]
+                if name and _cred_field(name[0], p.value):
+                    req = p.build("")
+                    break
+        else:
+            return req
+    return req.with_(body="", url=urlunsplit((*urlsplit(req.url)[:3], "", "")))
+
+
 def _stored(req: Req) -> dict:
     """``req`` without secrets, and the names of what was left out."""
     clean = strip_credentials(req)
     if not req.content_type and req.body[:1] not in "{[<" and "=" in req.body:      # a form without its type
         clean = clean.with_(body=strip_credentials(req.with_header("Content-Type", "application/x-www-form-urlencoded")).body)
+    clean = _unpacked_secrets(clean)
     kept = [(k, v) for k, v in clean.headers if not is_credential(k) and k.lower() not in _HOP]
     headers = [(k, v) for k, v in kept if redact(f"{k}: {v}") == f"{k}: {v}"]
     names = {k.lower() for k, _ in headers}

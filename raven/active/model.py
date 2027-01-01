@@ -2,16 +2,17 @@
 from __future__ import annotations
 
 import functools
-import json
 import re
+import string
 from dataclasses import dataclass, field
-from itertools import islice
-from typing import Callable, Iterable, Optional
-from urllib.parse import parse_qsl, quote, urlsplit, urlunsplit
+from typing import Any, Callable, Iterable, Optional
+from urllib.parse import quote, unquote, unquote_plus, urlsplit, urlunsplit
 
 from ..analysis import family
 from ..security.redaction import redact
 from .http import Req, Resp
+from .points import (_json_paths, embedded_json, graphql_slots, is_graphql, json_path_label, json_set,  # noqa: F401
+                     json_slots, kept, multipart_slots, xml_slots)
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 CONFIDENCES = ("tentative", "firm", "confirmed")
@@ -83,14 +84,16 @@ class Finding:
         self.url = str(self.url)
 
     def key(self) -> tuple:
-        """Duplicates: same check, same endpoint family, same parameter."""
+        """Duplicates: same check, same endpoint family, same parameter, and the same kind of access:
+        reading an object and changing it are two issues."""
         u = urlsplit(self.url)
         base = urlunsplit((u.scheme, u.netloc, u.path, "", ""))
         try:
             base = family(base)
         except ValueError:
             pass
-        return (self.check_id, base, self.point, self.param)
+        access = Req("", self.method)
+        return (self.check_id, base, access.method if access.state_changing else "read", self.point, self.param)
 
     @property
     def rank(self) -> tuple:
@@ -116,103 +119,96 @@ class Finding:
 @dataclass(frozen=True)
 class InsertionPoint:
     """A place in a request where input goes. ``build(payload)`` returns a full request;
-    the payload is encoded for the place it goes to (URL, form, JSON ...) by ``build``."""
+    the payload is encoded for the place it goes to (URL, form, JSON ...) by ``build``, and the
+    original value gives back the original request, byte for byte."""
 
     request: Req
-    kind: str          # query | form | json | cookie | header | path | graphql | multipart
+    kind: str          # query | form | json | cookie | header | path | graphql | multipart | xml | name
     name: str
     value: str
     _make: Callable[[str], Req]
+    inside: str = ""                # how the value is packed into the place ``kind`` names: "json", "base64 json" ...
+    raw: Any = field(default=None, compare=False)                   # the JSON value, when ``put`` is there
+    put: Optional[Callable[[Any], Req]] = field(default=None, compare=False, repr=False)  # takes any JSON value
 
     def build(self, payload: str) -> Req:
-        return self._make(payload)
+        return self.request if payload == self.value else self._make(payload)
 
     def append(self, suffix: str) -> Req:
         """Original value followed by ``suffix``."""
-        return self._make(self.value + suffix)
+        return self.build(self.value + suffix)
 
     def label(self) -> str:
         return f"{self.kind}:{self.name}"
 
 
+class Points(list):
+    """Insertion points, the most promising first. ``cut`` holds the ones beyond the limit and ``unlisted``
+    counts the inputs that were never listed (long JSON lists, huge documents)."""
+
+    cut: tuple = ()
+    unlisted: int = 0
+
+    @property
+    def left_out(self) -> int:
+        return len(self.cut) + self.unlisted
+
+
 _SAFE = "-._~"
 
 
+def _enc(text: str) -> str:
+    return quote(text, safe=_SAFE)
+
+
 def encode_pairs(pairs) -> str:
-    return "&".join(f"{quote(k, safe=_SAFE + '[]')}={quote(v, safe=_SAFE)}" for k, v in pairs)
+    return "&".join(f"{quote(k, safe=_SAFE + '[]')}={_enc(v)}" for k, v in pairs)
 
 
-def _swap(pairs, index, value):
-    out = list(pairs)
-    out[index] = (out[index][0], value)
-    return out
+def _pairs(text: str) -> Iterable[tuple]:
+    """``(name, value, rebuild)`` of ``a=1&b=2``. The other pairs keep their spelling."""
+    parts = text.split("&")
+    for i, part in enumerate(parts):
+        if part:
+            name, _, raw = part.partition("=")
+            value = unquote_plus(raw)
+            yield unquote_plus(name), value, lambda p, i=i, name=name, raw=raw, value=value: "&".join(
+                [*parts[:i], f"{name}={kept(raw, value, p, _enc)}", *parts[i + 1:]])
 
 
 def _query_points(req: Req) -> Iterable[InsertionPoint]:
     u = urlsplit(req.url)
-    pairs = parse_qsl(u.query, keep_blank_values=True)
-    for i, (name, value) in enumerate(pairs):
-        def make(p, i=i):
-            return req.with_(url=urlunsplit((u.scheme, u.netloc, u.path, encode_pairs(_swap(pairs, i, p)), "")))
-        yield InsertionPoint(req, "query", name, value, make)
+    for name, value, put in _pairs(u.query):
+        yield InsertionPoint(req, "query", name, value, lambda p, put=put: req.with_(
+            url=urlunsplit((u.scheme, u.netloc, u.path, put(p), ""))))
 
 
 def _form_points(req: Req) -> Iterable[InsertionPoint]:
-    pairs = parse_qsl(req.body, keep_blank_values=True)
-    for i, (name, value) in enumerate(pairs):
-        yield InsertionPoint(req, "form", name, value,
-                             lambda p, i=i: req.with_(body=encode_pairs(_swap(pairs, i, p))))
+    for name, value, put in _pairs(req.body):
+        yield InsertionPoint(req, "form", name, value, lambda p, put=put: req.with_(body=put(p)))
 
 
-def _json_paths(node, path=()):
-    if isinstance(node, dict):
-        for k, v in node.items():
-            yield from _json_paths(v, path + (k,))
-    elif isinstance(node, list):
-        for i, v in enumerate(node[:5]):
-            yield from _json_paths(v, path + (i,))
-    else:
-        yield path, node
-
-
-def json_set(doc, path, value):
-    """Deep copy of ``doc`` with the leaf at ``path`` replaced (any JSON value)."""
-    if not path:
-        return value
-    head, rest = path[0], path[1:]
-    if isinstance(doc, dict):
-        return {k: (json_set(v, rest, value) if k == head else v) for k, v in doc.items()}
-    return [json_set(v, rest, value) if i == head else v for i, v in enumerate(doc)]
-
-
-def json_path_label(path) -> str:
-    return "".join(f"[{p}]" if isinstance(p, int) else ("." if i else "") + str(p) for i, p in enumerate(path))
-
-
-def _json_points(req: Req) -> Iterable[InsertionPoint]:
-    try:
-        doc = json.loads(req.body)
-        leaves = list(islice(_json_paths(doc), 500))
-    except (ValueError, RecursionError):
-        return
-    for path, value in leaves:
-        if not path:
-            continue
-        text = value if isinstance(value, str) else json.dumps(value)
-        yield InsertionPoint(
-            req, "json", json_path_label(path), text,
-            lambda p, path=path: req.with_(body=json.dumps(json_set(doc, path, p), ensure_ascii=False)))
+def _body_points(req: Req, kind: str, slots: Iterable) -> Iterable[InsertionPoint]:
+    for s in slots:
+        def make(v, s=s):
+            return req.with_(body=s.put(v))
+        yield InsertionPoint(req, kind, s.name, s.value, make, raw=s.raw, put=make if s.typed else None)
 
 
 def _cookie_points(req: Req) -> Iterable[InsertionPoint]:
-    raw = req.header("cookie")
-    pairs = [tuple(part.strip().split("=", 1)) for part in raw.split(";") if "=" in part]
-    for i, (name, value) in enumerate(pairs):
-        if re.search(r"sess|sid|token|auth|jwt|csrf|xsrf", name, re.I):
+    parts = [part.strip() for k, v in req.headers if k.lower() == "cookie" for part in v.split(";") if part.strip()]
+    for i, part in enumerate(parts):
+        name, eq, raw = part.partition("=")
+        if not eq or re.search(r"sess|sid|token|auth|jwt|csrf|xsrf", name, re.I):
             continue                     # tampering with the session only logs the tester out
-        yield InsertionPoint(req, "cookie", name, value, lambda p, i=i: req.with_header(
-            "Cookie", "; ".join(f"{k}={quote(v, safe=_SAFE) if j == i else v}"
-                                for j, (k, v) in enumerate(_swap(pairs, i, p)))))
+        value = unquote(raw)
+        # A cookie that holds JSON or base64 as it is goes to a reader that does not decode percent signs.
+        safe = re.sub(r'[";,\\%]', "", string.punctuation) if "%" not in raw and _enc(raw) != raw else _SAFE
+
+        def make(p, i=i, name=name, raw=raw, value=value, safe=safe):
+            new = f"{name}={kept(raw, value, p, lambda t: quote(t, safe=safe))}"
+            return req.with_header("Cookie", "; ".join([*parts[:i], new, *parts[i + 1:]]))
+        yield InsertionPoint(req, "cookie", name, value, make)
 
 
 PROBE_HEADERS = ("User-Agent", "Referer", "X-Forwarded-For", "X-Forwarded-Host")
@@ -224,34 +220,160 @@ def _header_points(req: Req) -> Iterable[InsertionPoint]:
                              lambda p, name=name: req.with_header(name, re.sub(r"[\r\n\x00]", "", p)))
 
 
-def _path_points(req: Req) -> Iterable[InsertionPoint]:
-    """Path segments that look like values (ids, slugs with digits, file names)."""
+_URL_IN_PATH = re.compile(r"(?<=/)https?(?::/{1,2}|%3a(?:%2f|/){1,2})[^/]", re.I)
+MAX_WORDS = 2
+# Word-like segments are usually names of routes. They are values after a collection ("/users/alice").
+_COLLECTION = re.compile(r"[a-z][\w-]*[^s\W]s|category|tag|topic|user|member|author|product|item|brand|shop|store|team|group|"
+                         r"org|project|page|article|post|file|folder|lang|locale|country|city|u|t", re.I)
+_FIXED_DIR = re.compile(r"wp-\w+|assets|images|fonts|css|js|styles|scripts|settings|plugins|themes|modules|includes|status|statics|"
+                        r"access|process|address|business|docs|tools|options|preferences|analytics|metrics|details", re.I)
+_ACTION = re.compile(r"new|add|create|edit|update|delete|remove|save|search|find|list|all|index|view|show|me|self|current|log-?in|"
+                     r"log-?out|sign-?(?:in|up|out)|register|settings|config|admin|api|export|import|upload|download|count|stats|"
+                     r"bulk|batch|latest|recent|popular|status|health|metadata|schema|graphql|rest|ajax|feed|rss|default|home", re.I)
+
+
+def _path_points(req: Req, words: bool = False) -> Iterable[InsertionPoint]:
+    """A URL inside the path, and path segments that look like values (ids, slugs with digits, file names);
+    with ``words`` instead up to ``MAX_WORDS`` plain words that stand where a value belongs."""
     u = urlsplit(req.url)
-    segments = u.path.split("/")
+    url = _URL_IN_PATH.search(u.path)
+    head, raw = (u.path[:url.start()], u.path[url.start():]) if url else (u.path, "")
+
+    def point(name, raw, before, after, encode=_enc):
+        value = unquote(raw)
+        return InsertionPoint(req, "path", name, value, lambda p: req.with_(url=urlunsplit(
+            (u.scheme, u.netloc, before + kept(raw, value, p, encode) + after, u.query, ""))))
+
+    if raw and not words:
+        plain = ":" in raw[:7]           # "/out/https://host/x", not "/out/https%3A%2F%2Fhost"
+        yield point("url", raw, head, "", lambda t: quote(t, safe=_SAFE + (":/@" if plain else "")))
+    segments, found = head.split("/"), 0
     for i, seg in enumerate(segments):
-        if not seg or not re.search(r"\d|\.|@", seg) or re.fullmatch(r"v\d+", seg):
+        if not seg or re.fullmatch(r"v\d+", seg):
             continue
-        def make(p, i=i):
-            new = list(segments)
-            new[i] = quote(p, safe=_SAFE)
-            return req.with_(url=urlunsplit((u.scheme, u.netloc, "/".join(new), u.query, "")))
-        yield InsertionPoint(req, "path", f"segment{i}", seg, make)
+        if words:
+            before = segments[i - 1]
+            if found == MAX_WORDS or not re.fullmatch(r"[A-Za-z][A-Za-z_~%-]{1,80}", seg) or _ACTION.fullmatch(seg) \
+                    or not _COLLECTION.fullmatch(before) or _FIXED_DIR.fullmatch(before):
+                continue
+            found += 1
+        elif not re.search(r"\d|\.|@", seg):
+            continue
+        yield point(f"segment{i}", seg, "/".join(segments[:i]) + "/", "/".join(["", *segments[i + 1:]]) + raw)
 
 
-def insertion_points(req: Req, *, headers: bool = False, limit: int = 60) -> list:
-    """Every place in ``req`` a payload can go. ``headers=True`` adds common headers."""
-    out = list(_query_points(req))
+def name_points(req: Req) -> Iterable[InsertionPoint]:
+    """One more parameter whose *name* is the payload. Not among ``insertion_points``: it would cost every check
+    its requests, and few can find anything there."""
+    u = urlsplit(req.url)
+    if req.body and _is_form(req):
+        yield InsertionPoint(req, "name", "form", "", lambda p: req.with_(body=f"{req.body}&{_enc(p)}=1"))
+    elif not req.body:
+        yield InsertionPoint(req, "name", "query", "", lambda p: req.with_(
+            url=urlunsplit((u.scheme, u.netloc, u.path, (u.query + "&" if u.query else "") + _enc(p) + "=1", ""))))
+
+
+def _is_form(req: Req) -> bool:
     ct = req.content_type
-    if req.body:
-        if ct == "application/x-www-form-urlencoded" or (not ct and "=" in req.body and req.body[:1] not in "{["):
-            out += _form_points(req)
-        elif ct.endswith("json") or req.body.lstrip()[:1] in ("{", "["):
-            out += _json_points(req)
-    out += _path_points(req)
-    out += _cookie_points(req)
+    return ct == "application/x-www-form-urlencoded" or not ct and "=" in req.body and req.body[:1] not in "{[<"
+
+
+def _is_json(req: Req) -> bool:
+    return req.content_type.endswith("json") or req.body.lstrip()[:1] in ("{", "[")
+
+
+def request_points(req: Req) -> list:
+    """The plain inputs in the order of the request (query, form or JSON body, path, cookies). Nothing is
+    unpacked, ranked or cut, so an index still names the same input after another one was replaced."""
+    out = list(_query_points(req))
+    if req.body and _is_form(req):
+        out += _form_points(req)
+    elif req.body and _is_json(req):
+        out += _body_points(req, "json", json_slots(req.body)[0])
+    return [*out, *_path_points(req), *_cookie_points(req)]
+
+
+def _unpacked(p: InsertionPoint) -> tuple:
+    """``(points, more)`` of the values inside the value of ``p``."""
+    if p.kind != "xml" and is_graphql(p.value):
+        how, (slots, more) = "graphql", graphql_slots(p.value)
+        return [InsertionPoint(p.request, "graphql", s.name, s.value, lambda v, s=s: p._make(s.put(v)), how) for s in slots], more
+    how, slots, more = embedded_json(p.value)
+    out = []
+    for s in slots:
+        def make(v, s=s):
+            return p._make(s.put(v))
+        out.append(InsertionPoint(p.request, p.kind, p.name + ("" if s.name[:1] == "[" else ".") + s.name, s.value,
+                                  make, how, s.raw, make))
+    return out, more
+
+
+_NOISE = re.compile(r"utm_\w+|[gf]bclid|gclid|msclkid|_g(?:a|id|at|cl)\w*|_fbp|_hj\w*|ajs_\w+|optimizely\w*|amplitude\w*|"
+                    r"cookie_?consent|.*(?:csrf|xsrf|nonce|captcha|requestverificationtoken).*|__viewstate\w*|__eventvalidation|"
+                    r"_|cb|_?ts|timestamp|cache_?bust(?:er)?", re.I)
+
+
+def _rank(p: InsertionPoint, seen: set) -> int:
+    """Lower is better. What an application computes with comes first, then what is rarely read."""
+    if _NOISE.fullmatch(p.name):
+        return 6
+    if p.kind == "header":
+        return 4
+    shape = (p.kind, re.sub(r"\[\d+\]", "[]", p.name))
+    again = shape in seen                # the next element of a list, or the same name once more
+    seen.add(shape)
+    if p.kind == "cookie":
+        return 4 if again else 3
+    if p.value in ("true", "false", "null") and p.kind != "path" or p.kind == "path" and re.search(r"\.[a-z]{2,5}$", p.value):
+        return 2
+    return 2 if again else 1
+
+
+def insertion_points(req: Req, *, headers: bool = False, limit: int = 60) -> Points:
+    """Every place in ``req`` a payload can go, the best first. ``headers=True`` adds common headers.
+    ``Points.left_out`` says how many more there are."""
+    found, more = request_points(req), 0
+    if any(p.kind == "query" and is_graphql(p.value) and re.search(r"\bmutation\b", p.value) for p in found):
+        out = Points()                   # a GET that changes data is not one to send forty times
+        out.unlisted = len(found)
+        return out
+    if req.body and not _is_form(req):
+        if _is_json(req):
+            more = json_slots(req.body)[1]
+        else:
+            kind, (slots, more) = (("multipart", multipart_slots(req.body, req.header("content-type")))
+                                   if req.content_type == "multipart/form-data" else
+                                   ("graphql", graphql_slots(req.body)) if req.content_type == "application/graphql" else
+                                   ("xml", xml_slots(req.body)) if req.body.lstrip()[:1] == "<" else ("", ([], 0)))
+            found += _body_points(req, kind, slots)
     if headers:
-        out += _header_points(req)
-    return out[:limit]
+        found += _header_points(req)
+    ranked, seen = [], set()
+    for p in found:
+        if p.kind in ("path", "header"):
+            inner, n = [], 0
+        else:
+            inner, n = _unpacked(p)
+        more += n
+        document = is_graphql(p.value)   # a payload in its place is only a syntax error
+        ranked += [] if document else [(_rank(p, seen) + (2 if inner else 0), p)]
+        ranked += [(_rank(q, seen), q) for q in inner]
+    ranked += [(5, p) for p in _path_points(req, words=True)]
+    ranked.sort(key=lambda t: t[0])
+    out = Points(p for _, p in ranked[:limit])
+    out.cut, out.unlisted = tuple(p for _, p in ranked[limit:]), more
+    return out
+
+
+def body_shape(req: Req) -> tuple:
+    """Names of the inputs in the body (and of the fields asked for in GraphQL), without their values:
+    two requests with the same shape exercise the same code."""
+    texts = [req.body, *(p.value for p in _query_points(req)), *(s.value for s in json_slots(req.body)[0])]
+    fields = tuple(" ".join(re.findall(r'[_A-Za-z]\w*|[{}]', re.sub(r'"(?:[^"\\]|\\.)*"|#[^\n]*', "", t)))
+                   for t in texts if is_graphql(t))
+    points = insertion_points(req.with_(url="http://x/", headers=tuple(h for h in req.headers if h[0].lower() == "content-type")),
+                              limit=500) if req.body else ()
+    return (*fields, *sorted({f"{p.kind}:{p.name}" for p in points if not p.inside or p.kind == "graphql"}))
 
 
 # ── check contract ───────────────────────────────────────────────────────────
@@ -303,6 +425,8 @@ class Check:
         if point:                        # blind findings are reported later, not by the call
             from .proof import record
             extra.setdefault("origin", record("point", point))
+            if getattr(point, "inside", ""):
+                extra["detail"] = {**extra.get("detail", {}), "packed_as": point.inside}
         return Finding(
             check_id=i.id, title=title or i.title, severity=severity or i.severity, confidence=confidence,
             url=url, evidence=evidence, method=(request.method if request else "GET"),

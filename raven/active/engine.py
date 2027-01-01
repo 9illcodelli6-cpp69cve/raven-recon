@@ -14,12 +14,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Iterable
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import urlsplit
 
 from ..analysis import family
 from . import registry
 from .http import Req, Resp, StopScan
-from .model import Check, Finding, insertion_points
+from .model import Check, Finding, body_shape, insertion_points
 from .session import Session
 
 MAX_PASSIVE_EXCHANGES = 400
@@ -69,13 +69,7 @@ def origin_of(url: str) -> str:
 
 def request_key(req: Req) -> tuple:
     """Requests that exercise the same code path share a key (ids and values ignored)."""
-    names = ()
-    if req.body:
-        if req.body.lstrip()[:1] in ("{", "["):
-            names = (len(req.body),) if len(req.body) > 20_000 else tuple(sorted(
-                p.name for p in insertion_points(req, limit=500) if p.kind == "json"))
-        else:
-            names = tuple(sorted(k for k, _ in parse_qsl(req.body, keep_blank_values=True)))
+    names = (len(req.body),) if len(req.body) > 20_000 else body_shape(req)
     return (req.method, family(req.url), names)
 
 
