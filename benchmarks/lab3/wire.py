@@ -100,8 +100,10 @@ class Server:
     async def talk(self, reader, writer):
         try:
             while await self.turn(reader, writer): pass
-        except (ConnectionError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError, TimeoutError):
+        except (ConnectionError, asyncio.IncompleteReadError, TimeoutError):
             pass
+        except (asyncio.LimitOverrunError, ValueError):                            # not HTTP: say so, as a real server does
+            writer.write(Reply(b"400 Bad Request", 400, "text/plain").wire(False, False))
         finally:
             writer.close()
 
@@ -114,6 +116,7 @@ class Server:
             if colon: headers[k.strip().lower()] = (headers[k.strip().lower()] + "; " if k.strip().lower() in headers else "") + v.strip()
         if headers.get("expect", "").lower() == "100-continue": writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
         if "transfer-encoding" in headers:
+            if "content-length" in headers or headers["transfer-encoding"].lower() != "chunked": raise ValueError("ambiguous length")
             body = b""
             while size := int((await reader.readuntil(b"\r\n")).split(b";")[0], 16):
                 body += (await reader.readexactly(size + 2))[:-2]
