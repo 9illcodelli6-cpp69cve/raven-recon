@@ -14,7 +14,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from ..active.cdp import _SECRET_ENV, BrowserError, _Process, find_browser
+from ..active.cdp import BrowserError, _Process, find_browser
+from ..runtime.process_executor import child_env
 
 
 def flags(port: int, leaf_hash: str, profile: str) -> list:
@@ -49,7 +50,7 @@ class Window:
         root = hasattr(os, "geteuid") and os.geteuid() == 0
         if root:
             self.notes.append("WARNING: running as root, so the browser's own sandbox is off. Use an ordinary user")
-        env = {k: v for k, v in os.environ.items() if not _SECRET_ENV.search(k) and not k.lower().endswith("_proxy")}
+        env = child_env(display=True, proxy=False)
         if getattr(sys, "frozen", False):            # the packaged app's libraries are not the browser's
             env.pop("LD_LIBRARY_PATH", None)
         argv = [path, *flags(port, leaf_hash, str(Path(self._folder) / "profile")), *QUIET, *(["--no-sandbox"] if root else []), url]

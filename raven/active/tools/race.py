@@ -81,7 +81,7 @@ MAX_MEMBERS = 6
 MAX_ORDERS = 6              # sequential orders tried for one group
 PAUSE, IDLE, LATE = 0.25, 1.1, 1.0      # seconds: between two reads of the state, to see a clock tick, for work that ends late
 _REQUEST_LINE = re.compile(r"[A-Z]{3,20} \S+ HTTP/\d")
-_NEVER_LEFT = re.compile(r"ConnectionRefused|^DNS\b|gaierror|No route to host|Network is unreachable|WRONG_VERSION_NUMBER|"
+_NEVER_LEFT = re.compile(r"^wrong scheme|ConnectionRefused|^DNS\b|gaierror|No route to host|Network is unreachable|WRONG_VERSION_NUMBER|"
                          r"RECORD_LAYER_FAILURE|CERTIFICATE_VERIFY_FAILED|HANDSHAKE_FAILURE|does not offer HTTP/2", re.I)
 VERIFY = ("Look at the real state (balance, order list, number of redemptions): the answers alone do not prove that the action "
           "was applied more than once, an idempotent server may repeat its success message.")

@@ -1974,19 +1974,9 @@ def run_matrix(session: Session, requests: Iterable[Req], *, owner_ids=(), other
 
 def read_capture(text: str, base_url: str = "") -> tuple:
     """``(requests, [(request, recorded answer), ...])`` of a capture; only a HAR brings answers."""
-    from ..seeds import _from_imported, detect, parse
-    if detect(text) != "har":
-        return parse(text, base_url=base_url), []
-    from ...importers.har import import_har
-    try:
-        got = import_har(text)
-    except ValueError:
-        raise
-    except Exception as exc:             # a hostile file: see seeds.parse
-        raise ValueError(f"the file could not be read ({type(exc).__name__})") from None
-    requests = _from_imported(got)
-    return requests, [(req, Resp(True, r.response_status, {str(k).lower(): str(v) for k, v in (r.response_headers or {}).items()},
-                                 r.response_body or "")) for req, r in zip(requests, got.requests) if r.response_status]
+    from ..seeds import detect, exchanges
+    pairs = exchanges(text, base_url=base_url)
+    return [req for req, _ in pairs], [(req, resp) for req, resp in pairs if resp is not None] if detect(text) == "har" else []
 
 
 def run(session: Session, params: dict) -> ToolResult:
