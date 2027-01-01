@@ -373,6 +373,10 @@ _d("terraform.iam-wildcard-policy", "medium",
    "action '*' or 'service:*' on resource '*'.",
    "Administrator roles on purpose; permission boundaries, SCPs and conditions may narrow the "
    "grant.")
+_d("terraform.oidc-subject-too-wide", "medium",
+   "A role trust for GitHub Actions whose 'sub' condition is missing or does not fix the owner of the repository "
+   "('repo:acme*' also matches an account somebody else can register).",
+   "Statements that are narrowed by another condition on the same provider, such as repository_owner_id.")
 _d("terraform.plaintext-credential", "high",
    "A literal credential in an attribute, variable default, locals value, tfvars entry or "
    "embedded script text.",
@@ -828,6 +832,9 @@ _ASSIGN_LINE = re.compile(
     r"\s{0,4}[=:]\s{0,4}(.{0,1024})")
 
 
+_CONDITION_KEY_LINE = re.compile(r"\s{0,64}\"[A-Za-z0-9.\-]{1,128}:[A-Za-z][A-Za-z0-9_/\-]{0,127}\"\s{0,4}[=:]")
+
+
 def _drop_trailing_comment(value: str) -> str:
     """Cut an unquoted value at the first whitespace-then-# (plain string search, no regex)."""
     cut = min((index for index in (value.find(" #"), value.find("\t#")) if index >= 0), default=-1)
@@ -847,7 +854,8 @@ def _scan_text_credentials(out: _Out, prefix: str, text: str, location: str, whe
         if len(stripped) < 6 or stripped[0] in "#;/":
             continue
         where_line = f"{location} line {number}" if location else f"line {number}"
-        match = _ASSIGN_LINE.match(line)
+        # "token.actions.githubusercontent.com:sub": "repo:..." names an IAM condition key, not a token
+        match = None if _CONDITION_KEY_LINE.match(line) else _ASSIGN_LINE.match(line)
         cred = None
         if match:
             value = match.group(2).strip().rstrip(",;")
@@ -3282,8 +3290,60 @@ def _tf_policy_check(out: _Out, where: str, statements: list, native: bool) -> N
                 refs=(_REF_IAC,))
 
 
-def _tf_credentials(out: _Out, name: Any, value: Any, where: str, context: str, depth: int = 0) -> None:
-    """Probe literal values of an attribute (and of nested lists/objects/blocks) for credentials."""
+_GITHUB_OIDC = "token.actions.githubusercontent.com:"
+
+
+def _trust_conditions(statement: dict) -> list:
+    """``(operator, context key, values)`` of a statement, from ``Condition`` maps and ``condition`` blocks."""
+    out: list = []
+    for key, value in list(statement.items())[:32]:
+        if str(key).lower() != "condition":
+            continue
+        for row in _dicts(value):
+            if "variable" in row:
+                out += [(op, name, _strings(row.get("values"))) for op in _strings(row.get("test"))
+                        for name in _strings(row["variable"])]
+            else:
+                out += [(str(op).lower(), str(name).lower(), _strings(item)) for op, names in list(row.items())[:32]
+                        if isinstance(names, dict) for name, item in list(names.items())[:64]]
+    return out
+
+
+def _tf_trust_check(out: _Out, where: str, statements: list) -> None:
+    """GitHub Actions trust: the owner in ``sub`` has to be a fixed name."""
+    for index, statement in enumerate(statements[:MAX_LIST_ITEMS]):
+        lowered = {str(key).lower(): item for key, item in list(statement.items())[:32]}
+        actions = _strings(lowered.get("actions", lowered.get("action")))
+        if _strings(lowered.get("effect")) == ["deny"] or "sts:assumerolewithwebidentity" not in actions:
+            continue
+        rows = [row for row in _trust_conditions(statement) if row[1].startswith(_GITHUB_OIDC)]
+        if not rows or any("owner" in name or name.endswith(":repository") for _op, name, _values in rows):
+            continue
+        subjects = [(op, value) for op, name, values in rows if name == _GITHUB_OIDC + "sub" for value in values]
+        named = any(name == _GITHUB_OIDC + "sub" for _op, name, _values in rows)
+        if named and not subjects:
+            continue                            # a variable or another expression: not known
+        wide = sorted({value for op, value in subjects if "like" in op and re.search(r"[*?]", value.split("/", 1)[0])})
+        if wide or not named:
+            out.add("terraform.oidc-subject-too-wide",
+                    "GitHub Actions trust does not fix the owner of the repository" if named
+                    else "GitHub Actions trust has no condition on the repository", "medium", 0.8,
+                    evidence=f"{_GITHUB_OIDC}sub " + (f"like {', '.join(wide[:3])}" if named else "is not checked"),
+                    location=f"{where} statement[{index}]",
+                    detail={"subjects": wide[:MAX_ITEMS],
+                            "note": "Workflows of any repository that matches can take the role. Confirm the pattern; "
+                                    "do not register an account to prove it."},
+                    refs=(_REF_IAC,))
+
+
+def _tf_credentials(out: _Out, name: Any, value: Any, where: str, context: str, depth: int = 0,
+                    condition: bool = False) -> None:
+    """Probe literal values of an attribute (and of nested lists/objects/blocks) for credentials.
+
+    Inside an IAM ``condition`` a name such as ``token.actions.githubusercontent.com:sub`` is a context key and says
+    nothing about its value, which then counts only when it has the shape of a known token."""
+    if condition and isinstance(name, str) and ":" in name:
+        name = ""
     if isinstance(value, str):
         if "\n" in value:
             _scan_text_credentials(out, "terraform", value, f"{where} {_name(name, 60)}", "embedded text")
@@ -3297,10 +3357,11 @@ def _tf_credentials(out: _Out, name: Any, value: Any, where: str, context: str, 
             _emit_credential(out, "terraform", name, cred, where, context)
     elif depth < 8 and isinstance(value, dict):
         for key, item in list(value.items())[:MAX_LIST_ITEMS]:
-            _tf_credentials(out, key, item, where, context, depth + 1)
+            _tf_credentials(out, key, item, where, context, depth + 1,
+                            condition or isinstance(key, str) and key.lower() == "condition")
     elif depth < 8 and isinstance(value, list):
         for item in value[:MAX_LIST_ITEMS]:
-            _tf_credentials(out, name, item, where, context, depth + 1)
+            _tf_credentials(out, name, item, where, context, depth + 1, condition)
 
 
 def _check_terraform(out: _Out, root: _Block) -> None:
@@ -3321,6 +3382,7 @@ def _check_terraform(out: _Out, root: _Block) -> None:
         kind = block.labels[0].lower() if block.labels else ""
         if block.kind == "data" and kind == "aws_iam_policy_document":
             _tf_policy_check(out, where, _dicts(body.get("statement")), True)
+            _tf_trust_check(out, where, _dicts(body.get("statement")))
         if block.kind != "resource":
             continue
         _tf_network_checks(out, kind, body, where)
@@ -3330,6 +3392,7 @@ def _check_terraform(out: _Out, root: _Block) -> None:
         policies = [body.get("policy")] + [inner.get("policy") for inner in _dicts(body.get("inline_policy"))]
         for policy in policies:
             _tf_policy_check(out, where, _policy_statements(policy), False)
+        _tf_trust_check(out, where, _policy_statements(body.get("assume_role_policy")))
 
 
 def review_terraform(text: Any) -> list[Signal]:
