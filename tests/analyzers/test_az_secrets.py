@@ -145,6 +145,7 @@ def _positive_cases():
     add("basic-auth-url", "Ba" + fake(14, B62, "ba"), "https://deploy:{s}@git.internal.corp/repo.git")
     add("authorization-header", fake(40, B64URL, "authz"), "Authorization: Bearer {s}")
     add("generic-api-key", fake(32, B62, "gen1"), 'apiKey:"{s}"')
+    add("server-side-key", fake(32, B62, "svc"), "const SERVICE_KEY = '{s}';")
     add("generic-password", "Xy7!" + fake(8, B62, "pw"), 'dbPassword: "{s}"')
     add("generic-unquoted-assignment", fake(40, B62, "unq"), "\nSERVICE_API_KEY={s}\n")
     return cases

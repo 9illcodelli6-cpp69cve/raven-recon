@@ -442,7 +442,7 @@ def intel(text: str) -> dict:
             "hosts": [(m[1].lower(), m[2] or "") for m in _HOST.finditer(text)][:5000], "libraries": libs}
 
 
-# Formats that are a credential by the provider's own definition. Everything else goes to "review".
+# Formats that are a credential by the provider's own definition, and names that say so. Everything else goes to "review".
 SECRET_RULES = frozenset((
     "aws-secret-access-key aws-mws-auth-token azure-storage-account-key digitalocean-token heroku-api-key-prefixed "
     "github-personal-access-token github-oauth-token github-app-token github-refresh-token github-fine-grained-pat "
@@ -450,7 +450,7 @@ SECRET_RULES = frozenset((
     "telegram-bot-token discord-webhook-url discord-bot-token stripe-live-secret-key stripe-live-restricted-key "
     "square-oauth-secret shopify-access-token google-oauth-client-secret sendgrid-api-key mailchimp-api-key "
     "anthropic-api-key openai-api-key huggingface-token postman-api-key databricks-token newrelic-user-api-key "
-    "linear-api-key").split())
+    "linear-api-key server-side-key").split())
 
 
 def _inside_blob(text: str, signal) -> bool:
@@ -623,7 +623,7 @@ def _secret_finding(session, signal, source: str, file_url: str, repeats: dict) 
         check_id="js.secret", title=signal.title.replace(" observed", "") + " in client-side JavaScript",
         severity="medium" if rule == "google-oauth-client-secret" else signal.severity,
         confidence="firm" if same else "tentative", url=file_url, param=mark, point="fingerprint",
-        evidence=f"{source} line {signal.detail['line']}: {signal.evidence}. Key format check only: not tried "
+        evidence=f"{source} line {signal.detail['line']}: {signal.evidence}. {'Judged by its name' if rule == 'server-side-key' else 'Key format check only'}: not tried "
                  f"against the provider." + (" Same value on a second request." if same else ""),
         request=Req(file_url), response=resp, cwe="CWE-798",
         description="Everybody who can load this file can read the value. Whether it is active, and what it may do, "

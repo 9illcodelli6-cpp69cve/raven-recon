@@ -362,6 +362,9 @@ def run_parsed(args) -> int:
                 _print_findings(report.findings)
                 print(f"{len(report.findings)} findings, {len(report.signals)} passive signals, {report.requests_sent} requests"
                       + (f" (stopped: {clean(report.stopped, 200)})" if report.stopped else ""))
+                from .report import lead_lines
+                for line in lead_lines(report.signals):
+                    print(clean(line, 500))
                 if report.coverage:
                     print("coverage: " + clean(report.coverage.line(), 400))
                 notes = report.skipped + report.errors

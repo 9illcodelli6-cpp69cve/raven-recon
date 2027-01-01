@@ -12,11 +12,12 @@ both verified findings and review signals.
 from __future__ import annotations
 
 import contextvars
+import json
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import islice, zip_longest
 from typing import Iterable, Iterator, Optional
 from urllib.parse import urlsplit
@@ -125,17 +126,57 @@ def group_signal(rows: dict, row: dict) -> None:
         have["urls"] += fresh[:max(0, MAX_SIGNAL_URLS - len(have["urls"]))]
 
 
+MAX_WRITES = 500                # requests of the seeds that are kept to look for leads in
+
+
 class PassiveObserver:
-    """Feeds live exchanges to the passive analyzers, once per endpoint family and status."""
+    """Feeds live exchanges to the passive analyzers, once per endpoint family and status. ``review`` takes the requests
+    themselves, sent or held back, and names what is worth a try by hand (``analyzers.logic_leads``)."""
 
     def __init__(self):
         self._seen: set = set()
         self._signals: dict = {}
+        self._writes: dict = {}         # request key -> (what logic_leads reads of it, its endpoint)
+        self._answers: dict = {}        # endpoint -> [answers, whether one spoke of a limit]
         self._lock = threading.Lock()
+
+    def review(self, req: Req, resp: Optional[Resp] = None, signed_in: bool = False) -> None:
+        from ..analyzers.logic_leads import Seen, leads
+        points = insertion_points(req, limit=MAX_INPUTS)
+        seen = Seen(req.method, req.url, tuple((p.kind, p.name, p.value[:100]) for p in points), _operation(req), resp.status if resp else 0,
+                    body=resp.body[:MAX_PASSIVE_BODY] if resp else "", signed_in=signed_in)
+        with self._lock:
+            if req.state_changing:
+                if len(self._writes) < MAX_WRITES:
+                    self._writes.setdefault(request_key(req), (replace(seen, body=""), _endpoint(req)))
+                return
+        for s in leads(seen):
+            with self._lock:
+                group_signal(self._signals, {**s.to_dict(), "url": req.url, "method": req.method})
+
+    def _leads(self) -> dict:
+        """Leads in the writes, with what the whole scan saw of their answers."""
+        from ..analyzers.logic_leads import leads
+        rows: dict = {}
+        for seen, endpoint in self._writes.values():
+            count, limited = self._answers.get(endpoint, (0, False))
+            for s in leads(replace(seen, answers=count, status=429 if limited else seen.status)):
+                group_signal(rows, {**s.to_dict(), "url": seen.url, "method": seen.method})
+        return rows
+
+    def _count(self, req: Req, resp: Resp) -> None:
+        from ..analyzers.logic_leads import limited
+        endpoint, told = _endpoint(req), limited(resp.headers, resp.body, resp.status)
+        with self._lock:
+            if endpoint in self._answers or len(self._answers) < MAX_WRITES:
+                row = self._answers.setdefault(endpoint, [0, False])
+                row[0], row[1] = row[0] + 1, row[1] or told
 
     def __call__(self, req: Req, resp: Resp) -> None:
         if not resp.ok:
             return
+        if req.state_changing:
+            self._count(req, resp)
         key = (family(req.url.split("?")[0]), resp.status, resp.content_type)
         with self._lock:
             if key in self._seen or len(self._seen) >= MAX_PASSIVE_EXCHANGES:
@@ -152,7 +193,22 @@ class PassiveObserver:
     def signals(self) -> list:
         rank = {"high": 0, "medium": 1, "low": 2, "info": 3}
         with self._lock:
-            return sorted(self._signals.values(), key=lambda s: (rank.get(s["severity"], 9), -s["confidence"], s["kind"]))
+            return sorted([*self._signals.values(), *self._leads().values()], key=lambda s: (rank.get(s["severity"], 9), -s["confidence"], s["kind"]))
+
+
+def _endpoint(req: Req) -> tuple:
+    return req.method, family(req.url.split("?")[0]), _operation(req)
+
+
+def _operation(req: Req) -> str:
+    """The text of a GraphQL operation: all of them share one address."""
+    if "graphql" not in req.content_type and '"query"' not in req.body[:100_000]:
+        return ""
+    try:
+        doc = json.loads(req.body)
+        return str(doc.get("query") or "")[:4000] if isinstance(doc, dict) else ""
+    except (ValueError, RecursionError):
+        return ""
 
 
 def merge_findings(findings: Iterable[Finding]) -> list:
@@ -228,6 +284,7 @@ class Scanner:
         self._later: list = []                  # units that an earlier run settled, per phase
         self._checks: list = []
         self._log = session.log
+        self._observer: Optional[PassiveObserver] = None
 
     # ── one check ────────────────────────────────────────────────────────────
     def _error(self, text: str) -> None:
@@ -280,6 +337,8 @@ class Scanner:
             self._all_of(t, "no_answer", SILENT)
             return
         t.base = base.samples[0]
+        if t.normal is None and self._observer:
+            self._observer.review(t.req, t.base, t.identity == "session")
         t.normal = Normal(t.base, t.req.url)    # again each time: a session can end during the scan
 
     def _all_of(self, t: _Target, outcome: str, reason: str) -> None:
@@ -498,6 +557,11 @@ class Scanner:
         observer = PassiveObserver() if opt.passive else None
         if observer:
             ses.client.observers.append(observer)
+        self._observer = next((o for o in ses.client.observers if isinstance(o, PassiveObserver)), None)      # or the caller's own
+        if self._observer:
+            for t in targets:
+                if t.req.state_changing:        # held back or not: the request itself is the lead
+                    self._observer.review(t.req, None, t.identity == "session")
         undo = self._watch()
         jobs = []
         pool = ThreadPoolExecutor(max_workers=max(1, min(opt.workers, 16)), thread_name_prefix="raven-active")
