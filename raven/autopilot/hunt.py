@@ -2,6 +2,7 @@
 
     rules  ->  robots.txt  ->  recon (subdomains, fingerprint, crawl)
            ->  [ facts select skills  ->  their checks on the requests they fit  ->  their tools  ->  checks on what is new ]  x rounds
+           ->  the two-account replay judged again where evidence came later  ->  hosts named on the way, when in scope
            ->  the other allowed checks, the severe ones first, with what is left of the budget
            ->  every finding is proved again from scratch  ->  chain suggestions  ->  what is left for the operator
 
@@ -12,12 +13,19 @@ Results are candidates. Nothing is ever submitted or published from here.
 An origin that turns up during the run gets no request before its robots.txt was read. A tenth of the budget, and
 in Auto of the time, is kept for proving. When Auto's time is over the run ends; it does not wait for answers.
 
+A request goes from one stage to the next whole: method, headers and body, not only its address. An endpoint counts as
+tested by a check only when the check had an answer to work on; the rest is listed in ``coverage`` with the reason.
+
 ``dry_run`` walks the same way without sending: it shows the limits and the first steps.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+import secrets
 import time
+from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from typing import Callable, Dict, Iterable, List, Optional
@@ -25,12 +33,14 @@ from urllib.parse import urljoin, urlsplit
 
 from ..active import registry
 from ..active.engine import ScanOptions, Scanner, merge_findings, origin_of, request_key
-from ..active.http import Req, StopScan
+from ..active.http import Req, StopScan, is_credential
+from ..active.model import Finding
 from ..active.session import Session, coerce_params
-from ..analysis import clean, priority
+from ..analysis import clean, family, priority
 from ..scope import canonical_url, origin
 from .guard import AUTO, Guard
-from .surface import Surface
+from .report import serious
+from .surface import Surface, is_description, own_headers
 
 RESERVE = 0.10                  # share of the budget and of Auto's time kept for proving findings again
 ROBOTS_HOPS = 5                 # redirects followed to a robots.txt (RFC 9309)
@@ -42,10 +52,19 @@ OPERATOR_TOOLS = {"race": "state_changing", "h2race": "state_changing", "upload"
                   "llm": "state_changing", "oob-listen": "safe", "contract": "safe", "mobile": "safe", "routes": "safe"}
 
 WATCHED = frozenset({"browser", "fingerprint"})     # tools whose requests are ordinary visits, not guesses
+NOTICED = frozenset({"jsrecon", "discover", "params"})     # their answers only tell of API descriptions and hosts
+MAX_NAMED = 30                  # hosts taken over from certificates, scripts and headers
+MAX_SPECS = 10                  # API descriptions tested in one run
+# Somebody else got account A's answer, and what shows whose it is may have turned up later.
+UNDECIDED = frozenset({"same-content", "reduced-view"})
+NO_USE = {401: "the session is not accepted there", 403: "access is refused", 404: "nothing is there", 405: "another method is needed",
+          400: "the request is not complete", 422: "the request is not complete"}
 # What feeds the others first, then what finds most per request, then the guesses.
 _OWN_PAGE = re.compile(r"/(?:me|self|whoami|profile|my-?profile|account|my-?account|user-?info|current-?user|session|settings)/?$", re.I)
+_ORDINARY_API = re.compile(r"GraphQL|Swagger|ReDoc|OpenAPI|documentation|WordPress REST", re.I)      # no debug routes
 _MARK = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,4}|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|(?<![\w.])\d{6,19}(?![\w.])", re.I)
-TOOL_ORDER = ("history", "jsrecon", "authz", "apitest", "graphql", "mcp", "grpc", "browser", "params", "discover")
+# The replay comes after the API description: lists and objects in one batch are judged together.
+TOOL_ORDER = ("history", "jsrecon", "apitest", "authz", "graphql", "mcp", "grpc", "browser", "params", "discover")
 
 
 @dataclass(frozen=True)
@@ -89,6 +108,8 @@ class HuntResult:
     capsules: list = field(default_factory=list)
     facts: list = field(default_factory=list)
     origins: list = field(default_factory=list)
+    named_hosts: list = field(default_factory=list)         # origin, source: taken over from an answer, in scope
+    coverage: dict = field(default_factory=dict)            # requests, checks, pairs, tested, gaps
     not_tested: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     stopped: str = ""
@@ -110,6 +131,10 @@ class Hunt:
         self._signals: dict = {}
         self._proof: Dict[tuple, dict] = {}         # finding key -> verdict (a check's own detail may hold a "proof" too)
         self._tested: set = set()                   # (check id, request key)
+        self._why: Dict[tuple, str] = {}            # (check id, request key) offered but not tested -> why
+        self._tries: Dict[tuple, int] = {}          # the same, without an answer: how often
+        self._engine_coverage = None                # raven.active.coverage.Coverage of all scans, merged
+        self._status: Dict[tuple, int] = {}         # request key -> first answer to the unchanged request
         self._tools_done: set = set()
         self._ran: Dict[str, set] = {}              # skill -> what ran for it
         self._tool_data: dict = {}
@@ -123,6 +148,11 @@ class Hunt:
         self._met: set = set()
         self._reading: set = set()                  # origins whose robots.txt is being read: it may redirect
         self._eager = False                         # read such a robots.txt at once (subdomain probes)
+        self._ledger = _ledger()
+        self._marks: set = set()                    # what only account A's own pages show
+        self._replays: Dict[tuple, dict] = {}       # request key -> how the two-account replay judged it, and with what
+        self._judged = False                        # the second look at it is done
+        self._spec_of: Dict[tuple, str] = {}        # finding key -> the API description it came from
         recipe = getattr(session.login, "recipe", None)
         self._login = {origin_of(s.url) for s in (*recipe.steps, recipe.check) if s} if recipe else set()
 
@@ -131,7 +161,7 @@ class Hunt:
         started = self._clock()
         self.client.gate, before = self._gate, self.client.gate
         self._in_scope, self.client._allows = self.client._allows, self._allowed
-        self.client.observers.append(self.guard.after)
+        self.client.observers += [self.guard.after, self._first_answer]
         self.client.record, self.client.ended = self.guard.after, self.guard.ended
         self.client.rate = min(self.client.rate, self.guard.rules.rate)
         self.client.total_rate = True
@@ -154,6 +184,7 @@ class Hunt:
         try:
             self.client.max_requests, self._keep_time = self._limit, 0.0
             if not self.opt.dry_run and not self._over():
+                self._judge_again()                  # when the run ended before it got there
                 self._prove()
         except StopScan as exc:
             self.result.stopped = self.result.stopped or str(exc) or "stopped"
@@ -162,6 +193,7 @@ class Hunt:
             self.result.stopped = "interrupted"
         finally:
             self.client.observers.remove(self.guard.after)
+            self.client.observers.remove(self._first_answer)
             self.client.record, self.client.ended = None, lambda: ""
             self.client.gate, self.client._allows = before, self._in_scope
         self._finish()
@@ -201,6 +233,7 @@ class Hunt:
         for number in range(1, min(self.opt.max_rounds, MAX_ROUNDS) + 1):
             if not self._round(number):
                 break
+        self._judge_again()
         if self.opt.sweep:
             self._sweep()
 
@@ -213,7 +246,7 @@ class Hunt:
                 self.result.not_tested.append(f"{req.url}: {why}"[:400])
                 continue
             req = req.with_(url=canonical_url(req.url))
-            self.surface.add(req)
+            self._add(req)
             out.append(origin_of(req.url))
         if not out and (targets or seeds):           # never test something else instead
             raise StopScan("none of the addresses you gave may be tested under the scope and the rules")
@@ -307,13 +340,47 @@ class Hunt:
             self.session.log(f"{step.id} {state}: {note}")
 
     @contextmanager
-    def _watching(self):
+    def _watching(self, observer=None):
         """Recon answers become facts; answers to probes do not."""
-        self.client.observers.append(self.surface.observe)
+        observer = observer or self.surface.observe
+        self.client.observers.append(observer)
         try:
             yield
         finally:
-            self.client.observers.remove(self.surface.observe)
+            self.client.observers.remove(observer)
+
+    def _first_answer(self, req: Req, resp) -> None:
+        """What the endpoint said to the request itself, before any check changed it."""
+        if not resp.ok or req.state_changing:
+            return
+        key = request_key(req)
+        known, good = self.surface.requests.get(key), 200 <= resp.status < 300
+        if known is None or known.url != req.url or not own_headers(req) >= own_headers(known) or key in self._status and not good:
+            return
+        if good and not 200 <= self._status.get(key, 0) < 300:
+            self._debug_route(req, resp)
+        self._status[key] = resp.status
+
+    def _debug_route(self, req: Req, resp) -> None:
+        """A debug or management address that answers with data. The page of a single page app answers everywhere and says nothing."""
+        from ..analyzers.debug_endpoints import analyze_debug_endpoints
+        for x in analyze_debug_endpoints({"url": req.url, "status": resp.status, "headers": dict(resp.headers), "body": resp.body[:20_000]}):
+            if x.severity in ("medium", "high") and not _ORDINARY_API.search(x.title) and not (resp.is_html and x.kind.endswith("debug-path")):
+                self._signal({**x.to_dict(), "url": req.url, "count": 1})
+
+    def _signal(self, row: dict) -> None:
+        url = str(row.get("url", ""))
+        self._signals.setdefault((row.get("kind"), family(url.partition("?")[0]) if "://" in url else url, row.get("location")), row)
+
+    def _add(self, req: Req) -> bool:
+        """Into the surface. A request that says more than the one tested before is tested again."""
+        new = self.surface.add(req)
+        if new and self.surface.richer:
+            keys, self.surface.richer = self.surface.richer, set()
+            self._tested = {pair for pair in self._tested if pair[1] not in keys}
+            for key in keys:
+                self._status.pop(key, None)
+        return new
 
     def _tool(self, name: str, title: str, quota: int, urls=(), skills=(), risk="safe", **params):
         """One run of an engine tool, once per parameter set."""
@@ -330,22 +397,83 @@ class Hunt:
             return None
 
         def work():
-            if name not in WATCHED:
+            if name not in WATCHED | NOTICED:
                 return module.run(self.session, coerce_params(module, params))
-            with self._watching():
+            with self._watching(self.surface.notice if name in NOTICED else None):
                 return module.run(self.session, coerce_params(module, params))
+
         def take(out):
             self._findings += out.findings
+            if out.findings and name == "apitest":
+                self._spec_of.update((f.key(), params["spec"]) for f in out.findings)
+            self._named(out.hosts, f"the {name} tool")
+            for req in self._whole(out):
+                if not self.guard.refuses(req.url):
+                    self._add(req)
+            self._gaps(name, out.data if isinstance(out.data, dict) else {})
+            other_method = self._other_method(out)
             for url in out.urls[:3000]:
                 try:
                     url = canonical_url(str(url))
                 except (ValueError, UnicodeError):
                     continue
-                if not self.guard.refuses(url):
-                    self.surface.add(Req(url))
+                if not self.guard.refuses(url) and url not in other_method:
+                    self._add(Req(url))
             for skill in skills:
                 self._ran.setdefault(skill, set()).add(name)
         return self._step(title, work, urls=urls, requests=quota, skills=skills, risk=risk, tags=(name,), why=module.HELP, take=take)
+
+    @staticmethod
+    def _whole(out) -> list:
+        """Complete requests a tool hands on: a field of its own, or the valid ones of an API test."""
+        reqs = [r for r in getattr(out, "requests", None) or () if isinstance(r, Req)]
+        for row in (out.data.get("seeds") if isinstance(out.data, dict) else None) or ():
+            if isinstance(row, dict) and isinstance(row.get("url"), str):
+                headers = {k: v for k, v in (row.get("headers") or {}).items() if not is_credential(k)}
+                reqs.append(Req(row["url"], row.get("method") or "GET", headers, row.get("body") or ""))
+        return reqs[:3000]
+
+    def _other_method(self, out) -> set:
+        """Routes ``discover`` knows from their ``Allow`` header only: a GET says nothing about them."""
+        found = out.data.get("found") if isinstance(out.data, dict) else None
+        rows = [h for h in found or () if isinstance(h, dict) and h.get("method") == "OPTIONS" and "GET" not in str(h.get("allow")).upper()]
+        for h in rows[:50]:
+            self.guard.hold(f"{clean(h.get('allow') or 'POST', 60)} {_path(h['url'])}", "a route that does not answer GET: its body is for you to fill in",
+                            urls=[h["url"]], risk="state_changing")
+        return {h["url"] for h in rows}
+
+    def _gaps(self, name: str, data: dict) -> None:
+        """What a tool itself says it did not test."""
+        notes = [f"two-account replay: {w}" for w in data.get("warnings") or ()] if name == "authz" else []
+        if name == "apitest":
+            left: Dict[str, list] = {}
+            for row in data.get("operations") or ():
+                if row.get("reason") or row.get("status") != "tested":
+                    left.setdefault(row.get("reason") or row.get("status"), []).append(row["operation"])
+            notes = [f"API description, {len(ops)} operation(s), e.g. {ops[0]}: {why}" for why, ops in left.items()]
+        self.result.not_tested += [clean(n, 400) for n in notes[:30]]
+
+    def _named(self, hosts: Iterable[str], source: str) -> None:
+        """Hosts that an answer named. Only those the scope already allows are visited, like any origin that turns up:
+        robots.txt first, no session unless the operator named the host."""
+        ports = self.session.scope.ports
+        for host in list(hosts)[:500]:
+            bare = "://" not in host
+            urls = [host] if not bare else ["https://%s/"] if 443 in ports else [f"http://%s:{p}/" for p in ports[:3]]
+            for url in urls:
+                try:
+                    base = origin_of(canonical_url(url % host if bare else url))
+                except (ValueError, UnicodeError):
+                    continue
+                name = urlsplit(base).hostname
+                if not self._in_scope(base) or base in self._met or base in self._later \
+                        or bare and any(urlsplit(o).hostname == name for o in (*self._met, *self._later)):
+                    continue
+                if len(self.result.named_hosts) >= MAX_NAMED:
+                    self.result.not_tested.append(f"{base}: named by {source}, but {MAX_NAMED} such hosts were taken already"[:400])
+                    return
+                self.result.named_hosts.append({"origin": base, "source": clean(source, 200)})
+                self._later.setdefault(base, [])
 
     def _new(self, name: str, items: Iterable, limit: int) -> list:
         """The first ``limit`` of ``items`` that this tool was not given before."""
@@ -440,6 +568,8 @@ class Hunt:
 
     def _meet(self) -> None:
         """Origins that turned up meanwhile: robots.txt, then the same recon."""
+        for name, where in list(self.surface.names.items()):
+            self._named([name], where)
         while not self.opt.dry_run:
             fresh = [o for o in dict.fromkeys([*self.surface.origins(), *list(self._later)])
                      if o not in self._met and self._in_scope(o) and not self.guard.knows_robots(o)][:MAX_ORIGINS - len(self._met)]
@@ -451,7 +581,7 @@ class Hunt:
             for base in fresh:
                 for url in [base, *self._later.pop(base, ())]:
                     if not self.guard.refuses(url):
-                        self.surface.add(Req(url))
+                        self._add(Req(url))
             self._visit(fresh)
 
     def _fingerprint(self, origins: list) -> list:
@@ -486,7 +616,7 @@ class Hunt:
             return
         for req in res.requests:
             if not self.guard.refuses(req.url):
-                self.surface.add(req)
+                self._add(req)
         for url, fact in [(f.get("url") or f.get("action"), "has:form") for f in res.forms if isinstance(f, dict)]:
             if url:
                 self.surface.origin_fact(url, fact)
@@ -565,6 +695,9 @@ class Hunt:
             for base in origins[:4]:
                 quota = self._share(0.08)
                 go(name, f"Look for unlinked files and routes on {_host(base)}", quota, urls=[base], url=base, max_requests=quota)
+            for root in self._new("api roots", [r for r in surface.api_roots() if self._reads([Req(r)])], 3):
+                quota = self._share(0.05)
+                go(name, f"Look for undocumented API routes below {_path(root)}", quota, urls=[root], url=root, api=True, max_requests=quota)
         elif name == "params":
             for url in self._new(name, self._reads(surface.requests_with("has:params")), 5):
                 quota = self._share(0.03)
@@ -589,8 +722,7 @@ class Hunt:
                 # These speak POST even to read, and Auto sends GET and HEAD only.
                 go(name, f"Review the {name} endpoint {_path(url)} (sends POST)", 0.06, risk="state_changing", urls=[url], url=url)
         elif name == "apitest":
-            for req in surface.requests_with("has:openapi")[:5]:
-                self._openapi(req, skills)
+            self._specs(skills)
         elif name == "browser":
             from ..active.cdp import find_browser
             if not self.opt.browser or not _quiet(find_browser):
@@ -631,48 +763,207 @@ class Hunt:
         urls = [r.url for r in reqs if r.method == "GET" and not dangerous(r.url) and not self._closed(r.url)]
         return sorted(dict.fromkeys(urls), key=lambda u: -_value(u))
 
-    def _openapi(self, req: Req, skills: list) -> None:
-        if ("spec", req.url) in self._tools_done or not self._reads([req]):
-            return
-        self._tools_done.add(("spec", req.url))
-        resp = self._step(f"Read the API description {_path(req.url)}", lambda: self.client.send(req), urls=[req.url], requests=1,
-                          skills=skills)
-        if resp is None or not getattr(resp, "ok", False) or not ("openapi" in resp.body[:2000] or "swagger" in resp.body[:2000]):
-            return
-        from ..active.seeds import parse
-        try:
-            for seed in parse(resp.body, "openapi", base_url=origin_of(req.url)):
-                if not self.guard.refuses(seed.url):
-                    self.surface.add(seed)
-        except Exception as exc:                     # a hostile document
-            self.result.errors.append(f"API description {req.url}: {type(exc).__name__}"[:300])
-            return
-        self._tool("apitest", f"Test the API described at {_path(req.url)}", 0.12, urls=[req.url], skills=tuple(skills),
-                   spec=resp.body, base_url=origin_of(req.url), max_requests=self._share(0.12))
+    def _specs(self, skills: list) -> None:
+        """Every API description known by now. A documentation page is read only when nothing named its description."""
+        read = self._seen.setdefault("spec", set())
+        for _ in range(4):                           # page -> settings file -> document
+            surface = self.surface
+            known = list(surface.descriptions) or list(surface.docs)
+            guessed = [r.url for r in surface.requests_with("has:openapi") if re.search(r"swagger|openapi|api-docs", urlsplit(r.url).path, re.I)]
+            todo = [u for u in dict.fromkeys([*known, *guessed]) if u not in read and self._reads([Req(u)])]
+            todo = todo[:max(0, MAX_SPECS - len(read))]
+            if not todo:
+                return
+            for url in todo:
+                read.add(url)
+                self._openapi(url, skills)
 
+    def _openapi(self, url: str, skills: list) -> None:
+        from ..active.seeds import parse
+        from ..active.tools.apitest import located
+        text = self.surface.descriptions.get(url, "")
+        if not text:
+            resp = self._step(f"Read the API description {_path(url)}", lambda: self.client.send(Req(url)), urls=[url], requests=1, skills=skills)
+            if resp is None or not getattr(resp, "ok", False):
+                return
+            text = resp.body
+            if not is_description(text):             # a page that shows one, or the page's settings
+                before = len(self.surface.descriptions)
+                self.surface.notice(Req(url), resp)
+                self.surface.settings(url, text)
+                if len(self.surface.descriptions) == before and resp.is_html and url in self.surface.docs:
+                    self._page_scripts(url, text, skills)
+                return
+        try:
+            doc, note = located(text, url, lambda u: not self.guard.refuses(u))
+            text = json.dumps(doc, default=str)
+            seeds = parse(text, "openapi")
+        except Exception as exc:                     # a hostile document
+            self.result.errors.append(f"API description {url}: {type(exc).__name__}"[:300])
+            return
+        digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+        if digest in self._seen.setdefault("spec text", set()):
+            return                                   # the same document at another address
+        self._seen["spec text"].add(digest)
+        if note:
+            self.result.not_tested.append(clean(f"API description {url}: {note}", 400))
+        for base in dict.fromkeys(origin_of(r.url) for r in seeds):
+            if base not in self._met and self._in_scope(base):       # the API has a host of its own: its robots.txt comes first
+                self._named([base], "an API description")
+        self._meet()
+        for seed in seeds:
+            if not self.guard.refuses(seed.url):
+                self._add(seed)
+        self._tool("apitest", f"Test the API described at {_path(url)}", 0.12, urls=[url], skills=tuple(skills),
+                   spec=text, max_requests=self._share(0.12))
+
+    def _page_scripts(self, url: str, html: str, skills: list) -> None:
+        """The small script that sets a documentation page up, when the page does not do it itself."""
+        names = re.findall(r"<script[^<>]{0,300}?\ssrc\s{0,3}=\s{0,3}[\"']?([^\"'\s<>]{1,500})", html[:400_000], re.I)
+        wanted = [n for n in names if re.search(r"init|config|setup|swagger(?!-ui-(?:bundle|standalone))", n, re.I)][:2]
+        for script in self._reads([Req(urljoin(url, n)) for n in wanted]):
+            resp = self._step(f"Read the settings of the API page {_path(url)}", lambda u=script: self.client.send(Req(u)), urls=[script],
+                              requests=1, skills=skills)
+            if resp is not None and getattr(resp, "ok", False):
+                self.surface.notice(Req(script), resp)
+
+    # ── two accounts ─────────────────────────────────────────────────────────
     def _authz(self, skills: list) -> None:
-        """Reads of account A, replayed as the operator's second account and anonymously."""
+        """Reads of account A, replayed as the operator's second account and anonymously, as they were captured."""
         if not self.session.identities or "has:session" not in self.surface.given:
             return
-        urls = self._new("authz", self._reads(list(self.surface.requests.values())), 150)
-        if urls:
-            marks: list = []
-            own = [u for u in urls if _OWN_PAGE.search(urlsplit(u).path)][:3]
+        from ..active.tools.authz import is_read
+        every = list(self.surface.requests.values())
+        reqs = self._new("authz", self._whole_reads(every), 150)
+        if reqs:
+            own = self._own_pages(reqs)
             if own:
-                self._step(f"Learn what is yours from {len(own)} page(s) about your account", lambda: marks.extend(self._marks(own)),
+                self._step(f"Learn what is yours from {len(own)} page(s) about your account", lambda: self._learn_marks(own),
                            why="Reads them as both accounts: what only the first one sees marks its data.",
-                           requests=2 * len(own), urls=own, skills=tuple(skills))
-            self._tool("authz", f"Replay {len(urls)} reads as your second account", 0.25, urls=urls[:50], skills=tuple(skills),
-                       requests="\n".join(urls), owner_ids=marks, max_requests=self._share(0.25))
+                           requests=2 * len(own), urls=[r.url for r in own], skills=tuple(skills))
+            self._replay(f"Replay {len(reqs)} reads as your second account", reqs, 0.25, skills=skills)
+        posts = self._new("authz posts", [r for r in every if r.method != "GET" and is_read(r) and not self._closed(r.url)], 50)
+        if posts:                                    # GraphQL queries: reads that need POST
+            self._replay(f"Replay {len(posts)} GraphQL queries as your second account (sends POST)", posts, 0.15, skills=skills,
+                         risk="state_changing")
 
-    def _marks(self, urls: list) -> list:
+    def _whole_reads(self, reqs: Iterable[Req]) -> list:
+        by = {r.url: r for r in reversed(list(reqs)) if r.method == "GET"}
+        return [by[u] for u in self._reads(by.values())]
+
+    def _own_pages(self, reqs: Iterable[Req]) -> list:
+        return [r for r in reqs if _OWN_PAGE.search(urlsplit(r.url).path)][:3]
+
+    def _replay(self, title: str, reqs: list, share: float, *, take=None, others=(), skills=(), risk="safe", why=""):
+        """One run of the two-account replay over whole requests."""
+        module = registry.tools().get("authz")
+        if module is None:
+            return None
+        quota = min(self._share(share), self.client.remaining - self._floor)
+        if quota < 1:
+            self.result.not_tested.append(f"{title}: left out, the rest of the budget is for the checks")
+            return None
+        params = coerce_params(module, {"requests": _as_har(reqs), "owner_ids": sorted(self._marks)[:20], "other_ids": list(others),
+                                        "max_requests": quota})
+
+        def work():
+            with self._watching(self._learn_ids):
+                return module.run(self.session, params)
+
+        def keep(out):
+            data = out.data if isinstance(out.data, dict) else {}
+            if take is not None:
+                return take(out, data)
+            self._findings += out.findings
+            self._gaps("authz", data)
+            here = {r.url for r in reqs}
+            for row in data.get("matrix") or ():
+                try:
+                    key = request_key(Req(row["url"], row["method"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                cells = row.get("cells") or {}
+                self._replays[key] = {"url": row["url"], "ids": bool(row.get("ids")), "finding": bool(row.get("finding")), "with": here,
+                                      "owner": (cells.get("owner") or {}).get("verdict"), "marks": len(self._marks),
+                                      "open": any(c.get("verdict") in UNDECIDED for who, c in cells.items() if who not in ("owner", "anonymous"))}
+            for skill in skills:
+                self._ran.setdefault(skill, set()).add("authz")
+        return self._step(title, work, urls=[r.url for r in reqs[:50]], requests=quota, skills=tuple(skills), risk=risk, tags=("authz",),
+                          why=why or module.HELP, take=keep)
+
+    def _learn_ids(self, req: Req, resp) -> None:
+        """Which ids the two accounts were given, from the answers the replay gets anyway."""
+        if self._ledger is None or not resp.ok:
+            return
+        other = next(iter(self.session.identities.values()), {})
+        sent = {(k.lower(), v) for k, v in req.headers}
+        who = "other" if other and all((k.lower(), v) in sent for k, v in dict(other).items()) else \
+            "owner" if any(is_credential(k) for k, _ in req.headers) else "anonymous"
+        self._ledger.learn(who, req, resp)
+
+    def _evidence_for(self, reqs: list) -> list:
+        """What can show whose objects ``reqs`` are: the account's own pages and the lists the objects stand in."""
+        by = {r.url.partition("?")[0].rstrip("/"): r for r in self._whole_reads(self.surface.requests.values())}
+        out = self._own_pages(by.values())
+        for req in reqs:
+            u = urlsplit(req.url)
+            parts = u.path.rstrip("/").split("/")
+            out += [by[at] for n in range(len(parts) - 1, 1, -1)
+                    if (at := f"{u.scheme}://{u.netloc}{'/'.join(parts[:n])}") in by and by[at] not in reqs]
+        return list(dict.fromkeys(out))[:18]
+
+    def _judge_again(self) -> None:
+        """The replay judges an answer with what it knows at that moment. Where account B got A's answer and nothing showed
+        whose it is, it is judged again when lists or account pages turned up later. Account A also asks for objects that
+        only account B was given."""
+        if self._judged or self.opt.dry_run or not self._replays:
+            return
+        self._judged = True
+        known, doubtful, swap = self.surface.requests, [], []
+        for key, row in self._replays.items():
+            req = known.get(key)
+            if req is None or row["finding"] or row["owner"] != "content" or self._closed(req.url):
+                continue
+            new = [r for r in self._evidence_for([req]) if r.url not in row["with"]]
+            if row["open"] and (new or len(self._marks) > row["marks"]):
+                doubtful.append(req)
+            elif row["ids"]:
+                swap.append(req)
+        doubtful, others = doubtful[:40], []
+        if self._ledger is not None:
+            from ..active.idledger import noun
+            from ..active.tools.authz import object_ids
+            theirs: Dict[str, list] = {}
+            for k in self._ledger.owned_only("other"):
+                theirs.setdefault(k.noun, []).append(k.value)
+            kinds = {r: {noun(s.name) for s in object_ids(r)} & theirs.keys() for r in (*doubtful, *swap)}
+            swap = [r for r in swap if kinds[r]][:10]
+            for kind in dict.fromkeys(k for r in (*doubtful, *swap) for k in sorted(kinds[r])):
+                others += theirs[kind][:2]
+        else:
+            swap = []
+        reqs = [*doubtful, *swap]
+        if not reqs:
+            return
+        share = max(1, min(int(self._limit * 0.08), self.client.remaining // 3))         # the proofs need the rest
+        title = f"Judge {len(doubtful)} replayed reads again with what was learned since" if doubtful else ""
+        if swap:
+            title += (", and ask" if title else "Ask") + f" for {len(others[:10])} object(s) of your second account on {len(swap)} endpoint(s)"
+        self._replay(title, [*self._evidence_for(reqs), *reqs], share, others=dict.fromkeys(others[:10]),
+                     why="Ownership is decided at the end, when every list and account page is known.")
+
+    def _learn_marks(self, reqs: list) -> None:
         """E-mail addresses, uuids and long ids that account A's own pages show and account B's do not."""
+        from ..active.tools.authz import strip_credentials
         other = next(iter(self.session.identities.values()))
         mine, theirs = set(), set()
-        for url in urls:
-            mine |= set(_MARK.findall(self.client.send(Req(url)).body[:200_000]))
-            theirs |= set(_MARK.findall(self.client.send(Req(url, headers=dict(other)), identity=False).body[:200_000]))
-        return sorted(mine - theirs)[:20]
+        for req in map(strip_credentials, reqs):
+            as_b = req
+            for name, value in dict(other).items():
+                as_b = as_b.with_header(name, value)
+            mine |= set(_MARK.findall(self.client.send(req).body[:200_000]))
+            theirs |= set(_MARK.findall(self.client.send(as_b, identity=False).body[:200_000]))
+        self._marks |= mine - theirs
 
     # ── checks ───────────────────────────────────────────────────────────────
     def _scan(self, plan: Dict[tuple, set], who: Dict[str, set], label: str) -> None:
@@ -689,11 +980,11 @@ class Hunt:
             if req.state_changing and not ("state_changing" in self.session.allow_risk and not self.guard.is_auto()):
                 self.guard.hold(f"{req.method} {_path(req.url)}", "a request that may write data: yours to start", urls=[req.url],
                                 risk="state_changing")
-                self._tested.update((cid, key) for cid in ids)
+                self._left(ids, key, "it may write data: held for you")
                 continue
             if dangerous(req.url):
                 self.guard.hold(f"Checks on {_path(req.url)}", "the address looks like a log-out or a deletion", urls=[req.url])
-                self._tested.update((cid, key) for cid in ids)
+                self._left(ids, key, "the address looks like a log-out or a deletion: held for you")
                 continue
             base = origin_of(req.url)
             host_ids = {c for c in ids if known[c].info.scope == "host"}
@@ -725,22 +1016,23 @@ class Hunt:
             tags = {t for c in ids for t in known[c].info.tags}
             marks = set().union(*(m for m, _ in rows))
             self._tested |= marks
+            for pair in marks:
+                self._why.setdefault(pair, "the step was declined, held or did not finish")
 
             def work(ids=ids, reqs=reqs):
                 return Scanner(self.session, ScanOptions(checks=ids, workers=self.opt.workers, oob_wait=self.opt.oob_wait)).run(reqs)
 
-            def take(report, ids=ids, names=names, marks=marks):
+            def take(report, ids=ids, names=names, marks=marks, rows=rows):
                 if not hasattr(report, "signals"):
                     return
                 self._findings += report.findings
                 for signal in report.signals:
-                    self._signals.setdefault((signal.get("kind"), urlsplit(signal.get("url", "")).netloc, signal.get("location")), signal)
+                    self._signal(signal)
                 self.result.errors += report.errors[:50]
                 self.result.not_tested += report.skipped[:50]
                 for name in names:
                     self._ran.setdefault(name, set()).update(uses.get(name, set()) & set(ids))
-                if report.stopped:                   # cut short: not tested, so it is offered again or reported
-                    self._tested.difference_update(marks)
+                self._settle(report, rows)
             shown = ", ".join(ids[:6]) + (f" and {len(ids) - 6} more" if len(ids) > 6 else "")
             title = f"{label}: {shown} on {len(reqs)} request(s)"
             try:
@@ -751,6 +1043,39 @@ class Hunt:
                 if jobs[at + 1:]:
                     self.result.not_tested.append(f"{label}: {len(jobs) - at - 1} more step(s) were not reached")
                 raise
+
+    def _left(self, ids: Iterable[str], key, why: str) -> None:
+        """Not tested, and not to be offered again."""
+        for cid in ids:
+            self._tested.add((cid, key))
+            self._why[(cid, key)] = why
+
+    def _settle(self, report, rows: list) -> None:
+        """Count as tested only what really ran. An endpoint without an answer is offered once more, then reported; what a
+        limit cut off is offered again."""
+        silent = [line.partition(": ")[2] for line in report.skipped if line.startswith("no response: ")]
+        broken = Counter(line.partition(": ")[0] for line in report.errors)
+        cov = getattr(report, "coverage", None)
+        ran = _outcomes(cov)
+        if ran is not None:
+            self._engine_coverage = cov if self._engine_coverage is None else self._engine_coverage.merge(cov) or self._engine_coverage
+        elif report.stopped:                         # nobody knows how far it got
+            return self._tested.difference_update(pair for marks, _ in rows for pair in marks)
+        for marks, req in rows:
+            shown = f"{req.method} {req.url}"
+            mute = any(line and shown.startswith(line) for line in silent)
+            for pair in marks:
+                if ran is not None:
+                    why = ran(pair[0], req)
+                else:
+                    why = "no answer" if mute else "the check broke on it" if broken[pair[0]] >= len(rows) else ""
+                if not why:
+                    self._why.pop(pair, None)
+                    continue
+                self._why[pair] = why
+                self._tries[pair] = self._tries.get(pair, 0) + 1
+                if report.stopped or self._tries[pair] < 2 and why.startswith("no answer"):
+                    self._tested.discard(pair)
 
     @staticmethod
     def _index() -> list:
@@ -772,7 +1097,13 @@ class Hunt:
         from ..active import proof
         worst = RANK.get(self.opt.min_verify, 3)
         known, todo = registry.load(), []
-        for finding in merge_findings(self._findings):
+        self._prove_leaks()
+        merged = merge_findings(self._findings)
+        self._prove_access([f for f in merged if f.check_id.startswith("authz.") and RANK[f.severity] <= worst])
+        for f in merged:
+            if f.key() in self._spec_of and RANK[f.severity] <= worst:
+                self._prove_api(f)
+        for finding in merged:
             if RANK[finding.severity] > worst:
                 continue
             try:
@@ -790,16 +1121,112 @@ class Hunt:
             self._step(f"Prove again: {finding.title}", lambda cap=cap: proof.verify(self.session, cap), urls=[finding.url],
                        risk=info.risk, checks=(finding.check_id,), tags=info.tags, requests=self.client.remaining, take=take)
 
+    def _verdict(self, finding, verdict: str, reason: str) -> None:
+        self._proof[finding.key()] = {"verdict": verdict, "reason": clean(reason, 300), "rounds": 1}
+
+    def _prove_access(self, findings: list) -> None:
+        """Findings of the two-account replay: a fresh replay of just these requests, with its own control and repeat."""
+        known = self.surface.requests
+        reqs, todo = [], []
+        for f in findings:
+            req = known.get(request_key(Req(f.url, f.method, body=f.request.body if f.request else ""))) or \
+                (f.request and f.method == "GET" and Req(f.url)) or None
+            if req is None or req.state_changing:
+                self._verdict(f, "cannot_confirm", "a request that is not a plain read is not repeated: confirm it by hand")
+                continue
+            todo.append(f)
+            reqs.append(req)
+        if not todo:
+            return
+        others = []                                  # the finding may be about an object of account B
+        if any(f.detail.get("victim") != "owner" for f in todo):
+            from ..active.tools.authz import object_ids
+            others = [s.value for f in todo if f.detail.get("victim") != "owner" for s in object_ids(Req(f.url))]
+
+        def take(out, data):
+            seen = {(f.check_id, family(f.url)) for f in out.findings}
+            rows = {(r.get("method"), family(r["url"])): r.get("cells") or {} for r in data.get("matrix") or () if r.get("url")}
+            for f in todo:
+                who = str(f.detail.get("attacker", ""))
+                cell = rows.get((f.method, family(f.url)), {}).get("swap" if who == "owner" else who) or {}
+                verdict = cell.get("verdict", "")
+                if (f.check_id, family(f.url)) in seen:
+                    self._verdict(f, "reproduced", "a fresh replay with its own control and repeat showed it again")
+                elif verdict in ("denied", "soft-denied", "login"):
+                    self._verdict(f, "not_reproduced", f"now refused (HTTP {cell.get('status')})")
+                else:
+                    self._verdict(f, "cannot_confirm", f"the fresh replay judged it: {verdict or 'not reached'}")
+        self._replay(f"Prove again: {len(todo)} access finding(s)", list(dict.fromkeys([*self._evidence_for(reqs), *reqs])), 1.0 * self.client.remaining,
+                     take=take, others=list(dict.fromkeys(others))[:10], why="Replays them from scratch before they are called proven.")
+
+    def _prove_api(self, f) -> None:
+        from ..active.tools.apitest import again
+        if f.request is None or f.request.state_changing:
+            return self._verdict(f, "cannot_confirm", "a write is not repeated: confirm it by hand")
+        self._step(f"Prove again: {f.title}", lambda: again(self.session, self._spec_of[f.key()], f), urls=[f.url], tags=("apitest",),
+                   requests=min(30, self.client.remaining), take=lambda got: isinstance(got, tuple) and self._verdict(f, *got))
+
+    def _prove_leaks(self) -> None:
+        """A passive signal for a private key or a password in an answer: asked for again without a session, next to an address that
+        does not exist. Seen again, it is a finding; the value itself is never kept."""
+        from ..analyzers.secrets import scan_secrets
+        rows: Dict[tuple, dict] = {}
+        for s in self._signals.values():
+            if str(s.get("kind")).startswith("secrets.") and s.get("severity") == "high" and s.get("method", "GET") == "GET" \
+                    and not self._closed(s["url"]) and self._reads([Req(s["url"])]):
+                rows.setdefault((s["kind"], (s.get("detail") or {}).get("fingerprint")), s)
+        prints = lambda resp: {(x.kind, x.detail.get("fingerprint")) for x in scan_secrets(resp.body)} if resp.ok else set()  # noqa: E731
+        for key, s in list(rows.items())[:10]:
+            url = s["url"]
+            u = urlsplit(url)
+            nowhere = Req(f"{u.scheme}://{u.netloc}{u.path.rstrip('/').rpartition('/')[0]}/rv{secrets.token_hex(6)}")
+
+            def work(url=url, nowhere=nowhere):
+                return self.client.send(Req(url), identity=False), self.client.send(nowhere, identity=False), self.client.send(Req(url))
+
+            def take(got, s=s, key=key, url=url):
+                if not isinstance(got, tuple):
+                    return
+                anonymous, missing, mine = got
+                open_ = key in prints(anonymous)
+                s["again"] = "readable without a session" if open_ else f"HTTP {anonymous.status} without a session" \
+                    if key in prints(mine) else "not seen again"
+                if not open_ and key not in prints(mine):
+                    return
+                every = key in prints(missing)
+                f = Finding("exposure.secret", s["title"].removesuffix(" observed") + " in an answer", "high" if open_ else "medium",
+                            "confirmed" if not every else "firm", url,
+                            f"{s.get('evidence', '')} (masked). Asked again without a session: HTTP {anonymous.status}"
+                            + (", the same secret" if open_ else ", not shown; with your session it is") + ". An address that does not exist: "
+                            + ("the same secret, so every page shows it" if every else "not shown") + ".",
+                            request=Req(url), response=anonymous if open_ else mine, cwe="CWE-200",
+                            remediation="Replace the secret now, then take the route or the value out of the answer.",
+                            detail={"rule": s["kind"], "fingerprint": key[1], "not_tested": ["whether the secret still works: it was not used"]})
+                s["finding"] = True
+                self._findings.append(f)
+                self._verdict(f, "reproduced", s["again"])
+            self._step(f"Ask again for the secret seen at {_path(url)}", work, urls=[url], requests=3, take=take)
+
     def _finish(self) -> None:
         from ..active.tools.chains import suggest
         res, merged = self.result, merge_findings(self._findings)
         order = {"reproduced": 0, None: 1, "cannot_confirm": 1, "not_reproduced": 2}
         merged.sort(key=lambda f: (order.get(self._proof.get(f.key(), {}).get("verdict"), 1), f.rank))
+        open_ = {family(f.url): f for f in merged if f.check_id == "authz.unauthenticated"}
+        twice = [f for f in merged if f.check_id == "api.auth_not_enforced" and family(f.url) in open_ and f.method == open_[family(f.url)].method]
+        for f in twice:                              # one hole, seen by two tools
+            merged.remove(f)
+            open_[family(f.url)].detail["also"] = f"{f.check_id}: {f.evidence}"
         for f in merged:
             row = f.to_dict()
             row["proof"] = self._proof.get(f.key()) or {"verdict": "not_run", "reason": "found by a tool or not reached: confirm by hand"}
             res.findings.append(row)
-        res.signals = list(self._signals.values())[:500]
+        rank = {"high": 0, "medium": 1, "low": 2}
+        res.signals = sorted(self._signals.values(), key=lambda s: (not serious(s), rank.get(s.get("severity"), 3)))[:500]
+        try:
+            res.coverage = self._coverage()
+        except Exception as exc:                     # the findings must not be lost over a table
+            res.errors.append(f"coverage: {type(exc).__name__}: {exc}"[:300])
         try:
             kept = [f for f in merged if self._proof.get(f.key(), {}).get("verdict") != "not_reproduced"]
             res.chains = [c.to_dict() for c in suggest(kept, res.signals, list(self._tool_data.values()), scope=self.session.scope)][:30]
@@ -817,6 +1244,78 @@ class Hunt:
         res.not_tested = list(dict.fromkeys(res.not_tested))[:300]
         res.requests_sent = self.client.sent
         self.guard.audit.write("end", findings=len(res.findings), requests=res.requests_sent, stopped=res.stopped)
+
+
+    def _coverage(self) -> dict:
+        """How much of (request x check) really ran, and why the rest did not. ``engine``: the scanner's own table, when it has one."""
+        known, requests = registry.load(), list(self.surface.requests.items())
+        closed = {x.lower() for x in self.guard.rules.deny_checks}
+        ids = [c.info for c in known.values() if c.info.risk in self.session.allow_risk and not (c.info.needs_oob and not self.session.oob.enabled)
+               and not closed & ({c.info.id.lower()} | {t.lower() for t in c.info.tags})]
+        gaps: Dict[str, list] = {}
+        tested = 0
+        rest = f"not reached: {self.result.stopped}" if self.result.stopped else "no skill asked for it" if not self.opt.sweep else "not reached"
+        for key, req in requests:
+            missing: Dict[str, int] = {}
+            status = self._status.get(key, 0)
+            useless = status in NO_USE or status >= 500
+            refused = self.guard.refuses(req.url)
+            for info in ids:
+                pair = (info.id, key)
+                if pair in self._tested and pair not in self._why and not (useless and info.scope != "host"):
+                    tested += 1
+                    continue
+                why = refused or self._why.get(pair) or (pair in self._tested and
+                                                         f"it answered HTTP {status} ({NO_USE.get(status, 'an error')}): the checks had little to work on")
+                missing[why or rest] = missing.get(why or rest, 0) + 1
+            for why, n in missing.items():
+                row = gaps.setdefault(why, [0, 0, []])
+                row[0], row[1] = row[0] + 1, max(row[1], n)
+                row[2] += [f"{req.method} {req.url}"[:200]] if len(row[2]) < 5 else []
+        out = {"requests": len(requests), "checks": len(ids), "pairs": len(ids) * len(requests), "tested": tested,
+               "gaps": [{"why": why, "requests": n, "checks": most, "examples": shown} for why, (n, most, shown) in
+                        sorted(gaps.items(), key=lambda g: -g[1][0] * g[1][1])][:40]}
+        if self._engine_coverage is not None:
+            out["engine"] = self._engine_coverage.summary(0)
+            self.result.not_tested += self._engine_coverage.gaps()
+        return out
+
+
+def _ledger():
+    """The id ledger of the access tests, where this version has one."""
+    try:
+        from ..active.idledger import IdLedger
+    except ImportError:
+        return None
+    return IdLedger()
+
+
+def _outcomes(coverage) -> Optional[Callable]:
+    """``(check, request) -> why it did not run`` ("" = it did on at least one input), from the scanner's own table;
+    None for a scanner that keeps none."""
+    if coverage is None:
+        return None
+    from ..active.coverage import ANY, TESTED, place
+    good, bad = set(), {}
+    for check, where, mark in coverage.rows():
+        at = (check, where.method, where.endpoint, where.shape)
+        if mark.outcome in TESTED:
+            good.add(at)
+        else:
+            bad.setdefault(at, mark.outcome.replace("_", " ") + (f": {mark.reason}" if mark.reason else ""))
+
+    def why(check: str, req: Req) -> str:
+        where = place(request_key(req), "", "")
+        at = (check, where.method, where.endpoint, where.shape)
+        return "" if at in good else bad.get(at) or bad.get((check, ANY, ANY, "")) or "not run"
+    return why
+
+
+def _as_har(reqs: Iterable[Req]) -> str:
+    """Whole requests as the access test reads them."""
+    return json.dumps({"log": {"version": "1.2", "creator": {"name": "raven", "version": "1"}, "entries": [
+        {"request": {"method": r.method, "url": r.url, "httpVersion": "HTTP/1.1", "headers": [{"name": k, "value": v} for k, v in r.headers],
+                     **({"postData": {"mimeType": r.header("content-type"), "text": r.body}} if r.body else {})}} for r in reqs]}})
 
 
 def _csv(value: str) -> List[str]:

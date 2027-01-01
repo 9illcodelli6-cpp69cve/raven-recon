@@ -137,7 +137,7 @@ def run(args, log) -> int:
     import threading
     from ..active.cli import _bind, _write, build_session
     from ..active.seeds import parse
-    from .report import to_markdown
+    from .report import summary_lines, to_markdown
     if args.sarif:
         raise ValueError("auto writes no SARIF: use --json, --md or --out")
     rules = rules_from(args)
@@ -225,6 +225,8 @@ def run(args, log) -> int:
     print(clean(f"{len(result['findings'])} findings, {len(proven)} proven again, {len(result['chains'])} chains, "
                 f"{len(state['paused'])} paused hosts, {len(result['held'])} held for you, {result['requests_sent']} requests"
                 + (f" (stopped: {result['stopped']})" if result["stopped"] else ""), 500))
+    for line in summary_lines(result):
+        print(clean(line, 500))
     if out:
         print(f"written to {out}")
     return code
