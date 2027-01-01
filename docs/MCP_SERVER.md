@@ -71,8 +71,8 @@ Every tool that sends is a job, and one job runs at a time. A call waits up to 4
 everything stops.
 
 Findings, notes and the audit log stay in the workspace (default `~/.local/share/raven-recon/mcp/<scope>/`), files readable by you only. Request ids, results and coverage last as long as the server. A restarted
-server starts with a new budget. A second server for the same workspace or the same scope refuses to start, because its rate and budget would count twice. `raven-active auto`, `scan` and the desktop app do not take
-part in this lock: do not run them against the same target at the same time.
+server starts with a new budget. A second server for the same workspace or the same scope refuses to start, because its rate and budget would count twice. Nor does it start while a hunt in the app or a terminal
+works on the same site. `raven-active scan` and single tools take no part in this lock: do not run them against the same target at the same time.
 
 ## What it does not do
 

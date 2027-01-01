@@ -105,6 +105,7 @@ raven-active auto --resume hunt --mode auto --rules-reviewed      # alone again,
 
 With `--out DIR` the hunt is kept in `DIR/resume/` while it runs: findings and finished tests as they come, everything else before each step. Kill the process at any moment and nothing
 found is lost. `raven-active verify --content DIR/resume/findings.jsonl ...` reads the findings without resuming. Without `--out` nothing is kept.
+Used requests, Auto time and paused hosts are also read from the audit log, so a killed run or a changed state file gives nothing back.
 
 - What is done is not done again. A scan that was cut goes on after its last finished test; any other step that was cut (a tool, the crawl, a proof) is repeated as a whole. `robots.txt` is read
   again every time, and a login is made again.
@@ -188,7 +189,7 @@ gets JSON with `text`, `content`, `event` and `counts`; Slack and Discord read o
 | `--scope HOST[:PORT]` | host or quoted wildcard in scope; repeat for more; required unless the profile names the scope |
 | `--exclude HOST` | host to leave out |
 | `--allow-private` | allow private and loopback addresses, for your own lab only |
-| `-H`, `--header 'Name: value'` | header for every request; a session goes only to the hosts you name |
+| `-H`, `--header 'Name: value'` | header for every request; a session, and an `X-` header the program does not ask for, goes only to the hosts you name |
 | `--session-all-hosts` | send session headers to every host in scope |
 | `--identity LABEL='Name: value'` | your second test account, as headers |
 | `--identity-login LABEL=RECIPE` | the same account with a login recipe: signed in again when its session ends |
@@ -254,11 +255,11 @@ The rules are enforced by code, not by a model.
 | Scope too broad | a wildcard over a public suffix (`*.co.uk`) or a hosting service (`*.github.io`) keeps Auto off | `raven/autopilot/rules.py` |
 | Government and military hosts | a scope entry that looks like a public authority keeps Auto off; work in Manual | `raven/autopilot/rules.py` |
 | The program's text | a ban on automated testing keeps Auto off, whatever you ticked. A stated rate lowers the rate. Out-of-scope hosts and paths are left out. A ban on denial of service closes the timing and race tests, a ban on brute force closes the JWT secret test. | `raven/autopilot/rules.py`, `raven/reportkit/program_policy.py` |
-| Open questions in the text | a required header you did not give, testing hours you did not set, named weekdays, another language, a very long line: Auto stays off and says what to decide | `raven/autopilot/rules.py` |
+| Open questions in the text | a required header you did not give, testing hours you did not set, named weekdays, another language, a very long line, words about tools that do not clearly allow them, a permission somebody still has to give, a paused program, a limit on parallel requests, hosts described by a part of their name ("starting with dev-"), "only the listed hosts" with a wildcard scope: Auto stays off and says what to decide | `raven/autopilot/rules.py` |
 | Your word | without `--rules-reviewed`, `"reviewed": true` or the tick box Auto stays off | `raven/autopilot/rules.py` |
-| `robots.txt` | read before any other request of the hunt to a host. Disallowed paths are left alone, `Crawl-delay` slows the run, a server error or no answer closes the host. Missing (4xx) means no limits. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
+| `robots.txt` | read before any other request of the hunt to a host. Disallowed paths are left alone, in any case and spelling, `Crawl-delay` slows the run, a server error or no answer closes the host. Missing (4xx) means no limits. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
 | Excluded paths | also in other spellings: encoded, with dot segments, double slashes, other case, or a suffix | `raven/autopilot/guard.py` |
-| Methods | a step or check that sends a writing method is held, `smuggling.timing` included. Each finished request is looked at once more right before it leaves, whoever made it: in Auto only `GET`, `HEAD` and `OPTIONS` pass, and none with a method override (`X-HTTP-Method-Override`, `?_method=`) or a GraphQL mutation in its address | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py`, `raven/active/http.py`, `raven/active/raw.py` |
+| Methods | a step or check that sends a writing method is held, `smuggling.timing` included. Each finished request is looked at once more right before it leaves, whoever made it: in Auto only `GET`, `HEAD` and `OPTIONS` pass, and none whose address reads like an action (log-out, delete, like, join, send a reset mail, `?_method=`, `?add-to-cart=`), with a method override header in any spelling, with `X-Original-URL` or `X-Rewrite-URL` to an address that is left alone, or with a GraphQL mutation in its address | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py`, `raven/active/http.py`, `raven/active/raw.py` |
 | Risk classes | `safe` runs, `intrusive` only if you allowed it, `state_changing` never | `raven/autopilot/guard.py` |
 | Total rate | one pace for all hosts together; in the app the hunt and the agents share it | `raven/active/http.py`, `raven/autopilot/guard.py` |
 | Request and time limits | the run ends. A tenth of both is kept for proving findings. | `raven/autopilot/guard.py`, `raven/autopilot/hunt.py` |
@@ -268,7 +269,8 @@ The rules are enforced by code, not by a model.
 | Host pause | the host is paused when 9 of its last 12 answers are 429, 503, a block page or no answer; when 3 pages that had answered now show a block page; when 5 connections in a row are cut on at least 3 paths; or when two paths ask for 2 minutes or more. In the app only you can resume it; on the command line it stays paused for the run. | `raven/autopilot/guard.py` |
 | Emergency Stop | ends every job and puts the switch on Manual | `raven/api/server.py`, `raven/autopilot/app.py` |
 | Another workspace, a changed scope, a restart | the switch is back on Manual | `raven/autopilot/app.py` |
-| Audit log | if the log cannot be written, Auto ends | `raven/autopilot/guard.py` |
+| One run per site | Auto does not start while another RAVEN process (app, terminal or MCP server) works on the same registrable domain. Manual may go on. | `raven/autopilot/alone.py` |
+| Audit log | if the log cannot be written, Auto ends. It has every request that left: logins and session checks (address without query) and requests that were stopped before their answer, too. | `raven/autopilot/guard.py` |
 
 All of this except the time limit and the conditions for switching Auto on applies to a hunt in Manual too.
 `robots.txt` can be switched off in the profile or on the page; do that only if the program says so.
@@ -312,6 +314,7 @@ raven-active auto --scope app.example.com --policy rules.txt --mode auto --rules
 
 Auto then reviews GraphQL endpoints and replays GraphQL queries as your second account. A `POST` passes only when all of this holds; RAVEN parses the document itself and refuses what it is not sure about:
 
+- no field below the root says that it acts (`deleteAccount`)
 - the address is in scope and its path is a GraphQL one (`/graphql`, `/gql`, `/api/graphql`, ...), without a method override
 - the body is JSON with exactly one operation, and that is a `query`: no mutation, subscription, second operation, batch, stored query id or `extensions`, no comments, block strings or characters outside ASCII, no unknown directive
 - no field is named like an action (`deleteUser`, `sendInvite`) and no field or alias is repeated
