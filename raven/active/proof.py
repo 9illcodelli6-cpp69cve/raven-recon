@@ -296,6 +296,15 @@ def check_capsule(obj: Any) -> dict:
     return obj
 
 
+def requests(obj: Any) -> list:
+    """The stored requests that ``verify`` starts from, for whoever has to judge or show them first. Raises ``ValueError``."""
+    cap = check_capsule(obj)
+    if cap["scope"] == "exchange":
+        return [as_request(s["request"]) for s in (cap["exchange"], *cap["exchange"]["compare"])]
+    r = cap["request"]
+    return [Req(r["url"], r["method"], tuple(map(tuple, r["headers"])), r["body"])]
+
+
 @dataclass
 class Item:
     """One entry of a file: a capsule, or why there is none."""

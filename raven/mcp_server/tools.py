@@ -27,6 +27,7 @@ from .schema import validate
 from .store import VERDICTS
 
 RISK_ORDER = ("safe", "intrusive", "state_changing")
+MAX_SHOWN = 50                          # addresses of one step that a question lists (``Hunt._step`` keeps no more)
 WAIT = 45                               # seconds a call waits for its job before it hands back the job id
 METHODS = ("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE")
 NEXT = {
@@ -138,6 +139,8 @@ def operate(host: Host, args: dict, call: Any, *, kind: str, title: str, urls: L
             card: Iterable[str] = (), why: str = "", notes: Iterable[str] = ()) -> dict:
     """One guarded step as a job. ``shape(output, job)`` makes the text of its result and may add facts."""
     most = min(args.get("max_requests") or most, host.guard.rules.max_requests)
+    if len(set(urls)) > MAX_SHOWN and not (host.guard.is_auto() or host._auto_waits):
+        raise ValueError(f"the operator is shown each address, at most {MAX_SHOWN} in one question: split the call")
 
     def run(job: Job) -> None:
         op = Operation(host.session, host.guard, host.asker(job, card), title=title, why=why, urls=urls, requests=most,
@@ -167,9 +170,15 @@ def _pick(host: Host, args: dict) -> List[Req]:
     return out
 
 
+def _body(text: str) -> List[str]:
+    """A body for the operator's card. Each line has a mark, so none can pass for a line of RAVEN."""
+    return [f"Body, {len(text)} characters:", *(f"| {line}" for line in visible(text).split("\n"))] if text else []
+
+
 def _card(reqs: Iterable[Req]) -> List[str]:
-    """What a list of addresses does not show: methods and bodies."""
-    return [visible(f"{r.method} {r.url}" + (f"\n{r.body}" if r.body else "")) for r in reqs if r.method != "GET" or r.body]
+    """What a list of addresses does not show: methods, headers and bodies."""
+    return [line for r in reqs if r.method != "GET" or r.body for line in (
+        visible(f"{r.method} {r.url}", True), *(visible(f"Header {k}: {v}", True) for k, v in r.redacted_headers().items()), *_body(r.body))]
 
 
 def _tool_result(host: Host, out: Any, job: Job) -> dict:
@@ -354,7 +363,7 @@ def _http_request(host: Host, args: dict, call: Any) -> dict:
         pairs = resp.header_pairs or resp.headers.items()
         return "\n".join([f"HTTP {resp.status}", *(f"{k}: {'[REDACTED]' if is_credential(k) else v}" for k, v in pairs), "", resp.body])
     writes = method not in ("GET", "HEAD", "OPTIONS") or bool(body) or bool(odd)
-    card = [f"{method} as {visible(who, True)}", *(visible(f"{k}: {v}", True) for k, v in headers.items()), *([visible(body)] if body else []),
+    card = [f"{method} as {visible(who, True)}", *(visible(f"Header {k}: {v}", True) for k, v in headers.items()), *_body(body),
             *(["The address looks like a log-out, a deletion or another action."] if dangerous(url) else [])]
     return operate(host, args, call, kind="http_request", title=f"Send one {method} request", urls=[url], most=1, card=card,
                    risk="state_changing" if writes else "safe", shape=shape,
@@ -473,12 +482,26 @@ def _authz(host: Host, args: dict, call: Any) -> dict:
       "cannot_confirm with the reason.", {"ids": _list(_ID, "finding ids", 20, 1), "max_requests": _MOST, "wait_seconds": _WAITS}, ["ids"], sends=True)
 def _verify(host: Host, args: dict, call: Any) -> dict:
     from ..active import proof
+    from ..active.evidence import writes
     rows = [host.store.get(i) for i in args["ids"]]
     if None in rows:
         raise ValueError("no such finding")
     known = registry.load()
     todo = [r for r in rows if "capsule" in r and r["check_id"] in known]
     notes = [f"{r['id']}: made by a tool, confirm it by hand" for r in rows if r not in todo]
+    # What is judged and shown is what the capsule holds, not the address the finding gives for itself.
+    sends: Dict[str, List[Req]] = {}
+    for r in todo:
+        try:
+            sends[r["id"]] = proof.requests(r["capsule"])
+        except ValueError as exc:
+            notes.append(f"{r['id']}: {exc}")
+    if host.guard.is_auto() or host._auto_waits:
+        writing = {i for i, reqs in sends.items() if any(map(writes, reqs))}
+        notes += [f"{i}: its request may write, the operator's to start" for i in sorted(writing)]
+        sends = {i: reqs for i, reqs in sends.items() if i not in writing}
+    todo = [r for r in todo if r["id"] in sends]
+    reqs = [q for r in todo for q in sends[r["id"]]]
     if not todo:
         return host.answer({"state": "not possible"}, host.text(notes), error=True)
     infos = [known[r["check_id"]].info for r in todo]
@@ -486,7 +509,7 @@ def _verify(host: Host, args: dict, call: Any) -> dict:
 
     def work(open_: list) -> dict:
         for r in todo:
-            if r["url"] in open_:
+            if all(q.url in open_ for q in sends[r["id"]]):
                 got = proof.verify(host.session, r["capsule"])
                 done[r["id"]] = verdict = {"verdict": got.verdict, "reason": host.hide(got.reason), "rounds": len(got.rounds)}
                 host.store.proven(r["id"], verdict)
@@ -495,8 +518,8 @@ def _verify(host: Host, args: dict, call: Any) -> dict:
     def shape(out: object, job: Job) -> object:
         job.facts["verdicts"] = {i: v["verdict"] for i, v in done.items()}
         return done
-    return operate(host, args, call, kind="verify", title=f"Prove {len(todo)} finding(s) again", urls=[r["url"] for r in todo], most=300 * len(todo),
-                   risk=max((i.risk for i in infos), key=RISK_ORDER.index), checks=[i.id for i in infos], tags={t for i in infos for t in i.tags},
+    return operate(host, args, call, kind="verify", title=f"Prove {len(todo)} finding(s) again", urls=[q.url for q in reqs], most=300 * len(todo),
+                   card=_card(reqs), risk="state_changing" if any(map(writes, reqs)) else max((i.risk for i in infos), key=RISK_ORDER.index), checks=[i.id for i in infos], tags={t for i in infos for t in i.tags},
                    work=work, shape=shape, notes=notes)
 
 
