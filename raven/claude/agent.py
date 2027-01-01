@@ -27,7 +27,6 @@ from .prompts import agent_system
 from .tools import APPROVAL_TOOLS, TOOL_DEFS, ToolBox, describe
 
 APPROVAL_TIMEOUT = 1800
-OBS_PREVIEW = 3000
 DEFAULT_BUDGET_USD = 3.0
 DEFAULT_MAX_TURNS = 40
 TERMINAL = ("DONE", "FAILED", "CANCELLED", "REFUSED", "BUDGET")
@@ -125,8 +124,8 @@ class ClaudeAgentRun:
                 return None
             self._decision = decision = threading.Event()
             self.state = "WAITING_APPROVAL"
-            self.pending = {"id": uuid.uuid4().hex[:10], "tool": name, "input": describe(name, inp),
-                            "notes": notes, "since": int(time.time() * 1000)}
+            self.pending = {"id": uuid.uuid4().hex[:10], "tool": name, **self.tools.card(name, inp, notes),
+                            "since": int(time.time() * 1000)}
         self._persist()
         deadline = time.time() + APPROVAL_TIMEOUT
         decided = False
@@ -174,8 +173,8 @@ class ClaudeAgentRun:
                     text, err = self.tools.run(name, inp)
         else:
             text, err = self.tools.run(name, inp)
-        self._step(type="observation", tool=name, text=text[:OBS_PREVIEW], is_error=err)
-        return {"type": "tool_result", "tool_use_id": block.id, "content": text, "is_error": err}
+        self._step(type="observation", tool=name, text=self.tools.for_operator(text), is_error=err)
+        return {"type": "tool_result", "tool_use_id": block.id, "content": self.tools.for_model(text), "is_error": err}
 
     # ── loop ───────────────────────────────────────────────────────────────────
     def run(self) -> None:
@@ -187,6 +186,7 @@ class ClaudeAgentRun:
         messages: List[dict] = [{"role": "user", "content":
                                  f"Objective: {self.objective}\n\nCurrent RAVEN workspace scope: {scope}\n"
                                  f"Mode at the start: {self._mode()}\n"
+                                 f"Mark of this run: {self.tools.frame.mark}\n"
                                  f"Run budget: about ${self.budget_usd:.2f} of API usage and {self.max_turns} turns."}]
         system = [{"type": "text", "text": agent_system()}]
         last_text = ""
@@ -237,8 +237,8 @@ class ClaudeAgentRun:
                 results.append(res)
             if not warned and self.usage.cost_usd >= 0.8 * self.budget_usd:
                 warned = True
-                results.append({"type": "text", "text": "Note from RAVEN: the run budget is almost used up — "
-                                                        "wrap up now and give your final report."})
+                results.append({"type": "text", "text": self.tools.frame.raven(
+                    "The run budget is almost used up — wrap up now and give your final report.")})
             messages.append({"role": "user", "content": results})
         self._step(type="note", text=f"stopped after {self.max_turns} turns")
         return self._finish("BUDGET", answer=last_text or None, error=f"Turn limit ({self.max_turns}) reached.")

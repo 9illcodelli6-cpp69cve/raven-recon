@@ -30,6 +30,7 @@ def env(tmp_path, monkeypatch):
         e.ran = []
         box = lambda workdir, command, **kw: e.ran.append(command) or {"exit_code": 0, "stdout": "ok"}      # noqa: E731
         monkeypatch.setattr(sec, "run_sandboxed", box)
+        monkeypatch.setattr(sec, "sandbox_ready", lambda: "")           # Auto asks the sandbox to prove its limits first
         e.ctx = server._claude_ctx()
         e.stop, e.dir = threading.Event(), tmp_path / "agent"
         e.auto = lambda **kw: app.set_mode({**AUTO, **kw})

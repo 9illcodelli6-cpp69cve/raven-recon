@@ -12,17 +12,29 @@ allows runs at once, what it holds is listed for the operator and the run goes o
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
+from ..active.http import StopScan
+from ..scope import canonical_url
 from ..security.redaction import redact
+from ..security.show import excerpt, fields_note, one_line, unseen_fields, visible
+from ..security.untrusted import Frame, Untrusted, Watch, asks_about, host_of, request_text
 from . import skills
 from . import toolkit_tools
 
 APPROVAL_TOOLS = frozenset({"http_request", "start_collection", "active_scan", "start_hunt", "run_command"})
+# Tools whose result is RAVEN's own text. What any other tool returns, a target had a hand in.
+OWN_WORDS = frozenset({"get_scope", "load_skill", "find_skill", "active_catalog", "start_collection", "active_scan", "start_hunt",
+                       "write_file", "record_finding", "toolkit_list"})
+REFERENCE = frozenset({"read_trusted", "search_trusted"})      # written by others, not by a target
 MAX_RESULT_CHARS = 24_000
+MAX_CARD = 4000                         # of a list of URLs: more cannot be reviewed on one card
+SHOWN = (2500, 500)                     # of a result, in the timeline
 HTTP_METHODS = ("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE")
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 
@@ -104,28 +116,76 @@ def _safe_headers(h: Any) -> Dict[str, str]:
     return out
 
 
+def _request(inp: Dict[str, Any]) -> Dict[str, Any]:
+    """The request of an ``http_request`` call. The card and the sender both take it from here."""
+    url = str(inp.get("url") or "")
+    try:
+        url = canonical_url(url)                 # the spelling that is sent
+    except (ValueError, UnicodeError):
+        pass
+    return {"method": str(inp.get("method") or "GET").upper(), "url": url,
+            "headers": _safe_headers(inp.get("headers")), "body": str(inp.get("body") or "")}
+
+
+def _list(value: Any) -> List[str]:
+    return [str(v) for v in value] if isinstance(value, list) else []
+
+
 def describe(name: str, inp: Dict[str, Any]) -> str:
-    """Human-readable form of a call (timeline + approval card)."""
+    """Human-readable form of a call (timeline + approval card). Characters that hide or reorder text are spelled out;
+    a long body shows both ends and says how much is between them, everything else is complete."""
     if name == "http_request":
-        lines = [f"{inp.get('method', 'GET')} {inp.get('url', '')}"]
-        lines += [f"{k}: {v}" for k, v in _safe_headers(inp.get("headers")).items()]
-        if inp.get("body"):
-            lines += ["", str(inp["body"])[:4000]]
-        return "\n".join(lines)
+        req = _request(inp)
+        lines = [f"{req['method']} {req['url']}", *(f"{k}: {v}" for k, v in req["headers"].items())]
+        text = visible("\n".join(lines), strict=True)
+        return text + ("\n\n" + excerpt(req["body"], strict=True).text if req["body"] else "")
     if name == "run_command":
-        return str(inp.get("command", ""))
+        return visible(inp.get("command", ""), strict=True)
     if name == "start_collection":
-        return "collection: " + ", ".join(k for k in ("passive", "probe", "discover") if inp.get(k)) or "collection"
+        return "collection: " + (", ".join(k for k in ("passive", "probe", "discover") if inp.get(k)) or "nothing chosen")
     if name == "active_scan":
-        urls = inp.get("urls") if isinstance(inp.get("urls"), list) else []
-        what = [str(v) for k in ("checks", "tags") for v in (inp.get(k) if isinstance(inp.get(k), list) else [])]
-        return "\n".join([f"active scan ({', '.join(what) or 'all safe checks'})", *(str(u) for u in urls)])[:4000]
+        what = _list(inp.get("checks")) + _list(inp.get("tags"))
+        skip = f", without {', '.join(_list(inp.get('skip')))}" if _list(inp.get("skip")) else ""
+        return visible("\n".join([f"active scan ({', '.join(what) or 'all safe checks'}{skip})", *_list(inp.get("urls"))]), strict=True)
     if name == "start_hunt":
-        urls = inp.get("urls") if isinstance(inp.get("urls"), list) else []
-        return "\n".join(["hunt from " + ("the hosts of the scope" if not urls else "these URLs:"), *(str(u) for u in urls)])[:4000]
+        urls = _list(inp.get("urls"))
+        pages = f" (at most {inp['max_pages']} pages)" if inp.get("max_pages") else ""
+        return visible("\n".join(["hunt from " + ("the hosts of the scope" if not urls else "these URLs:") + pages, *urls]), strict=True)
     if name == "write_file":
-        return f"{inp.get('name')} ({len(str(inp.get('content', '')))} chars)"
-    return json.dumps({k: v for k, v in inp.items() if k != "purpose"}, ensure_ascii=False)[:600]
+        return visible(f"{inp.get('name')} ({len(str(inp.get('content', '')))} chars)", strict=True)
+    return excerpt(json.dumps({k: v for k, v in inp.items() if k != "purpose"}, ensure_ascii=False), 400, 150, strict=True).text
+
+
+def request_notes(inp: Dict[str, Any]) -> List[str]:
+    """What the operator should know about a request beyond its text: its size, the parts the card cuts, its host."""
+    req, notes = _request(inp), []
+    given = inp.get("headers")
+    dropped = len(given) - len(req["headers"]) if isinstance(given, dict) else 0
+    if dropped > 0:
+        notes.append(f"{dropped} headers are not sent: more than 40, or with line breaks.")
+    host = urlsplit(req["url"]).hostname or ""
+    if "xn--" in host or not host.isascii():
+        notes.append(f"The host name has letters outside ASCII: it goes to {one_line(host, 260)}.")
+    body = req["body"]
+    if body:
+        cut = excerpt(body, strict=True)
+        data = body.encode("utf-8", "replace")
+        notes.append(f"Body: {len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()}"
+                     + (f". {cut.hidden} characters of it are NOT shown above." if cut.hidden else ", shown in full."))
+        rows = unseen_fields(body, cut)
+        if rows:
+            notes.append("Fields you would not see above as they will be read: " + fields_note(rows))
+        if req["method"] in ("GET", "HEAD"):
+            notes.append(f"RAVEN's app sends no body with {req['method']}; the terminal client does.")
+    return notes
+
+
+class _Refusal(str):
+    """RAVEN's own words from a tool that otherwise returns a target's."""
+
+
+def _digest(inp: Dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(inp, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()
 
 
 class ToolBox:
@@ -133,6 +193,8 @@ class ToolBox:
 
     def __init__(self, ctx: Dict[str, Callable], workdir: Path, halt: Callable[[], Optional[str]]):
         self.ctx, self.workdir, self.halt = ctx, Path(workdir), halt
+        self.watch, self.frame = Watch(), Frame()
+        self._shown: Any = None              # (tool, digest) of the call the operator saw on a card
         self._auto: Any = None               # (tool, input, guard, plan) of the one call Auto let through
 
     # ── checks that run BEFORE the operator is asked ───────────────────────────
@@ -141,7 +203,7 @@ class ToolBox:
         notes: List[str] = []
         purpose = str(inp.get("purpose") or "").strip()
         if purpose:
-            notes.append(f"Purpose: {purpose[:400]}")
+            notes.append(f"The agent says, not checked by RAVEN: “{one_line(purpose)}”")
         if name == "http_request":
             method = str(inp.get("method") or "").upper()
             url = str(inp.get("url") or "")
@@ -153,6 +215,10 @@ class ToolBox:
                 return f"{url} is outside the engagement scope — not sent", notes
             if len(str(inp.get("body") or "")) > 1_000_000:
                 return "request body larger than 1 MB", notes
+            notes += request_notes(inp)
+            carried = asks_about(self.watch, [url], request_text(inp.get("headers"), inp.get("body")))
+            if carried:
+                notes.append(f"Look twice: {carried}.")
             if method in ("POST", "PUT", "PATCH", "DELETE"):
                 notes.append(f"{method} may change data on the target — approve only if the program allows it.")
         elif name == "run_command":
@@ -161,10 +227,11 @@ class ToolBox:
                 return "empty command", notes
             if len(cmd) > 8000:
                 return "command longer than 8000 characters", notes
-            from ..sec_ai.agent import hosts_in, shell_network_enabled
+            from ..sec_ai.agent import file_notes, hosts_in, shell_network_enabled
             off = [h for h in hosts_in(cmd) if not self.ctx["scope_host"](h)]
             if off:
                 notes.append("Command mentions hosts outside the scope: " + ", ".join(off[:6]))
+            notes += file_notes(self.workdir, cmd)
             notes.append("Sandbox has network access (RAVEN_SEC_SHELL_NETWORK=1)." if shell_network_enabled()
                          else "Offline sandbox — the command cannot reach any host.")
         elif name == "active_scan":
@@ -174,20 +241,49 @@ class ToolBox:
                 return "the active engine is not available here", notes
             except ValueError as exc:
                 return str(exc), notes
-            if len(describe(name, inp)) >= 4000:
+            if len(describe(name, inp)) >= MAX_CARD:
                 return "too much to review on one approval card: give fewer or shorter URLs", notes
             notes.append(f"{len(plan.seeds)} URLs, up to {plan.budget} requests, at most {plan.rate:g} per second per host.")
             notes.append(f"{len(plan.checks)} checks, risk class safe only: " + ", ".join(plan.checks[:25])
-                         + (", ..." if len(plan.checks) > 25 else ""))
+                         + (f" and {len(plan.checks) - 25} more" if len(plan.checks) > 25 else ""))
             notes.append("Sent without your session headers. Findings are saved as unverified candidates.")
         elif name == "start_hunt":
             if "hunt_start" not in self.ctx:
                 return "the hunt is not available here", notes
+            if len(describe(name, inp)) >= MAX_CARD:
+                return "too much to review on one approval card: give fewer or shorter URLs", notes
             notes.append("Runs in the mode of the Manual/Auto switch: in Manual each of its steps asks you again on the Autopilot page.")
         elif name == "start_collection":
             sc = self.ctx["scope_dict"]()
             notes.append("Scope: " + ", ".join(sc.get("include") or []) + (f" · ports {sc.get('ports')}" if sc.get("ports") else ""))
+        if name in ("active_scan", "start_hunt"):
+            carried = asks_about(self.watch, _list(inp.get("urls")))
+            if carried:
+                notes.append(f"Look twice: {carried}.")
+        if self.watch.alert:
+            notes.append(f"This run asks before each step: {self.watch.alert}")
         return None, notes
+
+    def card(self, name: str, inp: Dict[str, Any], notes: List[str]) -> Dict[str, Any]:
+        """What the approval page shows of this call. ``input`` and ``notes`` are enough to draw it; the other keys
+        say the same in parts: ``says`` the agent's own words, ``size`` and ``sha256`` of the body or command,
+        ``hidden`` the characters the card leaves out, their fields and the file of this run that holds all of it."""
+        body = _request(inp)["body"] if name == "http_request" else ""
+        full = (body or describe(name, inp)).encode("utf-8", "replace")
+        out = {"input": describe(name, inp), "notes": list(notes), "says": one_line(str(inp.get("purpose") or "").strip()),
+               "size": len(full), "sha256": hashlib.sha256(full).hexdigest(), "hidden": None}
+        cut = excerpt(body, strict=True)
+        if cut.hidden:
+            from ..sec_ai.agent import _write_nofollow
+            file: Optional[str] = f"approval-{out['sha256'][:12]}.txt"
+            try:
+                _write_nofollow(self.workdir, file, body)
+                out["notes"].append(f"The whole body is in the file {file} of this run.")
+            except (OSError, UnicodeError):
+                file = None
+            out["hidden"] = {"chars": cut.hidden, "fields": unseen_fields(body, cut)[:100], "file": file}
+        self._shown = (name, _digest(inp))
+        return out
 
     # ── Auto: decided by the guard, not by the model ────────────────────────────
     def auto_judge(self, name: str, inp: Dict[str, Any]) -> Tuple[str, str]:
@@ -204,13 +300,15 @@ class ToolBox:
             from ..sec_ai.agent import shell_network_enabled
             plan = self.ctx["active_plan"](inp) if name == "active_scan" else None
             verdict, reason = autopilot.agent_judge(guard, name, inp, plan=plan, send=autopilot.halting(self.ctx["send"], self.halt),
-                                                    offline_shell=not shell_network_enabled())
+                                                    offline_shell=not shell_network_enabled(), watch=self.watch)
         except Exception as exc:             # a limit was reached, or something broke: never run on a doubt
             verdict, reason = "hold", f"{type(exc).__name__}: {exc}"[:300]
         if verdict == "allow":
             self._auto = (name, inp, guard, plan)
+        elif verdict == "ask" and reason:
+            guard.audit.write("agent asks again", reason=reason)
         elif verdict == "hold":
-            guard.hold(redact(f"Agent: {describe(name, inp)}")[:300], reason)
+            guard.hold(one_line(redact(f"Agent: {describe(name, inp)}"), 300), reason)
         return verdict, reason
 
     # ── execution ──────────────────────────────────────────────────────────────
@@ -219,15 +317,38 @@ class ToolBox:
         if self._auto and (self._auto[0] != name or self._auto[1] is not inp):
             self._auto = None                # Auto's yes is for one call, with exactly this input
             return "not run: Auto let another call through", True
+        shown, self._shown = self._shown, None
+        if not self._auto and shown and shown != (name, _digest(inp)):
+            return "not run: this is not the call the operator approved", True
         try:
             fn = getattr(self, "_t_" + name, None)
             if fn is None:
                 return f"unknown tool {name!r}", True
-            return fn(inp)
+            text, err = fn(inp)
         except Exception as exc:  # a tool failure is reported to the model, never crashes the run
-            return f"tool error: {type(exc).__name__}: {exc}", True
+            own = _Refusal if isinstance(exc, StopScan) else str       # a limit of RAVEN, not an answer
+            text, err = own(f"tool error: {type(exc).__name__}: {exc}"), True
         finally:
             self._auto = None
+        return self._received(name, inp, text), err
+
+    def _received(self, name: str, inp: Dict[str, Any], text: str) -> str:
+        """Mark text a target had a hand in, and note what the run has now read."""
+        if name in OWN_WORDS or isinstance(text, _Refusal):
+            return text
+        host = host_of(str(inp.get("url") or "")) if name == "http_request" else ""
+        if name not in REFERENCE:
+            sent = f"{inp.get('url')}\n{request_text(inp.get('headers'), inp.get('body'))}" if name == "http_request" else json.dumps(inp, ensure_ascii=False)
+            self.watch.read(text, host, sent=sent)
+        return Untrusted.of(text, f"{name} {host}".strip() + (", a reference page" if name in REFERENCE else ""))
+
+    def for_model(self, text: str) -> str:
+        """``text`` as it goes into a tool result: framed when it came from outside, else in RAVEN's voice."""
+        return self.frame.target(text, text.source) if isinstance(text, Untrusted) else self.frame.raven(text)
+
+    def for_operator(self, text: str) -> str:
+        """``text`` for the timeline. When it is cut it says so: the model has read all of it."""
+        return excerpt(text, *SHOWN).text
 
     def _t_get_scope(self, inp):
         return json.dumps(self.ctx["scope_dict"](), ensure_ascii=False, indent=1), False
@@ -239,10 +360,13 @@ class ToolBox:
 
     def _t_read_trusted(self, inp):
         from ..sec_ai import research
+        carried = asks_about(self.watch, [str(inp.get("url", ""))])
+        if carried:
+            return _Refusal(f"BLOCKED: {carried}"), True
         try:
             p = research.read(str(inp.get("url", "")).strip(), max_chars=12000)
         except PermissionError as exc:
-            return f"BLOCKED: {exc}", True
+            return _Refusal(f"BLOCKED: {exc}"), True
         links = "\n".join(p.get("links", [])[:10])
         return _clip(f"{p['title']}\n{p['url']}\n\n{p['text']}" + (f"\n\nTrusted links:\n{links}" if links else "")), False
 
@@ -342,11 +466,10 @@ class ToolBox:
         }, ensure_ascii=False, default=str)), False
 
     def _t_http_request(self, inp):
-        req = {"method": str(inp.get("method", "GET")).upper(), "url": str(inp.get("url", "")),
-               "headers": _safe_headers(inp.get("headers")), "body": str(inp.get("body") or "")}
+        req = _request(inp)
         r = self._auto_send(req) if self._auto else self.ctx["send"](req)
         if r.get("blocked") or (r.get("error") and not r.get("status")):
-            return f"BLOCKED/FAILED: {r.get('error') or 'blocked by RAVEN'}", True
+            return _Refusal(f"BLOCKED/FAILED: {one_line(r.get('error') or 'blocked by RAVEN', 500)}"), True
         hdrs = "\n".join(f"{k}: {v}" for k, v in list((r.get("headers") or {}).items())[:40])
         body = str(r.get("body", ""))
         return _clip(f"HTTP {r.get('status')} {r.get('reason', '')} · {r.get('bytes', len(body))} bytes · "
@@ -357,15 +480,14 @@ class ToolBox:
         return guarded_sender(self._auto[2], halting(self.ctx["send"], self.halt))(req)
 
     def _t_run_command(self, inp):
-        from ..sec_ai.agent import run_sandboxed
+        from ..sec_ai.agent import run_sandboxed, shell_status
         res = run_sandboxed(self.workdir, str(inp.get("command", "")), halt=self.halt)
         if res.get("halted"):
-            return f"stopped: {res['halted']}", True
+            return _Refusal(f"stopped: {res['halted']}"), True
         if res.get("error"):
-            return f"sandbox error: {res['error']}", True
-        status = "timed out" if res.get("timed_out") else f"exit {res.get('exit_code')}"
+            return _Refusal(f"sandbox error: {res['error']}"), True
         err = (res.get("stderr") or "").strip()
-        return _clip(f"[{status}]\n{res.get('stdout') or ''}" + (f"\n[stderr]\n{err}" if err else "")), False
+        return _clip(f"[{shell_status(res)}]\n{res.get('stdout') or ''}" + (f"\n[stderr]\n{err}" if err else "")), False
 
     def _t_write_file(self, inp):
         from ..sec_ai.agent import _write_nofollow
