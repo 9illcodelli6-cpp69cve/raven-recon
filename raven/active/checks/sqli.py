@@ -45,7 +45,7 @@ from ..evidence import writes
 from ..http import Req, Resp
 from ..model import Check, CheckInfo
 from ..registry import register
-from ..timing import find, spellings
+from ..timing import address, find, spellings
 
 REFERENCES = (
     "https://portswigger.net/web-security/sql-injection",
@@ -551,7 +551,7 @@ class SqlTime(Check):
         fresh = spellings()
         plans = [((dbms, context, render), lambda s, render=render: ctx.send(point.build(render(fresh(s)))))
                  for dbms, context, render in delay_payloads(point.value)]
-        hit = find(ctx, f"{self.info.id} {point.label()} {point.request.url}"[:200], plans, (SHORT, LONG))
+        hit = find(ctx, f"{self.info.id} {point.label()} {point.request.url}"[:200], plans, (SHORT, LONG), address(point.request))
         if hit is None:
             return
         (dbms, context, render), got = hit

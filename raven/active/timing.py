@@ -38,21 +38,27 @@ BLOCKS = (3, 5)             # look after 3 blocks, and after 4 and 5 when that d
 MAX_RUNS = 4                # times one request may execute the delay
 MAX_REQUESTS = 45           # per insertion point
 MAX_ASKED = 60.0            # seconds of delay asked for per insertion point
+MAX_NOISY = 2               # inputs of one address that may end undecided in its noise before the others are left out
 LONGEST = 11.0              # a single answer should not take longer than this: clients give up
 EARLY = 0.95                # timers and rounding: an answer after 95 % of the time is not early
 
 _ORDERS = tuple(itertools.permutations(range(4), 2))        # (place of the short one, place of the long one)
 _rng = random.SystemRandom()
 _locks: Any = weakref.WeakKeyDictionary()
+_noisy: Any = weakref.WeakKeyDictionary()                   # client -> {address: undecided measurements}
 _guard = threading.Lock()
+
+
+def _client(ctx):
+    client = getattr(ctx, "client", ctx)
+    return getattr(client, "_client", client)               # a proof run wraps the session's client
 
 
 @contextlib.contextmanager
 def alone(ctx):
     """One time measurement at a time per session. Many servers answer the requests of one login one after the other, so
     the delay of a neighbour's payload would show up in ours."""
-    client = getattr(ctx, "client", ctx)
-    client = getattr(client, "_client", client)             # a proof run wraps the session's client
+    client = _client(ctx)
     with _guard:
         lock = _locks.setdefault(client, threading.Lock())
     stop = getattr(client, "stop", None)
@@ -158,6 +164,11 @@ def judge(blocks: list) -> Measurement:
     return out
 
 
+def address(req) -> str:
+    """Method and path: what the noise of an answer time belongs to."""
+    return f"{req.method} {req.url.partition('?')[0]}"
+
+
 class _Cut(Exception):
     """This insertion point has had its share of requests or seconds."""
 
@@ -207,11 +218,15 @@ class Oracle:
         return out
 
 
-def find(ctx, name: str, candidates: Iterable, asks: tuple) -> Optional[tuple]:
+def find(ctx, name: str, candidates: Iterable, asks: tuple, where: str = "") -> Optional[tuple]:
     """The first ``(key, send)`` whose delay is executed, as ``(key, Measurement)``. What could not be decided goes to the
-    session's notes under ``name``. Holds the session's measuring lock."""
+    session's notes under ``name``. Holds the session's measuring lock. ``where`` (``address``) is what the candidates are sent to: its
+    noise does not depend on the input, so after ``MAX_NOISY`` inputs that drowned in it the others cost no more minutes."""
     oracle, screen, reason = Oracle(ctx, asks), asks[0], ""
     with alone(ctx):
+        noisy = _noisy.setdefault(_client(ctx), Counter())
+        if where and noisy[where] >= MAX_NOISY:
+            candidates, reason = (), f"not measured: {MAX_NOISY} other inputs of this address drowned in its slow or changing answers"
         try:
             for key, send in candidates:
                 got = oracle.measure(send, screen)
@@ -219,6 +234,8 @@ def find(ctx, name: str, candidates: Iterable, asks: tuple) -> Optional[tuple]:
                     return key, got
                 if got.verdict == "undecided" or got.reason != "early":
                     # No answer, noise, or a server that is always this slow: more delays would prove nothing and only add load.
+                    if got.blocks and (got.verdict == "no" or got.floor_ms > 1000 * asks[0]):
+                        noisy[where] += 1
                     reason = got.reason if got.verdict == "undecided" else \
                         f"requests that ask for no delay already take {got.normal_ms:.0f} ms, so the other payloads were not measured"
                     break

@@ -26,7 +26,7 @@ import secrets
 
 from ..model import Check, CheckInfo
 from ..registry import register
-from ..timing import find
+from ..timing import address, find
 from .lfi import purpose
 
 MAX_TEXT = 500_000
@@ -137,7 +137,7 @@ class CmdiTime(Check):
             ("| sleep", lambda s: _sh("|", [f"sleep {s:g}"] * 3) + new()),
             ("& Start-Sleep", lambda s: _cmd(*[f"powershell -NoProfile -Command Start-Sleep {s:g}"] * 2) + new()))
         hit = find(ctx, f"{self.info.id} {point.label()} {point.request.url}"[:200],
-                   [(kind, lambda s, build=kind[1]: ctx.send(point.append(build(s)))) for kind in kinds], self.delays)
+                   [(kind, lambda s, build=kind[1]: ctx.send(point.append(build(s)))) for kind in kinds], self.delays, address(point.request))
         if hit is None:
             return
         (label, build), got = hit
